@@ -1,0 +1,130 @@
+import { randomUUID } from 'node:crypto';
+import { describe, expect, it } from 'vitest';
+import { tradeCore } from '@firefly/domain';
+import { auth, registerUser } from './helpers/app.js';
+import { createDeterministicTestApp } from './helpers/deterministic.js';
+import type { BuiltServer } from '../src/server.js';
+import type { MemoryRepository } from '../src/db/memory-repository.js';
+import type { Principal } from '../src/db/types.js';
+
+type RegisteredUser = Awaited<ReturnType<typeof registerUser>>;
+const principalOf = (user: RegisteredUser): Principal => ({ ...user.principal, role: user.principal.role as Principal['role'] });
+
+async function createQuoteFixture(app: BuiltServer, repository: MemoryRepository, user: RegisteredUser) {
+  const principal = principalOf(user);
+  const company = await repository.createCompany(principal, { legalName: '单证测试制造有限公司', displayName: '单证测试' });
+  await repository.createCustomerIntake(
+    principal,
+    company.id,
+    [{ legalName: '演练采购商', countryCode: 'US', domain: 'buyer.invalid' }],
+    false,
+  );
+  const customer = (await repository.listCustomers(principal, company.id))[0];
+  if (!customer) throw new Error('测试客户创建失败');
+  const input = tradeCore.demo();
+  input.customerId = customer.id;
+  const created = await app.inject({
+    method: 'POST',
+    url: `/api/v1/companies/${company.id}/quotations`,
+    headers: { ...auth(user.token), 'idempotency-key': randomUUID() },
+    payload: input,
+  });
+  if (created.statusCode !== 201) throw new Error(`报价创建失败：${created.body}`);
+  return { principal, company, customer, quote: created.json().version as { id: string; revision: number } };
+}
+
+describe('贸易单证确定性 API', () => {
+  it('生成报价配套单证快照，sha256 key 幂等且不可变', async () => {
+    const { app, repository } = await createDeterministicTestApp();
+    const user = await registerUser(app);
+    const { company, quote } = await createQuoteFixture(app, repository, user);
+    const url = `/api/v1/companies/${company.id}/quotations/${quote.id}/documents`;
+
+    const created = await app.inject({ method: 'POST', url, headers: auth(user.token), payload: { type: 'QUOTATION' } });
+    expect(created.statusCode).toBe(200);
+    expect(created.json().document.type).toBe('QUOTATION');
+    expect(created.json().document.versionId).toBe(quote.id);
+    expect(created.json().document.revision).toBe(quote.revision);
+    expect(created.json().document.status).toBe('DRAFT');
+    expect(created.json().document.simulation).toBe(true);
+    expect(created.json().document.key).toMatch(/^[a-f0-9]{64}$/);
+
+    const replay = await app.inject({ method: 'POST', url, headers: auth(user.token), payload: { type: 'QUOTATION' } });
+    expect(replay.statusCode).toBe(200);
+    expect(replay.json().document.id).toBe(created.json().document.id);
+    const list = await app.inject({ method: 'GET', url, headers: auth(user.token) });
+    expect(list.statusCode).toBe(200);
+    expect(list.json().items).toHaveLength(1);
+    expect(list.json().items[0].id).toBe(created.json().document.id);
+    await app.close();
+  });
+
+  it('按单证类型执行中文必填校验，完整装箱单可保存', async () => {
+    const { app, repository } = await createDeterministicTestApp();
+    const user = await registerUser(app);
+    const { company, quote } = await createQuoteFixture(app, repository, user);
+    const url = `/api/v1/companies/${company.id}/quotations/${quote.id}/documents`;
+
+    const invoice = await app.inject({ method: 'POST', url, headers: auth(user.token), payload: { type: 'INVOICE' } });
+    expect(invoice.statusCode).toBe(422);
+    expect(invoice.json().error.code).toBe('ORDER_REQUIRED');
+    expect(invoice.json().error.message).toBe('请先填写真实订单或双方确认记录');
+
+    const packingInvalid = await app.inject({
+      method: 'POST',
+      url,
+      headers: auth(user.token),
+      payload: { type: 'PACKING', orderRef: 'PO-1', shipmentRef: 'SH-1' },
+    });
+    expect(packingInvalid.statusCode).toBe(422);
+    expect(packingInvalid.json().error.code).toBe('PACKING_REQUIRED');
+
+    const packing = await app.inject({
+      method: 'POST',
+      url,
+      headers: auth(user.token),
+      payload: {
+        type: 'PACKING',
+        orderRef: 'PO-1',
+        shipmentRef: 'SH-1',
+        packages: '12',
+        marks: 'ANBO / CTN 1-12',
+        netKg: '100',
+        grossKg: '120',
+      },
+    });
+    expect(packing.statusCode).toBe(200);
+    expect(packing.json().document.type).toBe('PACKING');
+
+    const contract = await app.inject({ method: 'POST', url, headers: auth(user.token), payload: { type: 'CONTRACT', orderRef: 'PO-1' } });
+    expect(contract.statusCode).toBe(422);
+    expect(contract.json().error.code).toBe('TERMS_REQUIRED');
+    await app.close();
+  });
+
+  it('跨租户单证为 404，VIEWER 不能写单证', async () => {
+    const { app, repository } = await createDeterministicTestApp();
+    const user = await registerUser(app);
+    const other = await registerUser(app, 'other@example.com');
+    const { company, quote } = await createQuoteFixture(app, repository, user);
+    const url = `/api/v1/companies/${company.id}/quotations/${quote.id}/documents`;
+    const cross = await app.inject({ method: 'GET', url, headers: auth(other.token) });
+    expect(cross.statusCode).toBe(404);
+    const viewerToken = app.jwt.sign({
+      tenantId: user.principal.tenantId,
+      userId: randomUUID(),
+      email: 'viewer@example.com',
+      role: 'VIEWER',
+    });
+    const write = await app.inject({ method: 'POST', url, headers: auth(viewerToken), payload: { type: 'QUOTATION' } });
+    expect(write.statusCode).toBe(403);
+    const badQuote = await app.inject({
+      method: 'GET',
+      url: `/api/v1/companies/${company.id}/quotations/${randomUUID()}/documents`,
+      headers: auth(user.token),
+    });
+    expect(badQuote.statusCode).toBe(404);
+    expect(badQuote.json().error.code).toBe('QUOTE_NOT_FOUND');
+    await app.close();
+  });
+});

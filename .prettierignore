@@ -1,0 +1,6 @@
+node_modules/
+dist/
+*.md
+infra/migrations/
+.local/
+data/uploads/

@@ -1,0 +1,187 @@
+/**
+ * 服务配置（zod 校验）。
+ *
+ * 所有启动配置在进入装配前先在这里失败显式化；错误消息使用中文。
+ * production 环境禁止 MODEL_PROVIDER=fake，避免模拟模型被误上线。
+ */
+import { z } from 'zod';
+
+const boolish = z
+  .union([z.boolean(), z.string()])
+  .optional()
+  .transform((value) => value === true || value === 'true' || value === '1' || value === 'yes');
+
+const optionalNonEmpty = z
+  .string()
+  .optional()
+  .transform((value) => (value && value.trim().length > 0 ? value.trim() : undefined));
+
+const envSchema = z
+  .object({
+    NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+    DATABASE_URL: optionalNonEmpty,
+    JWT_SECRET: z.string().min(16, 'JWT_SECRET 至少 16 位'),
+    MODEL_PROVIDER: z.enum(['fake', 'openai', 'deepseek', 'hybrid']).default('fake'),
+    HUNTER_API_KEY: optionalNonEmpty,
+    APOLLO_API_KEY: optionalNonEmpty,
+    PANJIVA_API_KEY: optionalNonEmpty,
+    PANJIVA_CLIENT_ID: optionalNonEmpty,
+    PANJIVA_CLIENT_SECRET: optionalNonEmpty,
+    PANJIVA_TENANT_ID: optionalNonEmpty,
+    OPENAI_API_KEY: optionalNonEmpty,
+    OPENAI_BASE_URL: optionalNonEmpty,
+    OPENAI_MODEL: optionalNonEmpty,
+    OPENAI_MODEL_VISION: optionalNonEmpty,
+    OPENAI_REASONING_EFFORT: optionalNonEmpty,
+    DEEPSEEK_API_KEY: optionalNonEmpty,
+    DEEPSEEK_BASE_URL: optionalNonEmpty,
+    DEEPSEEK_MODEL: optionalNonEmpty,
+    DEEPSEEK_MODEL_VISION: optionalNonEmpty,
+    DEMO_LOGIN_PASSWORD: z
+      .string()
+      .min(10, 'DEMO_LOGIN_PASSWORD 至少 10 位')
+      .optional()
+      .or(z.literal('').transform(() => undefined)),
+    DEV_LOGIN_ENABLED: boolish,
+    SELF_REGISTRATION_ENABLED: boolish,
+    BILLING_ENFORCEMENT_ENABLED: boolish,
+    PORT: z.coerce.number().int().min(1).max(65535).default(8787),
+    HOST: z.string().default('127.0.0.1'),
+    TRIAL_DAYS: z.coerce.number().int().min(1).max(365).default(14),
+    UPLOAD_DIR: z.string().default('.local/uploads'),
+    EMAIL_TOKEN_ENCRYPTION_KEY: optionalNonEmpty,
+    FIREFLY_PRIVATE_TENANT_ID: optionalNonEmpty,
+    ZOHO_CLIENT_ID: optionalNonEmpty,
+    ZOHO_CLIENT_SECRET: optionalNonEmpty,
+    ZOHO_REDIRECT_URI: optionalNonEmpty,
+    ZOHO_ACCOUNTS_BASE_URL: z.string().default('https://accounts.zoho.com'),
+    ZOHO_MAIL_BASE_URL: z.string().default('https://mail.zoho.com'),
+    PUBLIC_APP_URL: optionalNonEmpty,
+    MAX_UPLOAD_BYTES: z.coerce
+      .number()
+      .int()
+      .min(1024)
+      .default(25 * 1024 * 1024),
+  })
+  .superRefine((value, ctx) => {
+    if (value.NODE_ENV === 'production' && value.MODEL_PROVIDER === 'fake') {
+      ctx.addIssue({ code: 'custom', path: ['MODEL_PROVIDER'], message: '生产环境禁止使用 fake 模型供应商' });
+    }
+    if (value.MODEL_PROVIDER === 'openai' && !value.OPENAI_API_KEY) {
+      ctx.addIssue({ code: 'custom', path: ['OPENAI_API_KEY'], message: 'MODEL_PROVIDER=openai 时必须配置 OPENAI_API_KEY' });
+    }
+    if (value.MODEL_PROVIDER === 'deepseek' && !value.DEEPSEEK_API_KEY) {
+      ctx.addIssue({ code: 'custom', path: ['DEEPSEEK_API_KEY'], message: 'MODEL_PROVIDER=deepseek 时必须配置 DEEPSEEK_API_KEY' });
+    }
+    if (value.MODEL_PROVIDER === 'hybrid' && (!value.OPENAI_API_KEY || !value.DEEPSEEK_API_KEY)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['MODEL_PROVIDER'],
+        message: 'MODEL_PROVIDER=hybrid 时必须同时配置 OPENAI_API_KEY 与 DEEPSEEK_API_KEY',
+      });
+    }
+  });
+
+export type ServerEnv = z.infer<typeof envSchema>;
+
+/** 解析进程环境；测试可传入覆盖对象。 */
+export function loadEnv(source: Record<string, string | undefined> = process.env): ServerEnv {
+  const picked: Record<string, unknown> = {};
+  for (const key of [
+    'NODE_ENV',
+    'DATABASE_URL',
+    'JWT_SECRET',
+    'MODEL_PROVIDER',
+    'HUNTER_API_KEY',
+    'APOLLO_API_KEY',
+    'PANJIVA_API_KEY',
+    'PANJIVA_CLIENT_ID',
+    'PANJIVA_CLIENT_SECRET',
+    'PANJIVA_TENANT_ID',
+    'OPENAI_API_KEY',
+    'OPENAI_BASE_URL',
+    'OPENAI_MODEL',
+    'OPENAI_MODEL_VISION',
+    'OPENAI_REASONING_EFFORT',
+    'DEEPSEEK_API_KEY',
+    'DEEPSEEK_BASE_URL',
+    'DEEPSEEK_MODEL',
+    'DEEPSEEK_MODEL_VISION',
+    'DEMO_LOGIN_PASSWORD',
+    'DEV_LOGIN_ENABLED',
+    'SELF_REGISTRATION_ENABLED',
+    'BILLING_ENFORCEMENT_ENABLED',
+    'PORT',
+    'HOST',
+    'TRIAL_DAYS',
+    'UPLOAD_DIR',
+    'EMAIL_TOKEN_ENCRYPTION_KEY',
+    'FIREFLY_PRIVATE_TENANT_ID',
+    'ZOHO_CLIENT_ID',
+    'ZOHO_CLIENT_SECRET',
+    'ZOHO_REDIRECT_URI',
+    'ZOHO_ACCOUNTS_BASE_URL',
+    'ZOHO_MAIL_BASE_URL',
+    'PUBLIC_APP_URL',
+    'MAX_UPLOAD_BYTES',
+  ]) {
+    if (source[key] !== undefined) picked[key] = source[key];
+  }
+  const result = envSchema.safeParse(picked);
+  if (!result.success) {
+    const first = result.error.issues[0];
+    const path = first && first.path.length > 0 ? first.path.join('.') : '配置';
+    throw new Error(`服务配置无效：${path} ${first?.message ?? '校验失败'}`);
+  }
+  return result.data;
+}
+
+/** 测试便捷配置：默认 memory + fake，可被覆盖。 */
+export function testEnv(overrides: Partial<ServerEnv> = {}): ServerEnv {
+  return {
+    NODE_ENV: 'test',
+    DATABASE_URL: undefined,
+    JWT_SECRET: 'test-secret-test-secret',
+    MODEL_PROVIDER: 'fake',
+    HUNTER_API_KEY: undefined,
+    APOLLO_API_KEY: undefined,
+    PANJIVA_API_KEY: undefined,
+    PANJIVA_CLIENT_ID: undefined,
+    PANJIVA_CLIENT_SECRET: undefined,
+    PANJIVA_TENANT_ID: undefined,
+    OPENAI_API_KEY: undefined,
+    OPENAI_BASE_URL: undefined,
+    OPENAI_MODEL: undefined,
+    OPENAI_MODEL_VISION: undefined,
+    OPENAI_REASONING_EFFORT: undefined,
+    DEEPSEEK_API_KEY: undefined,
+    DEEPSEEK_BASE_URL: undefined,
+    DEEPSEEK_MODEL: undefined,
+    DEMO_LOGIN_PASSWORD: 'demo-pass-123',
+    DEV_LOGIN_ENABLED: false,
+    SELF_REGISTRATION_ENABLED: true,
+    BILLING_ENFORCEMENT_ENABLED: false,
+    PORT: 8787,
+    HOST: '127.0.0.1',
+    TRIAL_DAYS: 14,
+    DEEPSEEK_MODEL_VISION: undefined,
+    ZOHO_ACCOUNTS_BASE_URL: 'https://accounts.zoho.com',
+    ZOHO_MAIL_BASE_URL: 'https://mail.zoho.com',
+    PUBLIC_APP_URL: undefined,
+    MAX_UPLOAD_BYTES: 25 * 1024 * 1024,
+    UPLOAD_DIR: '.local/uploads',
+    EMAIL_TOKEN_ENCRYPTION_KEY: undefined,
+    FIREFLY_PRIVATE_TENANT_ID: undefined,
+    ZOHO_CLIENT_ID: undefined,
+    ZOHO_CLIENT_SECRET: undefined,
+    ZOHO_REDIRECT_URI: undefined,
+    ...overrides,
+  };
+}
+
+export function licensedConfigured(env: ServerEnv) {
+  return (!!env.PANJIVA_API_KEY || !!(env.PANJIVA_CLIENT_ID && env.PANJIVA_CLIENT_SECRET)) && env.MODEL_PROVIDER !== 'fake';
+}
+export function licensedFor(env: ServerEnv, tenantId: string) {
+  return licensedConfigured(env) && (!env.PANJIVA_TENANT_ID || env.PANJIVA_TENANT_ID === tenantId);
+}

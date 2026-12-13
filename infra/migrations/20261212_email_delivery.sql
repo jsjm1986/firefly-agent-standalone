@@ -1,0 +1,3 @@
+ALTER TYPE outreach_draft_status ADD VALUE IF NOT EXISTS 'SENDING';
+ALTER TYPE reply_draft_status ADD VALUE IF NOT EXISTS 'SENDING';
+ALTER TYPE outreach_execution_mode ADD VALUE IF NOT EXISTS 'ZOHO_API';

@@ -1,0 +1,36 @@
+{
+  "name": "firefly-agent",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "db:up": "docker compose up -d postgres",
+    "db:down": "docker compose down",
+    "migrate": "tsx apps/server/src/db/migrate-cli.ts",
+    "dev": "tsx watch apps/server/src/main.ts",
+    "dev:web": "npm run dev --workspace @firefly/web",
+    "build": "npm run typecheck && npm run build --workspace @firefly/web",
+    "start": "tsx apps/server/src/main.ts",
+    "test": "vitest run --maxWorkers=1",
+    "typecheck": "cd packages/shared && npx tsc --noEmit -p . && cd ../domain && npx tsc --noEmit -p . && cd ../harness && npx tsc --noEmit -p . && cd ../durable && npx tsc --noEmit -p . && cd ../../apps/server && npx tsc --noEmit -p .",
+    "format": "prettier --write 'apps/**/*.ts' 'apps/**/*.tsx' 'apps/**/*.css' 'packages/**/*.ts'",
+    "format:check": "prettier --check 'apps/**/*.ts' 'apps/**/*.tsx' 'apps/**/*.css' 'packages/**/*.ts'"
+  },
+  "devDependencies": {
+    "@types/node": "^24.7.2",
+    "prettier": "3.4.2",
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.4"
+  },
+  "dependencies": {
+    "zod": "^4.1.11"
+  }
+}

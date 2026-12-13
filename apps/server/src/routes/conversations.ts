@@ -1,0 +1,146 @@
+/**
+ * 统一会话确定性端点：截图解析工作流触发与运行查询。
+ * 截图解析保持两阶段语义：只产出预览，不落会话库；人工确认后走 import-messages。
+ */
+import type { FastifyInstance } from 'fastify';
+import '@fastify/multipart';
+import type { MultipartFile } from '@fastify/multipart';
+import { z } from 'zod';
+import { AppError } from '@firefly/shared';
+import { customerVerification, confirmedOutreachChannel } from '../db/customer-verification.js';
+import type { Repository } from '../db/types.js';
+import type { WorkflowRunner } from '../workflows/runner.js';
+import { authenticate, requireRole, reviewRoles, writeRoles } from '../auth/index.js';
+import type { UploadStorage } from './sources.js';
+
+export type ConversationRoutesContext = {
+  repository: Repository;
+  workflowRunner: WorkflowRunner;
+  storage: UploadStorage;
+};
+
+const notFound = (entity: string): AppError => new AppError(404, 'NOT_FOUND', `${entity}不存在`);
+const multipartErrorCode = (error: unknown): string =>
+  typeof error === 'object' && error !== null && 'code' in error ? String((error as { code?: unknown }).code) : '';
+
+export async function registerConversationRoutes(app: FastifyInstance, context: ConversationRoutesContext): Promise<void> {
+  app.get('/api/v1/drafts/:draftId/evidence', { preHandler: authenticate }, async (request) => {
+    const { draftId } = z.object({ draftId: z.string().uuid() }).parse(request.params);
+    const draft =
+      (await context.repository.getOutreachDraft(request.user, draftId)) ?? (await context.repository.getReplyDraft(request.user, draftId));
+    if (!draft) throw notFound('草稿');
+    const claims = await context.repository.listCompanyClaims(request.user, draft.companyId);
+    return {
+      items: claims
+        .filter((c) => draft.evidenceClaimIds?.includes(c.id))
+        .map((c) => ({
+          id: c.id,
+          text: c.sensitive ? '仅限内部，请重新拟稿' : c.claimText,
+          company: c.companyId,
+          source: c.evidenceSourceId,
+          part: c.evidenceOrdinal,
+        })),
+    };
+  });
+
+  app.get('/api/v1/customers/:customerId/messages', { preHandler: authenticate }, async (request) => {
+    const { customerId } = z.object({ customerId: z.string().uuid() }).parse(request.params);
+    const { before } = z.object({ before: z.string().uuid() }).parse(request.query);
+    const conversation = await context.repository.getCustomerConversation(request.user, customerId);
+    if (!conversation) throw notFound('客户会话');
+    return { messages: await context.repository.olderMessages(request.user, conversation.id, before) };
+  });
+
+  app.get('/api/v1/customers/:customerId/verification', { preHandler: authenticate }, async (request) => {
+    const { customerId } = z.object({ customerId: z.string().uuid() }).parse(request.params);
+    if (!(await context.repository.getCustomer(request.user, customerId))) throw notFound('客户档案');
+    const { tasks, channels, hasConfirmedChannel, pendingTasks } = await customerVerification(context.repository, request.user, customerId);
+    return {
+      channels: channels
+        .filter(confirmedOutreachChannel)
+        .map(({ id, type, address, displayName, contactId }) => ({ id, type, address, displayName, contactId })),
+      tasks: tasks.map(({ id, title, type, status }) => ({ id, title, type, status })),
+      hasConfirmedChannel,
+      pendingTasks,
+      canReview: reviewRoles.includes(request.user.role),
+      canWrite: writeRoles.includes(request.user.role),
+    };
+  });
+
+  app.post(
+    '/api/v1/customers/:customerId/messages/parse-screenshot',
+    { preHandler: requireRole(...writeRoles) },
+    async (request, reply) => {
+      const { customerId } = z.object({ customerId: z.string().uuid() }).parse(request.params);
+      const customer = await context.repository.getCustomer(request.user, customerId);
+      if (!customer) throw notFound('客户档案');
+      let part: MultipartFile | undefined;
+      try {
+        part = await request.file({ limits: { fileSize: 10 * 1024 * 1024, files: 1 } });
+      } catch (error) {
+        if (multipartErrorCode(error) === 'FST_REQ_FILE_TOO_LARGE')
+          throw new AppError(413, 'SCREENSHOT_TOO_LARGE', '会话截图不能超过 10MB');
+        throw new AppError(400, 'SCREENSHOT_MULTIPART_INVALID', '截图上传请求无法读取，请重新选择图片');
+      }
+      if (!part) throw new AppError(400, 'SCREENSHOT_REQUIRED', '请选择一张客户会话截图');
+      const mimeType = part.mimetype.toLowerCase();
+      if (!['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(mimeType)) {
+        throw new AppError(415, 'SCREENSHOT_TYPE_UNSUPPORTED', '会话截图仅支持 JPG、PNG、WebP 或 GIF');
+      }
+      let data: Buffer;
+      try {
+        data = await part.toBuffer();
+      } catch (error) {
+        if (multipartErrorCode(error) === 'FST_REQ_FILE_TOO_LARGE')
+          throw new AppError(413, 'SCREENSHOT_TOO_LARGE', '会话截图不能超过 10MB');
+        throw new AppError(422, 'SCREENSHOT_READ_FAILED', '截图文件读取失败，请重新选择图片');
+      }
+      if (!data.length) throw new AppError(422, 'SCREENSHOT_EMPTY', '截图文件为空');
+      let imageRef: string;
+      try {
+        imageRef = await context.storage.put(part.filename, data);
+      } catch {
+        throw new AppError(503, 'SCREENSHOT_STORAGE_FAILED', '截图文件保存失败，请稍后重试');
+      }
+      const run = await context.workflowRunner.startWorkflow(
+        'screenshot_parse',
+        {
+          companyId: customer.companyId,
+          customerId: customer.id,
+          userId: request.user.userId,
+          mimeType,
+          imageBase64: data.toString('base64'),
+          imageRef,
+        },
+        { tenantId: request.user.tenantId },
+      );
+      await context.repository.appendAudit(request.user, {
+        action: 'workflow.started',
+        entityType: 'workflow_run',
+        entityId: run.runId,
+        after: { workflow: 'screenshot_parse', companyId: customer.companyId, customerId: customer.id, imageRef },
+      });
+      return reply.code(202).send({
+        runId: run.runId,
+        status: run.status,
+        workflow: 'screenshot_parse',
+        requiresOperatorConfirmation: true,
+        savedToConversation: false,
+      });
+    },
+  );
+
+  //  deterministic 页面没有 thread/SSE 上下文时的轮询入口；run 仍按 tenantId 隔离。
+  app.get('/api/v1/workflow-runs/:runId', { preHandler: authenticate }, async (request) => {
+    const { runId } = z.object({ runId: z.string().min(1) }).parse(request.params);
+    let snapshot;
+    try {
+      snapshot = await context.workflowRunner.queryRun(runId);
+    } catch {
+      throw notFound('工作流运行');
+    }
+    if (snapshot.tenantId !== request.user.tenantId || snapshot.workflow === 'source_extraction') throw notFound('工作流运行');
+    const { input: _input, tenantId: _tenantId, ...publicRun } = snapshot;
+    return { run: publicRun };
+  });
+}

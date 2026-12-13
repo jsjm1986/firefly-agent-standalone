@@ -1,0 +1,2375 @@
+{
+  "market": {
+    "hs": "854610",
+    "label": "玻璃制电绝缘子",
+    "snapshotDate": "2026-11-06",
+    "series": [
+      {
+        "name": "imports-2023",
+        "url": "https://wits.worldbank.org/trade/comtrade/en/country/ALL/year/2023/tradeflow/Imports/partner/WLD/product/854610",
+        "count": 146,
+        "data": [
+          {
+            "code": "SA",
+            "primaryValue": 64993010.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "US",
+            "primaryValue": 36103300.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "CA",
+            "primaryValue": 20066580.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "FR",
+            "primaryValue": 15803830.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "MY",
+            "primaryValue": 15469340.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "VN",
+            "primaryValue": 14317000.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "BR",
+            "primaryValue": 9515850.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "PT",
+            "primaryValue": 8210330.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "AU",
+            "primaryValue": 8118380.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "TR",
+            "primaryValue": 7143600.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "GB",
+            "primaryValue": 6429000.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "TH",
+            "primaryValue": 5843020.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "AZ",
+            "primaryValue": 5369090.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "UZ",
+            "primaryValue": 4823940.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "MX",
+            "primaryValue": 3971480.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "DE",
+            "primaryValue": 3926610.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "CL",
+            "primaryValue": 3858420.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "CZ",
+            "primaryValue": 3453300.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "NG",
+            "primaryValue": 3164910.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "PE",
+            "primaryValue": 3132000.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "IT",
+            "primaryValue": 2982440.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "KZ",
+            "primaryValue": 2870590.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "ID",
+            "primaryValue": 2865950.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "TZ",
+            "primaryValue": 2854280.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "FI",
+            "primaryValue": 2826260.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "ES",
+            "primaryValue": 2748750.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "SE",
+            "primaryValue": 2601190.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "PK",
+            "primaryValue": 2573030.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "PH",
+            "primaryValue": 2409320.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "UY",
+            "primaryValue": 2377110.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "CM",
+            "primaryValue": 2286980.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "TJ",
+            "primaryValue": 2119230.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "NL",
+            "primaryValue": 2107200.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "EE",
+            "primaryValue": 1972200.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "NO",
+            "primaryValue": 1911190.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "HU",
+            "primaryValue": 1800520.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "LT",
+            "primaryValue": 1449440.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "BE",
+            "primaryValue": 1324210.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "AO",
+            "primaryValue": 1260400.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "HR",
+            "primaryValue": 1257370.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "MZ",
+            "primaryValue": 1219000.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "MR",
+            "primaryValue": 1107040.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "CH",
+            "primaryValue": 1050840.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "NZ",
+            "primaryValue": 863200.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "ZA",
+            "primaryValue": 827300.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "AT",
+            "primaryValue": 821600.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "EC",
+            "primaryValue": 753120.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "RW",
+            "primaryValue": 699570.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "IS",
+            "primaryValue": 687090.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "GR",
+            "primaryValue": 681800.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "CO",
+            "primaryValue": 668500.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "MN",
+            "primaryValue": 662470.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "IN",
+            "primaryValue": 629080.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "GE",
+            "primaryValue": 577470.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "KG",
+            "primaryValue": 535470.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "DK",
+            "primaryValue": 525300.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "IR",
+            "primaryValue": 452070.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "PL",
+            "primaryValue": 451600.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "AE",
+            "primaryValue": 395070.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "AL",
+            "primaryValue": 381180.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "CG",
+            "primaryValue": 380150.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "LK",
+            "primaryValue": 379640.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "IL",
+            "primaryValue": 321000.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "SI",
+            "primaryValue": 310040.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "SK",
+            "primaryValue": 301240.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "BH",
+            "primaryValue": 285700.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "AR",
+            "primaryValue": 276490.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "NE",
+            "primaryValue": 270680.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "AM",
+            "primaryValue": 204470.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "JP",
+            "primaryValue": 198580.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "MK",
+            "primaryValue": 197630.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "SN",
+            "primaryValue": 184410.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "HK",
+            "primaryValue": 170280.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "KR",
+            "primaryValue": 161710.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "GA",
+            "primaryValue": 157060.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "MA",
+            "primaryValue": 132900.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "BO",
+            "primaryValue": 127380.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "CR",
+            "primaryValue": 115070.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "DO",
+            "primaryValue": 102750.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "ML",
+            "primaryValue": 101250.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "BG",
+            "primaryValue": 93250.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "PA",
+            "primaryValue": 88830.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "PG",
+            "primaryValue": 87310.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "IE",
+            "primaryValue": 76150.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "ZM",
+            "primaryValue": 67220.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "BF",
+            "primaryValue": 66990.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "LV",
+            "primaryValue": 66050.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "OM",
+            "primaryValue": 64940.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "CN",
+            "primaryValue": 63380.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "BA",
+            "primaryValue": 63360.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "MD",
+            "primaryValue": 60620.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "BI",
+            "primaryValue": 56110.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "SG",
+            "primaryValue": 52360.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "KW",
+            "primaryValue": 51970.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "IQ",
+            "primaryValue": 50030.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "BJ",
+            "primaryValue": 49640.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "ZW",
+            "primaryValue": 47870.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "UA",
+            "primaryValue": 42770.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "PY",
+            "primaryValue": 42060.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "QA",
+            "primaryValue": 38740.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "LU",
+            "primaryValue": 37950.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "LA",
+            "primaryValue": 32500.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "HN",
+            "primaryValue": 31570.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "KE",
+            "primaryValue": 25890.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "GH",
+            "primaryValue": 22020.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "JM",
+            "primaryValue": 15490.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "NI",
+            "primaryValue": 13930.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "SV",
+            "primaryValue": 13360.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "TN",
+            "primaryValue": 13250.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "JO",
+            "primaryValue": 10000.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "TT",
+            "primaryValue": 9110.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "GT",
+            "primaryValue": 8320.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "KH",
+            "primaryValue": 7390.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "BW",
+            "primaryValue": 6960.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "LR",
+            "primaryValue": 5250.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "NA",
+            "primaryValue": 4990.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "LB",
+            "primaryValue": 4410.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "MG",
+            "primaryValue": 4260.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "AD",
+            "primaryValue": 4250.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "EG",
+            "primaryValue": 3190.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "TG",
+            "primaryValue": 2840.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "KM",
+            "primaryValue": 2810.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "SZ",
+            "primaryValue": 2200.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "BB",
+            "primaryValue": 1770.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "ET",
+            "primaryValue": 1580.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "BT",
+            "primaryValue": 1490.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "MV",
+            "primaryValue": 1210.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "LS",
+            "primaryValue": 1030.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "MU",
+            "primaryValue": 880.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "MM",
+            "primaryValue": 880.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "MW",
+            "primaryValue": 820.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "CV",
+            "primaryValue": 760.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "SC",
+            "primaryValue": 290.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "UG",
+            "primaryValue": 250.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "FJ",
+            "primaryValue": 140.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "ST",
+            "primaryValue": 130.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "MT",
+            "primaryValue": 100.0,
+            "year": 2023,
+            "partner": "WLD"
+          },
+          {
+            "code": "BN",
+            "primaryValue": 50.0,
+            "year": 2023,
+            "partner": "WLD"
+          }
+        ]
+      },
+      {
+        "name": "imports-2024",
+        "url": "https://wits.worldbank.org/trade/comtrade/en/country/ALL/year/2024/tradeflow/Imports/partner/WLD/product/854610",
+        "count": 127,
+        "data": [
+          {
+            "code": "SA",
+            "primaryValue": 100123330.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "US",
+            "primaryValue": 32429180.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "FR",
+            "primaryValue": 21734210.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "CA",
+            "primaryValue": 21517360.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "TH",
+            "primaryValue": 18081640.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "MY",
+            "primaryValue": 12936560.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "BR",
+            "primaryValue": 8303170.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "DZ",
+            "primaryValue": 7827930.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "GB",
+            "primaryValue": 7330670.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "PT",
+            "primaryValue": 6187780.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "KW",
+            "primaryValue": 6051540.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "UZ",
+            "primaryValue": 5492490.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "SE",
+            "primaryValue": 5124230.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "ID",
+            "primaryValue": 4778980.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "EG",
+            "primaryValue": 4770370.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "CL",
+            "primaryValue": 4374730.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "IQ",
+            "primaryValue": 4356220.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "AZ",
+            "primaryValue": 4267400.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "AU",
+            "primaryValue": 3859980.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "DE",
+            "primaryValue": 3449360.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "PE",
+            "primaryValue": 2978500.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "KZ",
+            "primaryValue": 2802660.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "MX",
+            "primaryValue": 2544630.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "PK",
+            "primaryValue": 2473900.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "NO",
+            "primaryValue": 2180680.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "NL",
+            "primaryValue": 2139650.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "HU",
+            "primaryValue": 2048000.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "TZ",
+            "primaryValue": 1896160.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "EE",
+            "primaryValue": 1860450.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "IN",
+            "primaryValue": 1842180.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "PL",
+            "primaryValue": 1824170.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "PH",
+            "primaryValue": 1797890.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "MR",
+            "primaryValue": 1655110.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "CZ",
+            "primaryValue": 1600990.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "LT",
+            "primaryValue": 1533930.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "FI",
+            "primaryValue": 1488640.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "GR",
+            "primaryValue": 1484150.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "ES",
+            "primaryValue": 1438410.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "HR",
+            "primaryValue": 1384860.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "BE",
+            "primaryValue": 1382610.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "KH",
+            "primaryValue": 1369710.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "TR",
+            "primaryValue": 1241060.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "MD",
+            "primaryValue": 964920.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "CN",
+            "primaryValue": 910810.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "PA",
+            "primaryValue": 882490.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "NZ",
+            "primaryValue": 840650.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "CH",
+            "primaryValue": 837700.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "AM",
+            "primaryValue": 752150.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "AL",
+            "primaryValue": 627450.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "IT",
+            "primaryValue": 618390.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "AO",
+            "primaryValue": 612340.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "IL",
+            "primaryValue": 584000.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "ZA",
+            "primaryValue": 558020.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "UA",
+            "primaryValue": 549710.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "MA",
+            "primaryValue": 500350.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "AR",
+            "primaryValue": 476980.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "AT",
+            "primaryValue": 427150.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "NG",
+            "primaryValue": 406950.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "DO",
+            "primaryValue": 368910.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "PY",
+            "primaryValue": 355670.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "DK",
+            "primaryValue": 353380.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "CR",
+            "primaryValue": 325940.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "KG",
+            "primaryValue": 294940.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "MG",
+            "primaryValue": 287190.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "BA",
+            "primaryValue": 278660.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "GE",
+            "primaryValue": 268040.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "CO",
+            "primaryValue": 211820.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "IE",
+            "primaryValue": 209280.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "BJ",
+            "primaryValue": 208080.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "TN",
+            "primaryValue": 203990.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "KR",
+            "primaryValue": 175820.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "HK",
+            "primaryValue": 134760.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "BO",
+            "primaryValue": 134670.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "MZ",
+            "primaryValue": 105780.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "SK",
+            "primaryValue": 99360.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "MK",
+            "primaryValue": 95280.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "SG",
+            "primaryValue": 91970.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "SI",
+            "primaryValue": 85670.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "SN",
+            "primaryValue": 80590.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "BG",
+            "primaryValue": 62040.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "JP",
+            "primaryValue": 59860.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "LV",
+            "primaryValue": 55840.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "CG",
+            "primaryValue": 41380.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "LK",
+            "primaryValue": 40810.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "QA",
+            "primaryValue": 32890.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "GH",
+            "primaryValue": 31600.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "BH",
+            "primaryValue": 29330.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "IS",
+            "primaryValue": 26800.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "LU",
+            "primaryValue": 24660.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "PG",
+            "primaryValue": 21640.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "BW",
+            "primaryValue": 18400.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "MW",
+            "primaryValue": 15670.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "SV",
+            "primaryValue": 14870.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "ZM",
+            "primaryValue": 13930.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "OM",
+            "primaryValue": 13320.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "LB",
+            "primaryValue": 12980.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "HN",
+            "primaryValue": 12410.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "GT",
+            "primaryValue": 8029.999999999999,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "ML",
+            "primaryValue": 7790.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "UG",
+            "primaryValue": 6840.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "EC",
+            "primaryValue": 6470.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "BM",
+            "primaryValue": 4590.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "ZW",
+            "primaryValue": 4190.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "NA",
+            "primaryValue": 4040.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "KE",
+            "primaryValue": 3530.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "UY",
+            "primaryValue": 2660.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "LS",
+            "primaryValue": 2660.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "LR",
+            "primaryValue": 2550.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "RW",
+            "primaryValue": 2350.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "BF",
+            "primaryValue": 1960.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "FJ",
+            "primaryValue": 1610.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "GY",
+            "primaryValue": 1590.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "TT",
+            "primaryValue": 1470.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "NE",
+            "primaryValue": 1140.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "JM",
+            "primaryValue": 790.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "NI",
+            "primaryValue": 480.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "CV",
+            "primaryValue": 300.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "KY",
+            "primaryValue": 170.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "BS",
+            "primaryValue": 30.0,
+            "year": 2024,
+            "partner": "WLD"
+          },
+          {
+            "code": "MV",
+            "primaryValue": 20.0,
+            "year": 2024,
+            "partner": "WLD"
+          }
+        ]
+      },
+      {
+        "name": "china-2024",
+        "url": "https://wits.worldbank.org/trade/comtrade/en/country/ALL/year/2024/tradeflow/Imports/partner/CHN/product/854610",
+        "count": 99,
+        "data": [
+          {
+            "code": "US",
+            "primaryValue": 24543820.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "SA",
+            "primaryValue": 18964200.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "MY",
+            "primaryValue": 8481880.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "BR",
+            "primaryValue": 7261750.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "DZ",
+            "primaryValue": 7119730.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "FR",
+            "primaryValue": 5434680.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "IQ",
+            "primaryValue": 4251150.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "CL",
+            "primaryValue": 4023050.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "KW",
+            "primaryValue": 3535320.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "ID",
+            "primaryValue": 3304850.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "AU",
+            "primaryValue": 2893860.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "PE",
+            "primaryValue": 2862880.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "PK",
+            "primaryValue": 2473900.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "MR",
+            "primaryValue": 1647600.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "TH",
+            "primaryValue": 1645320.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "TZ",
+            "primaryValue": 1584650.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "PL",
+            "primaryValue": 1525900.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "GR",
+            "primaryValue": 1458270.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "CA",
+            "primaryValue": 1446880.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "KH",
+            "primaryValue": 1368660.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "FI",
+            "primaryValue": 1137400.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "MX",
+            "primaryValue": 1068080.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "TR",
+            "primaryValue": 1004070.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "EE",
+            "primaryValue": 965980.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "PA",
+            "primaryValue": 878530.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "GB",
+            "primaryValue": 806340.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "UZ",
+            "primaryValue": 788130.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "PH",
+            "primaryValue": 786530.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "NZ",
+            "primaryValue": 773780.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "AZ",
+            "primaryValue": 660930.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "AL",
+            "primaryValue": 627450.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "HU",
+            "primaryValue": 494090.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "LT",
+            "primaryValue": 430450.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "PT",
+            "primaryValue": 419060.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "AO",
+            "primaryValue": 409010.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "NG",
+            "primaryValue": 404660.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "UA",
+            "primaryValue": 400790.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "ZA",
+            "primaryValue": 389390.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "ES",
+            "primaryValue": 386880.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "IN",
+            "primaryValue": 378630.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "DO",
+            "primaryValue": 368410.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "PY",
+            "primaryValue": 355670.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "MA",
+            "primaryValue": 318380.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "SE",
+            "primaryValue": 296000.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "BE",
+            "primaryValue": 291250.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "HR",
+            "primaryValue": 186870.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "NO",
+            "primaryValue": 139740.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "CR",
+            "primaryValue": 132890.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "MG",
+            "primaryValue": 131030.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "HK",
+            "primaryValue": 130180.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "CO",
+            "primaryValue": 128220.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "BO",
+            "primaryValue": 127610.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "MZ",
+            "primaryValue": 63630.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "DE",
+            "primaryValue": 45010.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "DK",
+            "primaryValue": 43720.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "CG",
+            "primaryValue": 41380.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "KR",
+            "primaryValue": 40160.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "LK",
+            "primaryValue": 40040.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "AR",
+            "primaryValue": 31100.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "GH",
+            "primaryValue": 29280.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "IT",
+            "primaryValue": 29030.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "NL",
+            "primaryValue": 28340.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "CZ",
+            "primaryValue": 22930.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "JP",
+            "primaryValue": 19920.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "IE",
+            "primaryValue": 17350.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "KZ",
+            "primaryValue": 16670.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "MW",
+            "primaryValue": 15250.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "LB",
+            "primaryValue": 12980.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "MD",
+            "primaryValue": 10450.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "ML",
+            "primaryValue": 7790.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "EC",
+            "primaryValue": 6470.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "AM",
+            "primaryValue": 6290.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "SN",
+            "primaryValue": 5940.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "BW",
+            "primaryValue": 4740.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "ZM",
+            "primaryValue": 4160.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "CH",
+            "primaryValue": 2810.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "UY",
+            "primaryValue": 2660.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "SG",
+            "primaryValue": 2430.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "SV",
+            "primaryValue": 2160.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "UG",
+            "primaryValue": 2110.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "CN",
+            "primaryValue": 2060.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "EG",
+            "primaryValue": 1810.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "NE",
+            "primaryValue": 1140.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "OM",
+            "primaryValue": 1100.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "AT",
+            "primaryValue": 590.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "NI",
+            "primaryValue": 480.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "BG",
+            "primaryValue": 270.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "TN",
+            "primaryValue": 240.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "CV",
+            "primaryValue": 200.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "PG",
+            "primaryValue": 170.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "GY",
+            "primaryValue": 160.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "BH",
+            "primaryValue": 120.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "MV",
+            "primaryValue": 20.0,
+            "year": 2024,
+            "partner": "CHN"
+          },
+          {
+            "code": "NA",
+            "primaryValue": 0.0,
+            "year": 2024,
+            "partner": "CHN"
+          }
+        ]
+      }
+    ],
+    "source": "World Bank WITS / UN Comtrade",
+    "unit": "USD; WITS source unit 1000 USD converted ×1000"
+  },
+  "models": [],
+  "buyers": [
+    {
+      "publicEvidence": true,
+      "legalName": "Saudi Electricity Company",
+      "countryCode": "SA",
+      "buyerType": "电网业主 / 公用事业",
+      "summary": "官方入口区分供应商与制造商资格。需取得当前类别与技术规范，核对境外制造商路径，不把本地企业材料清单套到安玻。",
+      "procurement": "the appropriate supplier qualification route and product-category contact",
+      "chain": "输电技术部门制定规范 → 供应商 / 产品资格审查 → 招采评审 → 框架或项目合同 → 按订单调用；预估数量不等于保证采购。",
+      "signal": "存在业务相关依据；尚无当前采购确认",
+      "source": "供应商及制造商预资格入口",
+      "links": [
+        "https://www.se.com.sa/suppliers/Home.aspx/Home.aspx"
+      ],
+      "contactPage": "https://www.se.com.sa/e-bid",
+      "asOf": "2026-11-06"
+    },
+    {
+      "publicEvidence": true,
+      "legalName": "Tenaga Nasional Berhad (TNB)",
+      "countryCode": "MY",
+      "buyerType": "电网业主 / 公用事业",
+      "summary": "官方采购页面列出供应商登记与参与要求。输电玻璃绝缘子的具体类别、产品资格及境外制造商路径需向对应部门核验，不能直接套用配网要求。",
+      "procurement": "the appropriate supplier qualification route and product-category contact",
+      "chain": "输电技术部门制定规范 → 供应商 / 产品资格审查 → 招采评审 → 框架或项目合同 → 按订单调用；预估数量不等于保证采购。",
+      "signal": "存在业务相关依据；尚无当前采购确认",
+      "source": "供应商参与要求",
+      "links": [
+        "https://www.tnb.com.my/doing-business-with-tnb/suppliers/our-requirements"
+      ],
+      "contactPage": "https://www.tnb.com.my/doing-business-with-tnb/suppliers/our-requirements",
+      "asOf": "2026-11-06"
+    },
+    {
+      "publicEvidence": true,
+      "legalName": "Averge Technologies",
+      "countryCode": "ZA",
+      "buyerType": "电力器材渠道商",
+      "summary": "官网包含钢化玻璃盘形绝缘子条目，但条目材料写为瓷，存在信息冲突。渠道业务相关；实际玻璃产品范围、品牌与采购需求需另行核实。",
+      "procurement": "the appropriate supplier qualification route and product-category contact",
+      "chain": "渠道产品负责人筛选制造商 → 目标电网或终端技术审查 → 进口 / 配套主体采购 → 仓储与售后交付；代理授权、库存与订单不能混为一谈。",
+      "signal": "存在业务相关依据；尚无当前采购确认",
+      "source": "绝缘子产品目录",
+      "links": [
+        "https://averge.co.za/insulators/"
+      ],
+      "contactPage": "https://averge.co.za/contact/",
+      "asOf": "2026-11-06"
+    },
+    {
+      "publicEvidence": true,
+      "legalName": "KEC International",
+      "countryCode": "IN",
+      "buyerType": "输电工程承包商",
+      "summary": "企业公开开展输电线路与变电站 EPC 业务。业务相关性明确；玻璃绝缘子是否由其采购、项目所在地、指定品牌与采购窗口尚未确认。",
+      "procurement": "the appropriate supplier qualification route and product-category contact",
+      "chain": "业主 / 设计院制定技术规范 → EPC 技术团队审查替代 → 项目采购询价 → 合同主体下单；业主批准与承包商采购权限分别确认。",
+      "signal": "存在业务相关依据；尚无当前采购确认",
+      "source": "输配电 EPC 业务",
+      "links": [
+        "https://www.kecrpg.com/power-transmission-%26-distribution"
+      ],
+      "contactPage": "https://www.kecrpg.com/power-transmission-%26-distribution",
+      "asOf": "2026-11-06"
+    },
+    {
+      "publicEvidence": true,
+      "legalName": "Kalpataru Projects International",
+      "countryCode": "IN",
+      "buyerType": "输电工程承包商",
+      "summary": "官网披露输配电与工程承包能力。应按具体项目和采购包筛选，不因项目总金额较大就推定存在可供安玻承接的绝缘子订单。",
+      "procurement": "the appropriate supplier qualification route and product-category contact",
+      "chain": "业主 / 设计院制定技术规范 → EPC 技术团队审查替代 → 项目采购询价 → 合同主体下单；业主批准与承包商采购权限分别确认。",
+      "signal": "存在业务相关依据；尚无当前采购确认",
+      "source": "输配电项目业务",
+      "links": [
+        "https://www.kalpataruprojects.com/our-businesses/power-transmission-and-distribution"
+      ],
+      "contactPage": "https://www.kalpataruprojects.com/our-businesses/power-transmission-and-distribution",
+      "asOf": "2026-11-06"
+    },
+    {
+      "publicEvidence": true,
+      "legalName": "NTCSA",
+      "countryCode": "ZA",
+      "buyerType": "电网业主 / 公用事业",
+      "summary": "E2213NTCSAMWP 为玻璃绝缘子五年框架采购。原招标已非当前开放窗口；本次未确认授标结果、现时调用数量或安玻准入资格。",
+      "procurement": "the appropriate supplier qualification route and product-category contact",
+      "chain": "输电技术部门制定规范 → 供应商 / 产品资格审查 → 招采评审 → 框架或项目合同 → 按订单调用；预估数量不等于保证采购。",
+      "signal": "存在历史采购项目；当前状态需复核",
+      "source": "玻璃绝缘子框架 · 历史项目",
+      "links": [
+        "https://www.etenders.gov.za/home/Download/?blobName=52be53f9-17af-4d0b-b458-3c437d297517.pdf&downloadedFileName=Invitation%20to%20Tender_Glass%20Insulators%20E2213NTCSAMWP%20final.pdf-Signed.pdf"
+      ],
+      "contactPage": "https://www.ntcsa.co.za/contact-us/",
+      "asOf": "2026-11-06"
+    }
+  ],
+  "cases": [
+    {
+      "id": "AN-S01",
+      "name": "Example Grid Partner 1 · 演练",
+      "countryCode": "MY",
+      "buyerType": "工程承包商",
+      "domain": "grid-1.example.invalid",
+      "researchBrief": {
+        "fit": "示例线路设备技术评审",
+        "chain": "采购与技术团队",
+        "question": "核对所需型号与评审时间"
+      }
+    },
+    {
+      "id": "AN-S02",
+      "name": "Example Grid Partner 2 · 演练",
+      "countryCode": "AE",
+      "buyerType": "工程承包商",
+      "domain": "grid-2.example.invalid",
+      "researchBrief": {
+        "fit": "示例线路设备技术评审",
+        "chain": "采购与技术团队",
+        "question": "核对所需型号与评审时间"
+      }
+    },
+    {
+      "id": "AN-S03",
+      "name": "Example Grid Partner 3 · 演练",
+      "countryCode": "BR",
+      "buyerType": "工程承包商",
+      "domain": "grid-3.example.invalid",
+      "researchBrief": {
+        "fit": "示例线路设备技术评审",
+        "chain": "采购与技术团队",
+        "question": "核对所需型号与评审时间"
+      }
+    },
+    {
+      "id": "AN-S04",
+      "name": "Example Grid Partner 4 · 演练",
+      "countryCode": "MX",
+      "buyerType": "工程承包商",
+      "domain": "grid-4.example.invalid",
+      "researchBrief": {
+        "fit": "示例线路设备技术评审",
+        "chain": "采购与技术团队",
+        "question": "核对所需型号与评审时间"
+      }
+    },
+    {
+      "id": "AN-S05",
+      "name": "Example Grid Partner 5 · 演练",
+      "countryCode": "VN",
+      "buyerType": "工程承包商",
+      "domain": "grid-5.example.invalid",
+      "researchBrief": {
+        "fit": "示例线路设备技术评审",
+        "chain": "采购与技术团队",
+        "question": "核对所需型号与评审时间"
+      }
+    }
+  ],
+  "threads": [
+    {
+      "accountId": "AN-S01",
+      "channel": "Email",
+      "messages": [
+        {
+          "id": "AN-S01-in",
+          "direction": "in",
+          "time": "2026-01-05T09:00:00Z",
+          "text": "Please share the catalogue for this training review.",
+          "zh": "请提供本次演练评审的产品目录。"
+        }
+      ]
+    },
+    {
+      "accountId": "AN-S02",
+      "channel": "Email",
+      "messages": [
+        {
+          "id": "AN-S02-in",
+          "direction": "in",
+          "time": "2026-01-05T09:00:00Z",
+          "text": "Please share the catalogue for this training review.",
+          "zh": "请提供本次演练评审的产品目录。"
+        }
+      ]
+    },
+    {
+      "accountId": "AN-S03",
+      "channel": "Email",
+      "messages": [
+        {
+          "id": "AN-S03-in",
+          "direction": "in",
+          "time": "2026-01-05T09:00:00Z",
+          "text": "Please share the catalogue for this training review.",
+          "zh": "请提供本次演练评审的产品目录。"
+        }
+      ]
+    },
+    {
+      "accountId": "AN-S04",
+      "channel": "Email",
+      "messages": [
+        {
+          "id": "AN-S04-in",
+          "direction": "in",
+          "time": "2026-01-05T09:00:00Z",
+          "text": "Please share the catalogue for this training review.",
+          "zh": "请提供本次演练评审的产品目录。"
+        }
+      ]
+    },
+    {
+      "accountId": "AN-S05",
+      "channel": "Email",
+      "messages": [
+        {
+          "id": "AN-S05-in",
+          "direction": "in",
+          "time": "2026-01-05T09:00:00Z",
+          "text": "Please share the catalogue for this training review.",
+          "zh": "请提供本次演练评审的产品目录。"
+        }
+      ]
+    }
+  ],
+  "documents": [],
+  "media": [],
+  "profile": {}
+}

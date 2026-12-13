@@ -1,0 +1,669 @@
+/* 企业外贸能力诊断评估页（单证室风格 · 严格遵循 DESIGN.md Token） */
+
+.ta-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ta-industry-select {
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: var(--surface-raised);
+  color: var(--ink);
+  font-size: 12.5px;
+}
+
+.ta-layout {
+  display: grid;
+  gap: 18px;
+}
+
+.ta-empty,
+.ta-empty-card {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  padding: 40px 24px;
+  gap: 10px;
+}
+
+.ta-empty-icon {
+  font-size: 28px;
+  color: var(--accent);
+}
+
+.ta-empty-card h2 {
+  margin: 0;
+  font-size: 16px;
+  color: var(--ink);
+}
+
+.ta-empty-card p {
+  margin: 0;
+  max-width: 640px;
+  font-size: 13px;
+  color: var(--ink-soft);
+  line-height: 1.65;
+}
+
+.ta-empty-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+/* ---------- 版本切换条 ---------- */
+
+.ta-version-bar {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.ta-version-card {
+  min-width: 170px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: var(--surface);
+  text-align: left;
+  cursor: pointer;
+  display: grid;
+  gap: 4px;
+  transition: border-color 0.14s ease;
+}
+
+.ta-version-card:hover {
+  border-color: var(--accent);
+}
+
+.ta-version-card.active {
+  border-color: var(--accent);
+  box-shadow: inset 3px 0 0 0 var(--accent);
+  background: var(--surface-raised);
+}
+
+.ta-version-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+.ta-version-mode {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.ta-version-score {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-family: var(--firefly-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.ta-version-score small {
+  font-family: inherit;
+  font-size: 11.5px;
+  color: var(--ink-soft);
+  font-weight: 500;
+}
+
+.ta-delta-up {
+  font-style: normal;
+  font-size: 11.5px;
+  color: var(--success);
+}
+
+.ta-delta-down {
+  font-style: normal;
+  font-size: 11.5px;
+  color: var(--seal-red);
+}
+
+.ta-version-date {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+/* ---------- 警示与升级引导横幅 ---------- */
+
+.ta-redline-banner {
+  padding: 11px 14px;
+  border: 1px solid var(--seal-red);
+  border-radius: 2px;
+  background: #fdf3f2;
+  color: var(--seal-red);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.ta-upgrade-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 2px;
+  background: var(--surface);
+}
+
+.ta-upgrade-banner strong {
+  font-size: 13.5px;
+  color: var(--ink);
+}
+
+.ta-upgrade-banner p {
+  margin: 3px 0 0;
+  font-size: 12.5px;
+  color: var(--ink-soft);
+}
+
+/* ---------- 总评印章 + 三层递进结论 ---------- */
+
+.ta-hero-block {
+  display: grid;
+  grid-template-columns: 184px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.ta-grade-seal {
+  border: 1.5px solid var(--accent);
+  border-radius: 2px;
+  padding: 16px 12px;
+  background: var(--surface-raised);
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  gap: 4px;
+}
+
+.ta-grade-seal-red {
+  border-color: var(--seal-red);
+}
+
+.ta-grade-code {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+  letter-spacing: 0.04em;
+}
+
+.ta-grade-seal-red .ta-grade-code,
+.ta-grade-seal-red .ta-grade-score {
+  color: var(--seal-red);
+}
+
+.ta-grade-score {
+  font-size: 42px;
+  line-height: 1.05;
+  font-weight: 700;
+  color: var(--accent);
+  font-family: var(--firefly-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.ta-grade-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.ta-grade-tier {
+  margin-top: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: var(--canvas);
+  font-size: 11.5px;
+  color: var(--ink-soft);
+}
+
+.ta-hero-body {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.ta-meta-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.ta-layers-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ta-layer-card {
+  padding: 10px 12px;
+  background: var(--canvas);
+  border: 1px solid var(--line-soft);
+  border-radius: 2px;
+}
+
+.ta-layer-card strong {
+  display: block;
+  font-size: 12.5px;
+  color: var(--accent);
+  margin-bottom: 4px;
+}
+
+.ta-layer-card p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ink);
+}
+
+.ta-disposal-row {
+  display: grid;
+  gap: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-soft);
+  font-size: 12.5px;
+  color: var(--ink-soft);
+}
+
+.ta-disposal-row strong {
+  color: var(--ink);
+}
+
+/* ---------- 六力雷达图与表格 ---------- */
+
+.ta-radar-split {
+  display: grid;
+  grid-template-columns: 430px minmax(0, 1fr);
+  gap: 20px;
+  align-items: center;
+}
+
+.ta-radar-box {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+}
+
+.ta-radar-svg {
+  width: 100%;
+  max-width: 440px;
+  height: auto;
+}
+
+.ta-radar-ring {
+  fill: none;
+  stroke: var(--line);
+  stroke-width: 1;
+}
+
+.ta-radar-axis {
+  stroke: var(--line);
+  stroke-width: 1;
+}
+
+.ta-radar-area {
+  fill: rgba(36, 59, 130, 0.14);
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+.ta-radar-prev {
+  fill: rgba(118, 115, 108, 0.08);
+  stroke: var(--muted);
+  stroke-width: 1.4;
+  stroke-dasharray: 4 3;
+}
+
+.ta-radar-dot {
+  fill: var(--accent);
+}
+
+.ta-radar-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  fill: var(--ink);
+}
+
+.ta-radar-score {
+  font-size: 10.5px;
+  fill: var(--accent);
+  font-family: var(--firefly-mono);
+}
+
+.ta-radar-legend {
+  display: flex;
+  gap: 16px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.ta-radar-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ta-legend-line {
+  display: inline-block;
+  width: 16px;
+  height: 0;
+}
+
+.ta-legend-cur {
+  border-top: 2px solid var(--accent);
+}
+
+.ta-legend-prev {
+  border-top: 1.5px dashed var(--muted);
+}
+
+/* ---------- 堵点归因卡片 ---------- */
+
+.ta-bottleneck-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 12px;
+}
+
+.ta-bottleneck-card {
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  padding: 12px 14px;
+  background: var(--surface-raised);
+  display: grid;
+  gap: 8px;
+  align-content: start;
+}
+
+.ta-bottleneck-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ta-bottleneck-head strong {
+  font-size: 13.5px;
+  color: var(--ink);
+}
+
+.ta-bottleneck-reason {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ink-soft);
+  line-height: 1.55;
+}
+
+.ta-bottleneck-policy {
+  display: grid;
+  gap: 4px;
+  padding: 8px 10px;
+  background: var(--canvas);
+  border: 1px solid var(--line-soft);
+  border-radius: 2px;
+  font-size: 12px;
+  color: var(--ink);
+}
+
+.ta-bottleneck-policy span {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.ta-bottleneck-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line-soft);
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+
+/* ---------- 首单路径、双栏与 12 个月路线图 ---------- */
+
+.ta-two-col {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.ta-path-highlight {
+  display: grid;
+  gap: 6px;
+  padding: 12px 14px;
+  background: var(--canvas);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 2px;
+}
+
+.ta-path-highlight strong {
+  font-size: 14px;
+  color: var(--ink);
+}
+
+.ta-path-highlight p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ink-soft);
+}
+
+.ta-path-highlight small {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.ta-measures-list {
+  margin: 12px 0 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--ink-soft);
+}
+
+.ta-roadmap-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.ta-roadmap-card {
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  padding: 12px 13px;
+  background: var(--surface-raised);
+  display: grid;
+  gap: 8px;
+  align-content: start;
+}
+
+.ta-roadmap-head {
+  display: grid;
+  gap: 5px;
+  justify-items: start;
+}
+
+.ta-roadmap-head strong {
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.ta-roadmap-obj {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ink-soft);
+}
+
+.ta-roadmap-card ul {
+  margin: 0;
+  padding-left: 16px;
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+
+.ta-roadmap-kpi {
+  padding-top: 8px;
+  border-top: 1px solid var(--line-soft);
+  font-size: 12px;
+  color: var(--ink);
+}
+
+/* ---------- 24 项指标明细与 8 题补充表单 ---------- */
+
+.ta-filter-group {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ta-badge-missing {
+  background: var(--canvas);
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+
+.ta-excerpt {
+  margin-top: 5px;
+  padding: 5px 8px;
+  background: var(--canvas);
+  border-left: 2px solid var(--line);
+  font-size: 11.5px;
+  color: var(--ink-soft);
+}
+
+.ta-excerpt span {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.ta-honors-field {
+  margin-top: 14px;
+  display: grid;
+  gap: 7px;
+}
+
+.ta-honors-label {
+  font-size: 12.5px;
+  color: var(--ink-soft);
+}
+
+.ta-honors-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+/* ---------- 页面级软联动提示条与右侧栏评估卡 ---------- */
+
+.ta-linkage-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  margin-bottom: 14px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 2px;
+  background: var(--surface);
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+.ta-linkage-note-red {
+  border-left-color: var(--seal-red);
+  background: #fdf3f2;
+  color: var(--seal-red);
+}
+
+.ta-linkage-note a {
+  flex: none;
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.context-assess-card {
+  display: grid;
+  gap: 6px;
+  padding: 9px 10px;
+  background: var(--canvas);
+  border: 1px solid var(--line-soft);
+  border-radius: 2px;
+}
+
+.context-assess-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.context-assess-score {
+  font-family: var(--firefly-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.context-assess-score-red {
+  color: var(--seal-red);
+}
+
+.context-assess-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+@media (max-width: 1120px) {
+  .ta-radar-split {
+    grid-template-columns: 1fr;
+  }
+  .ta-roadmap-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ta-two-col {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 900px) {
+  .ta-hero-block {
+    grid-template-columns: 1fr;
+  }
+  .ta-layers-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 600px) {
+  .ta-roadmap-grid {
+    grid-template-columns: 1fr;
+  }
+}

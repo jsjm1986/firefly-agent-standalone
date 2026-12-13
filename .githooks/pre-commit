@@ -1,0 +1,11 @@
+#!/bin/bash
+# 萤火 agent 仓 pre-commit：仅检查本次暂存的 TS/TSX/CSS 文件排版（秒级）。
+# 启用方式：git config core.hooksPath .githooks（克隆后执行一次）
+files=$(git diff --cached --name-only --diff-filter=ACM | grep -E '\.(ts|tsx|css)$' | grep -v '^infra/')
+[ -z "$files" ] && exit 0
+echo "$files" | xargs npx prettier --check --log-level warn 2>/dev/null
+if [ $? -ne 0 ]; then
+  echo "排版未收敛：运行 npm run format 或 npx prettier --write <文件> 后重新暂存" >&2
+  exit 1
+fi
+exit 0

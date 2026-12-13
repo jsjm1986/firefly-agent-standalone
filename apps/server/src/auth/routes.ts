@@ -1,0 +1,178 @@
+/**
+ * 鉴权路由：注册 / 登录 / 当前身份。
+ * 中文错误文案与旧系统语义保持一致；JWT 有效期 12h。
+ */
+import { createHash, randomBytes } from 'node:crypto';
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { AppError } from '@firefly/shared';
+import { hashPassword, verifyPassword } from '@firefly/domain';
+import type { ServerEnv } from '../env.js';
+import type { Repository } from '../db/types.js';
+import { ANBO_DEMO_EMAIL, ANBO_DEMO_TENANT_NAME, anboDemoPrincipal, type AnboDemoSeed } from '../db/seed.js';
+import { authenticate } from './index.js';
+
+const passwordSchema = z
+  .string()
+  .min(10, '密码至少 10 位')
+  .max(128, '密码不能超过 128 位')
+  .regex(/[A-Za-z]/, '密码需包含字母')
+  .regex(/\d/, '密码需包含数字');
+const safeName = (max: number) =>
+  z
+    .string()
+    .trim()
+    .min(2, '名称至少 2 个字符')
+    .max(max)
+    .refine((value) => !/[<>]/.test(value), '名称不能包含尖括号');
+
+const registerSchema = z.object({
+  tenantName: safeName(100),
+  displayName: safeName(60),
+  email: z.string().trim().email('邮箱格式不正确'),
+  password: passwordSchema,
+});
+const loginSchema = z
+  .object({
+    login: z.string().trim().min(1).max(254).optional(),
+    email: z.string().trim().min(1).max(254).optional(),
+    password: z.string().min(1, '请输入密码').max(128),
+  })
+  .refine((value) => value.login || value.email, '请输入邮箱或登录名');
+const acceptSchema = z.object({ token: z.string().min(32), displayName: safeName(60), password: passwordSchema });
+const inviteSchema = z.object({
+  email: z.string().trim().email('邮箱格式不正确'),
+  role: z.enum(['ADMIN', 'OPERATOR', 'REVIEWER', 'VIEWER']),
+});
+
+const tokenHash = (value: string) => createHash('sha256').update(value).digest('hex');
+const isConflict = (error: unknown) =>
+  error instanceof Error && (error.message === 'AUTH_EMAIL_EXISTS' || (error as { code?: string }).code === '23505');
+
+export type AuthRoutesContext = {
+  env: ServerEnv;
+  repository: Repository;
+  seedAnboDemo?: AnboDemoSeed;
+};
+
+export async function registerAuthRoutes(app: FastifyInstance, context: AuthRoutesContext): Promise<void> {
+  app.get('/api/v1/auth/config', async () => ({ selfRegistrationEnabled: context.env.SELF_REGISTRATION_ENABLED }));
+
+  app.post('/api/v1/auth/register', async (request, reply) => {
+    if (!context.env.SELF_REGISTRATION_ENABLED) {
+      throw new AppError(403, 'REGISTRATION_DISABLED', '当前仅开放邀请注册');
+    }
+    const body = registerSchema.parse(request.body);
+    try {
+      const created = await context.repository.registerTenantOwner({
+        workspace: { trialDays: context.env.TRIAL_DAYS },
+        displayName: body.displayName,
+        tenantName: body.tenantName,
+        email: body.email.toLowerCase(),
+        passwordHash: await hashPassword(body.password),
+      });
+      if (!created.workspace) throw new AppError(500, 'WORKSPACE_REQUIRED', '企业开通失败');
+      const { company, subscription } = created.workspace;
+      return reply.code(201).send({
+        token: app.jwt.sign(created.principal, { expiresIn: '12h' }),
+        principal: created.principal,
+        tenant: created.tenant,
+        member: created.member,
+        company,
+        subscription,
+      });
+    } catch (error) {
+      if (isConflict(error)) throw new AppError(409, 'EMAIL_ALREADY_REGISTERED', '该邮箱已注册');
+      throw error;
+    }
+  });
+
+  app.post('/api/v1/auth/login', async (request) => {
+    const body = loginSchema.parse(request.body);
+    const loginName = (body.login ?? body.email ?? '').toLowerCase();
+    if (
+      context.env.NODE_ENV !== 'production' &&
+      context.env.DEMO_LOGIN_PASSWORD &&
+      loginName === 'egoint' &&
+      body.password === context.env.DEMO_LOGIN_PASSWORD
+    ) {
+      const principal = anboDemoPrincipal();
+      await context.repository.bootstrapPrincipal(principal, ANBO_DEMO_TENANT_NAME);
+      await context.repository.ensureTrialSubscription(principal, context.env.TRIAL_DAYS);
+      if (context.seedAnboDemo) await context.seedAnboDemo(context.repository, principal);
+      return {
+        token: app.jwt.sign(principal, { expiresIn: '12h' }),
+        principal,
+        displayName: 'Egoint 测试账号',
+      };
+    }
+
+    const identity = await context.repository.findAuthIdentity(loginName);
+    if (!identity || identity.status !== 'ACTIVE' || !(await verifyPassword(body.password, identity.passwordHash))) {
+      throw new AppError(401, 'INVALID_CREDENTIALS', '账号或密码不正确');
+    }
+    const principal = { tenantId: identity.tenantId, userId: identity.userId, email: identity.email, role: identity.role };
+    return {
+      token: app.jwt.sign({ ...principal, credentialSession: true }, { expiresIn: '12h' }),
+      principal,
+      displayName: identity.displayName,
+    };
+  });
+
+  app.post('/api/v1/auth/accept-invitation', async (request, reply) => {
+    const body = acceptSchema.parse(request.body);
+    const hash = tokenHash(body.token);
+    const invitation = await context.repository.findInvitationByTokenHash(hash);
+    if (!invitation || invitation.status !== 'PENDING') throw new AppError(410, 'INVITATION_INVALID', '邀请链接无效或已过期');
+    try {
+      const accepted = await context.repository.acceptInvitation({
+        tokenHash: hash,
+        displayName: body.displayName,
+        passwordHash: await hashPassword(body.password),
+      });
+      return reply
+        .code(201)
+        .send({ token: app.jwt.sign({ ...accepted.principal, credentialSession: true }, { expiresIn: '12h' }), ...accepted });
+    } catch (error) {
+      if (isConflict(error)) throw new AppError(409, 'EMAIL_ALREADY_REGISTERED', '该邮箱已注册');
+      throw new AppError(410, 'INVITATION_INVALID', '邀请链接无效或已过期');
+    }
+  });
+
+  app.post('/api/v1/tenant/invitations', { preHandler: authenticate }, async (request, reply) => {
+    if (!['OWNER', 'ADMIN'].includes(request.user.role)) throw new AppError(403, 'FORBIDDEN', '无权执行此操作');
+    const body = inviteSchema.parse(request.body);
+    const token = randomBytes(32).toString('base64url');
+    const expiresAt = new Date(Date.now() + 72 * 3_600_000).toISOString();
+    const invitation = await context.repository.createInvitation(request.user, {
+      ...body,
+      email: body.email.toLowerCase(),
+      tokenHash: tokenHash(token),
+      expiresAt,
+    });
+    // 审计不记录令牌本体，只记受邀邮箱/角色/过期时间。
+    await context.repository.appendAudit(request.user, {
+      action: 'tenant_invitation.created',
+      entityType: 'tenant_invitation',
+      entityId: invitation.id,
+      after: { email: invitation.email, role: invitation.role, expiresAt },
+    });
+    return reply.code(201).send({
+      invitation,
+      invitationToken: token,
+      deliveryMode: 'MANUAL_COPY',
+      warning: '尚未接入事务邮件，邀请令牌仅显示本次，请通过安全渠道发送',
+    });
+  });
+
+  app.get('/api/v1/me', { preHandler: authenticate }, async (request) => {
+    const tenant = await context.repository.getTenant(request.user);
+    const member = (await context.repository.listTenantMembers(request.user)).find(
+      (item) => item.id === request.user.userId && item.status === 'ACTIVE',
+    );
+    if (!tenant || !member) throw new AppError(401, 'SESSION_PRINCIPAL_NOT_FOUND', '登录身份已失效，请重新登录');
+    return { principal: request.user, tenant, member };
+  });
+}
+
+export { ANBO_DEMO_EMAIL };

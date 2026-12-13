@@ -1,0 +1,311 @@
+import { postUiAction } from '../../api/inbox';
+import { App, Button, Space, Input } from 'antd';
+import { useCallback, useEffect, useState } from 'react';
+import { apiRequest } from '../../api/client';
+import { ReviewedEmailButton } from '../../components/ReviewedEmailButton';
+
+type Mailbox = {
+  senders?: { address: string; count: number }[];
+  incomplete?: boolean;
+  connected: boolean;
+  enabled: boolean;
+  available: boolean;
+  canManage: boolean;
+  canSync: boolean;
+};
+type ReplyDraft = {
+  kind: 'outreach' | 'reply';
+  channelType: string;
+  updatedAt: string;
+  from?: string;
+  to?: string;
+  id: string;
+  subject?: string;
+  localizedText: string;
+  chineseText: string;
+  status: string;
+};
+type Triage = {
+  status: string;
+  output?: {
+    imported: number;
+    drafts: ReplyDraft[];
+    unmatched: number;
+    failed: number;
+    dueFollowUps: number;
+    skipped: { message: string }[];
+  };
+  error?: string;
+};
+
+export function InboxEmailControls({ companyId, onChanged }: { companyId: string; onChanged: () => void }) {
+  const { message, modal } = App.useApp();
+  const [state, setState] = useState<Mailbox>();
+  const [runId, setRunId] = useState('');
+  const [starting, setStarting] = useState(false);
+  const [result, setResult] = useState('');
+  const base = `/companies/${encodeURIComponent(companyId)}/email-connection`;
+  const load = useCallback(
+    () =>
+      apiRequest<Mailbox>(`${base}/automation`)
+        .then(setState)
+        .catch(() => setState(undefined)),
+    [base],
+  );
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+  useEffect(() => {
+    if (!state?.connected || !state.enabled) return;
+    const timer = setInterval(() => {
+      if (!document.hidden) onChanged();
+    }, 30_000);
+    return () => clearInterval(timer);
+  }, [state?.connected, state?.enabled, onChanged]);
+  useEffect(() => {
+    if (!runId) return;
+    let closed = false;
+    let timeout: ReturnType<typeof setTimeout>;
+    const check = async () => {
+      try {
+        const run = await apiRequest<Triage>(`${base}/triage/${encodeURIComponent(runId)}`);
+        if (closed) return;
+        if (run.status === 'completed' && run.output) {
+          const { imported, drafts, unmatched, failed, dueFollowUps, skipped } = run.output;
+          setResult(
+            `导入 ${imported} 封，生成 ${drafts.length} 份草稿，${dueFollowUps} 项跟进到期。${unmatched ? ` ${unmatched} 封未匹配客户。` : ''}${failed ? ` ${failed} 封读取失败。` : ''}${skipped?.[0] ? ` ${skipped[0].message}` : ''}`,
+          );
+          setRunId('');
+          void load();
+          onChanged();
+        } else if (['failed', 'cancelled'].includes(run.status)) {
+          setRunId('');
+          setResult(run.error || '邮件同步任务未完成');
+        } else {
+          timeout = setTimeout(() => void check(), 1200);
+        }
+      } catch (error) {
+        if (closed) return;
+        setResult(error instanceof Error ? error.message : '暂时无法读取邮件任务状态');
+        setRunId('');
+      }
+    };
+    void check();
+    return () => {
+      closed = true;
+      clearTimeout(timeout);
+    };
+  }, [runId, base, onChanged]);
+
+  if (!state?.connected) return null;
+  const start = async () => {
+    setStarting(true);
+    setResult('正在同步来信并准备回复草稿');
+    try {
+      setRunId((await apiRequest<{ runId: string }>(`${base}/triage`, { method: 'POST' })).runId);
+    } catch (error) {
+      setResult(error instanceof Error ? error.message : '邮件同步未能开始');
+    } finally {
+      setStarting(false);
+    }
+  };
+  const toggle = () =>
+    modal.confirm({
+      title: state.enabled ? '停止自动收件' : '启用自动收件和拟稿',
+      content: state.enabled
+        ? '你仍可手动同步来信。'
+        : '每 15 分钟检查企业邮箱。匹配到已确认渠道的来信会进入客户会话，草稿需人工复核后发送。',
+      okText: state.enabled ? '停止自动收件' : '启用',
+      cancelText: '取消',
+      onOk: async () => {
+        try {
+          await apiRequest(`${base}/automation`, { method: 'PUT', body: { enabled: !state.enabled } });
+          await load();
+        } catch (error) {
+          message.error(error instanceof Error ? error.message : '自动收件设置失败');
+        }
+      },
+    });
+  return (
+    <section aria-label="企业邮箱" className="inbox-queue-tools">
+      <Space wrap>
+        {state.canSync ? (
+          <Button size="small" loading={starting || Boolean(runId)} onClick={() => void start()}>
+            同步邮件并拟稿
+          </Button>
+        ) : null}
+        {state.available && state.canManage ? (
+          <Button size="small" onClick={toggle}>
+            {state.enabled ? '停止自动收件' : '启用自动收件'}
+          </Button>
+        ) : null}
+        {state.enabled && !state.canManage ? <small>自动收件已启用</small> : null}
+      </Space>
+      {state.incomplete && <p role="alert">上次同步只读到部分邮件。请再次同步，系统会从保留的进度继续。</p>}
+      {!!state.senders?.length && (
+        <details>
+          <summary>{state.senders.length} 个发件地址待认领</summary>
+          <p>请先核对发件人身份，在对应客户下登记并确认邮箱，再同步。多个客户共用的地址需要人工核对。</p>
+          {state.senders.map((s) => (
+            <p key={s.address}>
+              {s.address} · {s.count} 封
+            </p>
+          ))}
+        </details>
+      )}
+      <small role="status">{result}</small>
+    </section>
+  );
+}
+
+export function InboxReplyDrafts({
+  customerId,
+  revision,
+  onChanged,
+  blocked,
+}: {
+  blocked?: boolean;
+  customerId: string;
+  revision: number;
+  onChanged: () => void;
+}) {
+  const { message, modal } = App.useApp();
+  const [rights, setRights] = useState({ canWrite: false, canReview: false });
+  const [drafts, setDrafts] = useState<ReplyDraft[]>([]);
+  const [busy, setBusy] = useState('');
+  const load = useCallback(
+    async (signal?: AbortSignal) => {
+      const payload = await apiRequest<{ items: ReplyDraft[]; canWrite: boolean; canReview: boolean }>(
+        `/customers/${encodeURIComponent(customerId)}/email-reply-drafts`,
+        { signal },
+      );
+      if (!signal?.aborted) {
+        setDrafts(payload.items);
+        setRights(payload);
+      }
+    },
+    [customerId],
+  );
+  useEffect(() => {
+    const pending = new AbortController();
+    void load(pending.signal).catch(() => {
+      if (!pending.signal.aborted) setDrafts([]);
+    });
+    return () => pending.abort();
+  }, [load, revision]);
+  const action = async (draft: ReplyDraft, name: string, sent?: boolean, evidence?: string) => {
+    setBusy(draft.id);
+    try {
+      if (name === 'resolve') {
+        await apiRequest('/' + draft.kind + '-drafts/' + draft.id + '/resolve-email', {
+          method: 'POST',
+          body: { sent, evidence, updatedAt: draft.updatedAt },
+        });
+      } else {
+        await postUiAction(name, { draftId: draft.id });
+        if (name === 'mark-copied') {
+          try {
+            await navigator.clipboard.writeText(draft.localizedText);
+            message.success('已复制。请确认站外发送后再登记。');
+          } catch {
+            message.warning('浏览器未允许复制，请手动选择正文复制并在发送后登记。');
+          }
+        }
+      }
+      await load();
+      onChanged();
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : '操作未完成，请重试');
+    } finally {
+      setBusy('');
+    }
+  };
+  const resolve = (draft: ReplyDraft, sent: boolean) => {
+    let evidence = '';
+    modal.confirm({
+      title: sent ? '确认邮箱中已有这封邮件' : '确认邮箱没有发出这封邮件',
+      content: (
+        <>
+          <p>请先核对已发送文件夹和收件地址。本次只登记结果，不会发送邮件。</p>
+          <Input
+            placeholder={sent ? '填写邮件回执编号' : '填写核对依据'}
+            maxLength={500}
+            onChange={(e) => {
+              evidence = e.target.value.trim();
+            }}
+          />
+        </>
+      ),
+      okText: '确认登记',
+      cancelText: '取消',
+      onOk: async () => {
+        if (evidence.length < 2) {
+          message.warning('请填写核对依据');
+          throw new Error('缺少核对依据');
+        }
+        await action(draft, 'resolve', sent, evidence);
+      },
+    });
+  };
+  if (!drafts.length) return null;
+  return (
+    <section className="inbox-queue-tools" aria-label="邮件回复草稿">
+      {drafts.map((draft) => (
+        <details key={draft.id} className="rg-draft">
+          <summary>
+            {draft.subject || (draft.kind === 'outreach' ? '首次联系' : '回复草稿')} ·{' '}
+            {draft.status === 'REVIEWED'
+              ? '已复核'
+              : draft.status === 'SENDING'
+                ? '等待发送回执'
+                : draft.status === 'COPIED'
+                  ? '待登记站外发送'
+                  : '待复核'}
+          </summary>
+          <p>
+            {draft.from && draft.from + ' → '}
+            {draft.to}
+          </p>
+          <div className="rg-draft-body">{draft.localizedText}</div>
+          {draft.chineseText !== draft.localizedText && <p>{draft.chineseText}</p>}
+          {!blocked && draft.status === 'DRAFT' && rights.canReview && (
+            <Button size="small" loading={busy === draft.id} onClick={() => void action(draft, 'review-draft')}>
+              复核通过
+            </Button>
+          )}
+          {!rights.canWrite && <p>请交给运营或管理员继续发送。</p>}
+          {rights.canWrite && (!blocked || draft.status === 'SENDING') && (
+            <Space wrap>
+              {draft.status === 'REVIEWED' && draft.channelType === 'EMAIL' && (
+                <ReviewedEmailButton kind={draft.kind} draftId={draft.id} onSent={onChanged} onError={onChanged} />
+              )}
+              {draft.status === 'REVIEWED' && <Button onClick={() => action(draft, 'mark-copied')}>复制到站外发送</Button>}
+              {draft.status === 'COPIED' && (
+                <Button
+                  onClick={() =>
+                    modal.confirm({
+                      title: '确定已在站外发出这封消息？',
+                      okText: '登记已发送',
+                      cancelText: '取消',
+                      onOk: () => action(draft, 'mark-executed'),
+                    })
+                  }
+                >
+                  我已在站外发送
+                </Button>
+              )}
+              {draft.status === 'SENDING' && (
+                <>
+                  <p>请核对企业邮箱的已发送记录，结果未明时请勿重发。</p>
+                  <Button onClick={() => resolve(draft, true)}>已发送，补记回执</Button>
+                  <Button onClick={() => resolve(draft, false)}>确认未发出</Button>
+                </>
+              )}
+            </Space>
+          )}
+        </details>
+      ))}
+    </section>
+  );
+}

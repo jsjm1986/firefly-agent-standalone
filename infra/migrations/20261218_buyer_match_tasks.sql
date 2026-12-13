@@ -1,0 +1,4 @@
+ALTER TABLE workspace_business_records DROP CONSTRAINT workspace_business_records_kind_check;
+ALTER TABLE workspace_business_records ADD CONSTRAINT workspace_business_records_kind_check
+  CHECK (kind IN ('INTEGRATION', 'TARGET_MARKET', 'BUYER_REVIEW', 'MAILBOX_AUTOMATION', 'TRADE_ORDER',
+                  'PROFILE_GAP', 'PROFILE_PUBLIC_SEARCH_TERM', 'BUYER_MATCH_TASK'));

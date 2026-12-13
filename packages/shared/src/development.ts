@@ -1,0 +1,134 @@
+export type ProcurementClue = {
+  title: string;
+  product: string;
+  country: string;
+  buyer: string;
+  url: string;
+  reportId: string;
+  checked: string;
+  published: string;
+  deadline: string;
+  excerpt: string;
+  note: string;
+  provider?: string;
+  noticeId?: string;
+  bidScope?: 'DOMESTIC' | 'INTERNATIONAL';
+  reference?: { url: string; summary: string; addedAt: string };
+  pendingReview?: boolean;
+  qualification?: {
+    currentHeads: number;
+    publishedMailboxes: number;
+    matchedReply: boolean;
+    qualified: boolean;
+    next: string;
+  };
+  details?: import('./procurement.js').ProcurementFinding[];
+  stage: 'deadline' | 'context' | 'closed';
+};
+export type ProcurementWatch = {
+  history?: import('./supply-chain.js').SupplyTrace[];
+  historyRound?: number;
+  licensedMarkets?: string[];
+  reportHsCode?: string;
+  trialHsCode?: string;
+  customs?: import('./supply-chain.js').CustomsMarket[];
+  supply?: import('./supply-chain.js').SupplyTrace[];
+  deepSearch?: boolean;
+  reportId: string;
+  version: number;
+  product: string;
+  countries: string[];
+  status: 'IDLE' | 'ACTIVE' | 'PAUSED' | 'BLOCKED' | 'CANCELLED' | 'COMPLETED';
+  revision: number;
+  days: number;
+  completed: number;
+  nextAt: string | null;
+  checkedAt: string | null;
+  message: string;
+  gaps: string[];
+  changes: {
+    kind: 'NEW' | 'UPDATED' | 'CLOSED' | 'DEADLINE' | 'CONTACT' | 'SUPPLY';
+    title: string;
+    note: string;
+    url: string;
+    country: string;
+    date: string;
+  }[];
+  signals: ProcurementClue[];
+};
+
+export type AccountReview = {
+  id: string;
+  name: string;
+  country: string;
+  buyerType: string;
+  example: boolean;
+  action: 'receipt' | 'reply' | 'follow' | 'check' | 'introduce' | 'wait' | 'blocked';
+  why: string;
+  next: string;
+  due: string | null;
+  channelTypes: string[];
+  roles: string[];
+  last: { at: string; inbound: boolean; text: string } | null;
+  drafts: { kind: string; status: string; id: string }[];
+  research: {
+    signal: string;
+    observed: string;
+    missing: string[];
+    requirements: string[];
+    source: { jobId: string; leadId: string } | null;
+  };
+  deal: { title: string; confirmed: boolean; next: string; due: string } | null;
+  notices: string[];
+};
+export type Development = {
+  buyerFileDue?: number;
+  history?: import('./supply-chain.js').SupplyTrace[];
+  supply?: import('./supply-chain.js').SupplyTrace[];
+  procurementSummary?: { open: number; withProjectEmail: number; withHead: number; withHeadReply: number; qualified: number };
+  learning?: {
+    product: string;
+    countryCode: string;
+    buyerType: string;
+    score: number;
+    qualified: number;
+    replies: number;
+    rfqs: number;
+    opportunities: number;
+    won: number;
+    noFit: number;
+    priority: 'PREFER' | 'NEUTRAL' | 'EXCLUDED';
+  }[];
+  accounts: AccountReview[];
+  total: number;
+  counts: Record<AccountReview['action'], number>;
+  signals: ProcurementClue[];
+  gaps: string[];
+  reports: number;
+};
+export type RelationshipReview = {
+  checked: number;
+  created: number;
+  skipped: number;
+  skipReasons?: { reason: string; count: number }[];
+  items: {
+    customerId: string;
+    name: string;
+    kind: 'REPLY' | 'PROMISE' | 'REVIEW' | 'CHECK';
+    why: string;
+    next: string;
+    dueAt: string;
+    planId?: string;
+  }[];
+};
+export type CarePlan = {
+  status: 'IDLE' | 'ACTIVE' | 'PAUSED' | 'CANCELLED' | 'BLOCKED' | 'COMPLETED';
+  revision: number;
+  days: number;
+  completed: number;
+  limit: number;
+  nextAt: string | null;
+  checkedAt: string | null;
+  created: number;
+  last: RelationshipReview | null;
+};

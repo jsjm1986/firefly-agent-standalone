@@ -1,0 +1,674 @@
+/**
+ * 对话流渲染器：采用「右用户 / 左统一助手回合」布局（严格按时间顺序呈现工具状态、UI 单证与完整正文）。
+ */
+import { LoadingOutlined, RightOutlined } from '@ant-design/icons';
+import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import type { StreamItem } from './stream-reducer';
+import type { UiActionDispatcher } from '../components/ComponentRenderer';
+import { ComponentRenderer } from '../components/ComponentRenderer';
+import { ApprovalCardView } from '../components/ApprovalCardView';
+import { Markdown } from '../components/Markdown';
+import { WorkflowProgressBlock } from '../components/registry/generic';
+import { TOOL_ZH } from '../utils/zh';
+
+function formatEntryTime(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+type ToolItem = Extract<StreamItem, { kind: 'tool' }>;
+type CheckpointItem = Extract<StreamItem, { kind: 'checkpoint' }>;
+type AnnounceItem = Extract<StreamItem, { kind: 'announce' }>;
+type AssistantEntry =
+  | Exclude<StreamItem, { kind: 'user' } | { kind: 'tool' } | { kind: 'checkpoint' } | { kind: 'announce' }>
+  | { kind: 'toolGroup'; key: string; items: ToolItem[]; time?: string };
+
+type ConversationTurn =
+  | { kind: 'user'; key: string; item: Extract<StreamItem, { kind: 'user' }>; time?: string }
+  | { kind: 'checkpoint'; key: string; item: CheckpointItem; time?: string }
+  | { kind: 'announce'; key: string; item: AnnounceItem; time?: string }
+  | { kind: 'assistant'; key: string; entries: AssistantEntry[]; time?: string };
+
+/**
+ * 将平铺渲染项整理为清晰对话回合：
+ * - 用户消息独立成右对齐回合；
+ * - 上下文压缩检查点（checkpoint）独立成横向分隔条；
+ * - 后台主动汇报（announce）独立成单证式汇报卡片；
+ * - 两个用户消息之间的所有非用户条目（工具执行、UI 卡片、审批、工作流、正文回复、异常）
+ *   归入同一个左对齐助手回合，严格保持时间顺序，共用一次头像与时间标识。
+ */
+function groupIntoTurns(items: StreamItem[]): ConversationTurn[] {
+  const coalesced: Array<Extract<StreamItem, { kind: 'user' }> | CheckpointItem | AnnounceItem | AssistantEntry> = [];
+  let toolBuffer: ToolItem[] = [];
+
+  const flushTools = () => {
+    if (toolBuffer.length === 0) return;
+    const first = toolBuffer[0]!;
+    const last = toolBuffer[toolBuffer.length - 1]!;
+    coalesced.push({
+      kind: 'toolGroup',
+      key: 'tg-' + first.key,
+      items: [...toolBuffer],
+      time: last.time ?? first.time,
+    });
+    toolBuffer = [];
+  };
+
+  for (const item of items) {
+    if (item.kind === 'tool') {
+      toolBuffer.push(item);
+    } else {
+      flushTools();
+      coalesced.push(item);
+    }
+  }
+  flushTools();
+
+  const turns: ConversationTurn[] = [];
+  for (const entry of coalesced) {
+    if (entry.kind === 'user') {
+      turns.push({ kind: 'user', key: entry.key, item: entry, time: entry.time });
+      continue;
+    }
+    if (entry.kind === 'checkpoint') {
+      turns.push({ kind: 'checkpoint', key: entry.key, item: entry, time: entry.time });
+      continue;
+    }
+    if (entry.kind === 'announce') {
+      turns.push({ kind: 'announce', key: entry.key, item: entry, time: entry.time });
+      continue;
+    }
+    const prev = turns[turns.length - 1];
+    if (prev && prev.kind === 'assistant') {
+      prev.entries.push(entry);
+      if (entry.time) prev.time = entry.time;
+    } else {
+      turns.push({ kind: 'assistant', key: 'turn-' + entry.key, entries: [entry], time: entry.time });
+    }
+  }
+  return turns;
+}
+
+const ANNOUNCE_LABELS: Record<AnnounceItem['category'], string> = {
+  rfq: '新询盘提醒',
+  approval_batch: '待拍板批示',
+  circuit_breaker: '托管熔断预警',
+  workflow: '后台任务完成',
+  memory: '记忆沉淀',
+  digest: '托管日报',
+};
+
+/** 后台主动汇报卡（OpenClaw Announce）：高优询盘/批示/熔断/长任务完成直接回推到唯一主对话。 */
+function AnnounceCard({ item, time, onQuickPrompt }: { item: AnnounceItem; time?: string; onQuickPrompt?: (prompt: string) => void }) {
+  const isUrgent = item.category === 'rfq' || item.category === 'circuit_breaker';
+  return (
+    <section className={`stream-announce${isUrgent ? ' stream-announce-urgent' : ''}`} aria-label={item.title}>
+      <header className="stream-announce-head">
+        <span className={`stream-announce-tag${isUrgent ? ' urgent' : ''}`}>{ANNOUNCE_LABELS[item.category]}</span>
+        <strong>{item.title}</strong>
+        {time ? <time className="stream-announce-time">{time}</time> : null}
+      </header>
+      <p className="stream-announce-summary">{item.summary}</p>
+      {item.actionPrompt || item.link ? (
+        <div className="stream-announce-actions">
+          {item.actionPrompt && onQuickPrompt ? (
+            <button type="button" className="rg-btn rg-btn-sm rg-btn-primary" onClick={() => onQuickPrompt(item.actionPrompt!)}>
+              在对话中立即处理
+            </button>
+          ) : null}
+          {item.link && item.link.startsWith('/') && !item.link.startsWith('//') ? (
+            <Link to={item.link} className="rg-btn rg-btn-sm">
+              查看详情页
+            </Link>
+          ) : null}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+/** 单对话上下文压缩分隔条：默认安静收敛，点按可核对 AI 当前保留的前情记忆。 */
+function CheckpointDivider({ item, time }: { item: CheckpointItem; time?: string }) {
+  const [open, setOpen] = useState(false);
+  const label =
+    item.mode === 'manual'
+      ? `已整理前情（涵盖此前 ${item.compactedTurns} 轮）· 新话题起点`
+      : `已自动浓缩早期 ${item.compactedTurns} 轮对话为前情记忆`;
+  return (
+    <section className="stream-checkpoint" aria-label={label}>
+      <div className="stream-checkpoint-bar">
+        <span className="stream-checkpoint-line" aria-hidden />
+        <button type="button" className="stream-checkpoint-pill" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+          <RightOutlined className="stream-checkpoint-chevron" rotate={open ? 90 : 0} />
+          <span>{label}</span>
+          {time ? <time className="stream-checkpoint-time">{time}</time> : null}
+          <span className="stream-checkpoint-action">{open ? '收起记忆' : '查看记忆'}</span>
+        </button>
+        <span className="stream-checkpoint-line" aria-hidden />
+      </div>
+      {open ? (
+        <div className="stream-checkpoint-body">
+          <Markdown content={item.summary} />
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function ToolChip({ item }: { item: ToolItem }) {
+  const label = TOOL_ZH[item.tool] ?? item.tool;
+  const detail =
+    item.state === 'running'
+      ? item.argsSummary || '正在执行…'
+      : item.summary || item.argsSummary || (item.state === 'ok' ? '已完成' : '执行失败');
+  return (
+    <div className={`tool-chip tool-chip-${item.state}`}>
+      <span className="tool-chip-icon" aria-hidden>
+        {item.state === 'running' ? <LoadingOutlined /> : item.state === 'ok' ? '✓' : '✕'}
+      </span>
+      <span className="tool-chip-body">
+        <span className="tool-chip-label">{label}</span>
+        <span className="tool-chip-summary">{detail}</span>
+      </span>
+    </div>
+  );
+}
+
+/** 单次或连续工具执行条：执行中展示当前步骤，完成后收敛为安静的单行状态，点击可展开查看摘要。 */
+function ToolGroup({ items }: { items: ToolItem[] }) {
+  const failed = items.filter((item) => item.state === 'failed').length;
+  const [open, setOpen] = useState(failed > 0);
+  useEffect(() => {
+    if (failed > 0) setOpen(true);
+  }, [failed]);
+
+  const running = items.filter((item) => item.state === 'running').length;
+  const done = running === 0;
+  const last = items[items.length - 1]!;
+  const lastLabel = TOOL_ZH[last.tool] ?? last.tool;
+
+  let summary: string;
+  if (items.length === 1) {
+    if (!done) {
+      summary = `正在执行：${lastLabel}`;
+    } else if (failed > 0) {
+      summary = `${lastLabel} · 执行失败`;
+    } else {
+      summary = `已执行：${lastLabel}`;
+    }
+  } else if (!done) {
+    summary = `${lastLabel} · 正在执行（${items.filter((i) => i.state === 'ok').length + 1}/${items.length}）`;
+  } else if (failed > 0) {
+    summary = `已完成 ${items.length} 项操作 · ${failed} 项失败`;
+  } else if (items.length <= 2) {
+    const labels = [...new Set(items.map((item) => TOOL_ZH[item.tool] ?? item.tool))];
+    summary = `已执行：${labels.join('、')}`;
+  } else {
+    summary = `已完成 ${items.length} 项操作`;
+  }
+
+  return (
+    <div className={`tool-group${done ? ' tool-group-done' : ''}${failed ? ' tool-group-failed' : ''}`}>
+      <button type="button" className="tool-group-trigger" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+        <span className="tool-group-status" aria-hidden>
+          {done ? null : <LoadingOutlined />}
+        </span>
+        <span className="tool-group-label">{summary}</span>
+        <RightOutlined className="tool-group-chevron" rotate={open ? 90 : 0} />
+      </button>
+      {open ? (
+        <div className="tool-group-detail">
+          {items.map((item) => (
+            <ToolChip item={item} key={item.key} />
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function ErrorCard({ item }: { item: Extract<StreamItem, { kind: 'error' }> }) {
+  return (
+    <section className="stream-error-note" aria-label="执行出现问题">
+      <div className="stream-error-note-head">
+        <strong>执行出现问题</strong>
+        {item.code ? <code>{item.code}</code> : null}
+      </div>
+      <p>{item.message || '模型服务暂时不可用，任务没有继续执行。'}</p>
+      <small>可以在对话中要求重试，或换个说法继续。</small>
+    </section>
+  );
+}
+
+/**
+ * 助手正文回复：
+ * - 纯对话回合（无结构化 AI2UI 卡片）默认完整呈现 Markdown；
+ * - 当同一回合已渲染结构化 AI2UI 卡片（指标行、数据表、键值卡、选择器等）且伴随文字较长时，
+ *   默认折叠为 2 行保留格式预览 +「展开文字解读 / 收起文字解读」，避免把卡片内容再铺满一屏。
+ */
+/** 将多段落/带格式 Markdown 折叠为连续紧凑的单段预览文本，避免跨块级元素 margin 导致半截字裁切。 */
+function buildFoldedPreviewText(markdown: string): string {
+  return markdown
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
+    .replace(/^\s*>\s?/gm, '')
+    .replace(/^\s*[-*+]\s+/gm, '')
+    .replace(/^\s*\d+\.\s+/gm, '')
+    .replace(/\|/g, ' ')
+    .replace(/[*_`~]/g, '')
+    .replace(/\s*\r?\n\s*/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+function AgentNote({ item, accompanyUi }: { item: Extract<StreamItem, { kind: 'agent' }>; accompanyUi: boolean }) {
+  const [open, setOpen] = useState(false);
+  const lineCount = item.content.split(/\r?\n/).filter((line) => line.trim().length > 0).length;
+  const collapsible = accompanyUi && !item.streaming && (item.content.length > 180 || lineCount > 3);
+  const folded = collapsible && !open;
+
+  return (
+    <div
+      className={`msg-agent-text${item.streaming ? ' msg-streaming' : ''}${collapsible ? ' msg-agent-collapsible' : ''}${folded ? ' msg-agent-folded' : ''}`}
+    >
+      {folded ? <p className="msg-agent-preview">{buildFoldedPreviewText(item.content)}</p> : <Markdown content={item.content} />}
+      {item.streaming ? <span className="msg-cursor" /> : null}
+      {collapsible ? (
+        <button type="button" className="msg-agent-toggle" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+          <RightOutlined className="msg-agent-toggle-icon" rotate={open ? 90 : 0} />
+          <span>{open ? '收起文字解读' : '展开文字解读'}</span>
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+export type WelcomeMilestone = {
+  index: string;
+  label: string;
+  detail: string;
+  status: 'done' | 'active' | 'pending';
+};
+
+export type WelcomeStarter = {
+  title: string;
+  detail: string;
+  tag: string;
+  onSelect: () => void;
+};
+
+export type WelcomeDossierProps = {
+  heading: string;
+  subtitle: string;
+  milestones: WelcomeMilestone[];
+  starters: WelcomeStarter[];
+  /** 可选：未建档/未上传资料时，提供折叠式纯文字快速录入入口，避免再叠加一层外部引导卡。 */
+  inlineTextUpload?: {
+    companyRequired: boolean;
+    disabled?: boolean;
+    onUpload: (text: string) => Promise<boolean>;
+  };
+};
+
+function WelcomeTextForm({
+  companyRequired,
+  disabled,
+  onUpload,
+}: {
+  companyRequired: boolean;
+  disabled?: boolean;
+  onUpload: (text: string) => Promise<boolean>;
+}) {
+  const [pending, setPending] = useState(false);
+  const [problem, setProblem] = useState('');
+  return (
+    <details className="welcome-text-form">
+      <summary>手头没有文件？直接用文字填写产品介绍</summary>
+      <form
+        className="rg-material-confirm"
+        onSubmit={async (event) => {
+          event.preventDefault();
+          if (pending || disabled) return;
+          const form = event.currentTarget;
+          const fields = new FormData(form);
+          const name = String(fields.get('company') ?? '').trim();
+          const product = String(fields.get('product') ?? '').trim();
+          const use = String(fields.get('use') ?? '').trim();
+          if ((companyRequired && name.length < 2) || product.length < 2) {
+            setProblem('请填写' + (companyRequired ? '企业名称和' : '') + '至少一项主营产品或服务。');
+            return;
+          }
+          const text = [name ? `企业名称：${name}` : '', `主营产品：${product}`, use ? `主要用途：${use}` : ''].filter(Boolean).join('\n');
+          setProblem('');
+          setPending(true);
+          try {
+            if (await onUpload(text)) form.reset();
+          } finally {
+            setPending(false);
+          }
+        }}
+      >
+        {companyRequired ? (
+          <label>
+            企业名称
+            <input name="company" required minLength={2} maxLength={120} autoComplete="organization" />
+          </label>
+        ) : null}
+        <label>
+          主营产品或服务
+          <input name="product" required minLength={2} maxLength={200} placeholder="例如：钢化玻璃绝缘子 U120B 或 工业循环水泵" />
+        </label>
+        <label>
+          卖给谁用、解决什么问题（选填）
+          <textarea name="use" rows={2} maxLength={500} placeholder="例如：用于海外高压输电线路建设与电网运维" />
+        </label>
+        {problem ? <p role="alert">{problem}</p> : null}
+        <div>
+          <button className="rg-btn rg-btn-primary" type="submit" disabled={pending || disabled}>
+            {pending ? '正在提交…' : '提交并整理画像'}
+          </button>
+        </div>
+      </form>
+    </details>
+  );
+}
+
+export function MessageStream({
+  items,
+  threadId,
+  dispatchAction,
+  onApprovalDecided,
+  onQuickPrompt,
+  welcome,
+}: {
+  items: StreamItem[];
+  threadId: string;
+  dispatchAction: UiActionDispatcher;
+  onApprovalDecided: (approvalId: string, decision: 'approved' | 'rejected') => void;
+  onQuickPrompt?: (prompt: string) => void;
+  welcome?: WelcomeDossierProps;
+}) {
+  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const pinnedRef = useRef(true);
+  const [showAllHistory, setShowAllHistory] = useState(false);
+  const [showJumpToLatest, setShowJumpToLatest] = useState(false);
+
+  useEffect(() => {
+    setShowAllHistory(false);
+    setShowJumpToLatest(false);
+  }, [threadId]);
+
+  // 仅当用户停留在底部附近时自动跟随滚动，翻阅历史不被打断。
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const onScroll = () => {
+      const distanceToBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
+      pinnedRef.current = distanceToBottom < 120;
+      setShowJumpToLatest(distanceToBottom > 520);
+    };
+    container.addEventListener('scroll', onScroll, { passive: true });
+    return () => container.removeEventListener('scroll', onScroll);
+  }, []);
+
+  useEffect(() => {
+    pinnedRef.current = true;
+  }, [threadId]);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (items.length === 0) {
+      if (container) container.scrollTop = 0;
+      return;
+    }
+    if (!pinnedRef.current) return;
+    const scrollToBottom = () => {
+      const current = containerRef.current;
+      if (current) current.scrollTop = current.scrollHeight;
+    };
+    scrollToBottom();
+    const frame = requestAnimationFrame(scrollToBottom);
+    const timeout = window.setTimeout(scrollToBottom, 360);
+    const lateTimeout = window.setTimeout(scrollToBottom, 1200);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timeout);
+      window.clearTimeout(lateTimeout);
+    };
+  }, [items]);
+
+  useEffect(() => {
+    if (items.length === 0) return;
+    const container = containerRef.current;
+    const content = container?.firstElementChild;
+    if (!container || !content || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (pinnedRef.current) container.scrollTop = container.scrollHeight;
+    });
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [threadId, items.length]);
+
+  // 开卷空态：无任何条目时呈现零门槛单证室开卷指引。
+  if (items.length === 0) {
+    return (
+      <div className="stream-scroll" ref={containerRef}>
+        {welcome ? (
+          <div className="welcome-dossier">
+            <header className="welcome-head">
+              <span className="stream-welcome-mark" aria-hidden>
+                萤
+              </span>
+              <div>
+                <h2 className="welcome-title">{welcome.heading}</h2>
+                <p className="welcome-sub">{welcome.subtitle}</p>
+              </div>
+            </header>
+
+            <ol className="welcome-journey" aria-label="外贸托管四步进度">
+              {welcome.milestones.map((step) => (
+                <li key={step.index} className={`welcome-step welcome-step-${step.status}`}>
+                  <span className="welcome-step-idx">{step.index}</span>
+                  <div className="welcome-step-body">
+                    <strong>
+                      <span
+                        className={`ap-dot${step.status === 'done' ? ' ap-dot-on' : step.status === 'active' ? ' ap-dot-active' : ''}`}
+                      />
+                      {step.label}
+                    </strong>
+                    <span>{step.detail}</span>
+                  </div>
+                </li>
+              ))}
+            </ol>
+
+            {welcome.starters.length > 0 ? (
+              <div className="welcome-starters" role="group" aria-label="直接通过对话开始">
+                {welcome.starters.map((starter) => (
+                  <button type="button" className="welcome-starter" key={starter.title} onClick={starter.onSelect}>
+                    <span className="welcome-starter-tag">{starter.tag}</span>
+                    <strong>{starter.title}</strong>
+                    <p>{starter.detail}</p>
+                  </button>
+                ))}
+              </div>
+            ) : null}
+
+            {welcome.inlineTextUpload ? (
+              <WelcomeTextForm
+                companyRequired={welcome.inlineTextUpload.companyRequired}
+                disabled={welcome.inlineTextUpload.disabled}
+                onUpload={welcome.inlineTextUpload.onUpload}
+              />
+            ) : null}
+          </div>
+        ) : (
+          <div className="stream-welcome">
+            <span className="stream-welcome-mark" aria-hidden>
+              萤
+            </span>
+            <p className="stream-welcome-title">外贸托管工作台已就绪</p>
+            <p className="stream-welcome-hint">
+              在下方用大白话吩咐第一件事——选国家、找买家、开自动托管或录底价，
+              <br />
+              每一步结果与确认单都会直接呈现在对话里，无需任何外贸经验。
+            </p>
+          </div>
+        )}
+        <div ref={bottomRef} className="stream-bottom" />
+      </div>
+    );
+  }
+
+  const hasDetailedError = items.some((item) => item.kind === 'error' && item.message && !item.message.includes('模型服务暂时不可用'));
+  const dedupedItems = hasDetailedError
+    ? items.filter((item) => item.kind !== 'error' || (item.message && !item.message.includes('模型服务暂时不可用')))
+    : items;
+
+  const turns = groupIntoTurns(dedupedItems);
+  let lastManualCheckpointIndex = -1;
+  for (let i = turns.length - 1; i >= 0; i -= 1) {
+    const turn = turns[i];
+    if (turn?.kind === 'checkpoint' && turn.item.mode === 'manual') {
+      lastManualCheckpointIndex = i;
+      break;
+    }
+  }
+  const hiddenTurnCount = showAllHistory
+    ? 0
+    : lastManualCheckpointIndex >= 4
+      ? lastManualCheckpointIndex
+      : turns.length > 20
+        ? turns.length - 14
+        : 0;
+  const visibleTurns = hiddenTurnCount ? turns.slice(hiddenTurnCount) : turns;
+
+  const historyFold = hiddenTurnCount ? (
+    <div className="stream-history-fold">
+      <button type="button" onClick={() => setShowAllHistory(true)}>
+        展开更早的 {hiddenTurnCount} 轮对话
+      </button>
+      <span>
+        {lastManualCheckpointIndex >= 4 ? '已从最近一次「新话题起点」展示，可随时回翻更早记录' : '先展示最近 14 轮，避免长对话影响浏览'}
+      </span>
+    </div>
+  ) : null;
+
+  const renderAssistantEntry = (entry: AssistantEntry, accompanyUi: boolean) => {
+    if (entry.kind === 'toolGroup') {
+      return <ToolGroup items={entry.items} />;
+    }
+    switch (entry.kind) {
+      case 'agent':
+        return <AgentNote item={entry} accompanyUi={accompanyUi} />;
+      case 'ui':
+        return (
+          <div className="stream-ui-block" id={'conversation-task-' + entry.block.id} tabIndex={-1}>
+            <ComponentRenderer block={entry.block} threadId={threadId} dispatchAction={dispatchAction} />
+          </div>
+        );
+      case 'approval':
+        return (
+          <div className="stream-approval" id={'conversation-task-' + entry.approvalId} tabIndex={-1}>
+            <ApprovalCardView
+              approvalId={entry.approvalId}
+              tool={entry.tool}
+              description={entry.description}
+              args={entry.args}
+              riskLevel={entry.riskLevel}
+              decision={entry.decision}
+              onDecided={(decision) => onApprovalDecided(entry.approvalId, decision)}
+            />
+          </div>
+        );
+      case 'workflow':
+        return (
+          <div className="stream-workflow" id={'conversation-task-workflow-' + entry.runId} tabIndex={-1}>
+            <WorkflowProgressBlock
+              workflow={entry.workflow}
+              runId={entry.runId}
+              status={entry.status as never}
+              currentStep={entry.step}
+              detail={entry.detail}
+            />
+          </div>
+        );
+      case 'error':
+        return <ErrorCard item={entry} />;
+      default:
+        return null;
+    }
+  };
+
+  const jumpToLatest = showJumpToLatest ? (
+    <button
+      type="button"
+      className="stream-jump-latest"
+      onClick={() => {
+        pinnedRef.current = true;
+        containerRef.current?.scrollTo({ top: containerRef.current.scrollHeight, behavior: 'smooth' });
+      }}
+    >
+      回到最新
+    </button>
+  ) : null;
+
+  return (
+    <div className="stream-scroll" ref={containerRef}>
+      <div className="stream-column">
+        {historyFold}
+        {visibleTurns.map((turn) => {
+          const time = formatEntryTime(turn.time);
+          if (turn.kind === 'user') {
+            return (
+              <article className="turn-user" key={turn.key} data-stream-key={turn.key}>
+                <div className="turn-user-col">
+                  <div className="msg-bubble msg-bubble-user">
+                    {turn.item.steer ? <span className="msg-steer-mark">插话</span> : null}
+                    <p>{turn.item.content}</p>
+                  </div>
+                  {time ? <time className="turn-time turn-time-user">{time}</time> : null}
+                </div>
+              </article>
+            );
+          }
+          if (turn.kind === 'checkpoint') {
+            return <CheckpointDivider key={turn.key} item={turn.item} time={time} />;
+          }
+          if (turn.kind === 'announce') {
+            return <AnnounceCard key={turn.key} item={turn.item} time={time} onQuickPrompt={onQuickPrompt} />;
+          }
+          const turnHasRichUi = turn.entries.some(
+            (entry) => entry.kind === 'ui' && !['Notice', 'MarkdownText'].includes(entry.block.component),
+          );
+          return (
+            <article className="turn-assistant" key={turn.key} data-stream-key={turn.key}>
+              <header className="turn-assistant-head">
+                <span className="msg-avatar" aria-hidden>
+                  萤
+                </span>
+                <span className="turn-assistant-name">萤火 AI</span>
+                {time ? <time className="turn-time">{time}</time> : null}
+              </header>
+              <div className="turn-assistant-body">
+                {turn.entries.map((entry) => (
+                  <div className={`turn-entry turn-entry-${entry.kind}`} key={entry.key} data-stream-key={entry.key}>
+                    {renderAssistantEntry(entry, turnHasRichUi)}
+                  </div>
+                ))}
+              </div>
+            </article>
+          );
+        })}
+        <div ref={bottomRef} className="stream-bottom" />
+      </div>
+      {jumpToLatest}
+    </div>
+  );
+}

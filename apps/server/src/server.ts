@@ -1,0 +1,825 @@
+import { commercialShipments } from '@firefly/domain';
+import { licensedConfigured, licensedFor } from './env.js';
+import { hunterDirectory } from './workflows/commercial-contact.js';
+import type { WebsiteSourceFetcherLike } from './routes/sources.js';
+import { CLARIFICATION_WORKFLOW, PROFILE_REMINDER_WORKFLOW } from './workflows/profile-clarification.js';
+/**
+ * Fastify 装配入口。
+ *
+ * 测试可注入 MemoryRepository / MemoryHarnessStore / FakeChatProvider / MemoryWorkflowRunner；
+ * 生产缺省从 DATABASE_URL 装配 PostgresRepository、PostgresHarnessStore、DurableEngine。
+ */
+import { existsSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import Fastify, { type FastifyInstance } from 'fastify';
+import cors from '@fastify/cors';
+import helmet from '@fastify/helmet';
+import jwt from '@fastify/jwt';
+import multipart from '@fastify/multipart';
+import fastifyStatic from '@fastify/static';
+import { Pool } from 'pg';
+import { ZodError } from 'zod';
+import { enterpriseBrief } from './workflows/enterprise-brief.js';
+import { withBuyerFileRead } from './tools/buyer-file-read.js';
+import {
+  AgentRuntime,
+  FakeChatProvider,
+  FallbackChatProvider,
+  MemoryHarnessStore,
+  OpenAiCompatibleChatProvider,
+  OpenAiResponsesProvider,
+  buildSystemPrompt,
+  extractLatestCheckpoint,
+  type ChatFallbackNotice,
+  type ChatProvider,
+  type HarnessStore,
+  type Thread,
+} from '@firefly/harness';
+import { hunterVerifier } from './workflows/mailbox-check.js';
+import {
+  ConversationScreenshotParser,
+  DisabledSourceContentExtractor,
+  FakeModelGateway,
+  FallbackSourceContentExtractor,
+  HybridModelGateway,
+  OpenAISourceContentExtractor,
+  OpenAiModelGateway,
+  SafeWebsiteSourceFetcher,
+  createPublicProcurement,
+  seedAnboDemo,
+  type FallbackNotice,
+  type ModelGateway,
+  type SourceContentExtractor,
+} from '@firefly/domain';
+import { registerQuotationRoutes } from './routes/quotations.js';
+import { registerTradeDocumentRoutes } from './routes/trade-documents.js';
+import { registerTradeOrderRoutes } from './routes/trade-orders.js';
+import {
+  registerEmailConnectionRoutes,
+  scheduleCompanyInbox,
+  sendReviewedCompanyEmail,
+  syncCompanyInbox,
+  type EmailDnsResolver,
+} from './routes/email-connections.js';
+import { LocalUploadStorage, registerSourceRoutes, type UploadStorage } from './routes/sources.js';
+import { registerSourceIntakeRoutes } from './routes/source-intake.js';
+import { AppError, toErrorEnvelope, type Principal, type ToolInvocation } from '@firefly/shared';
+import { DurableEngine } from '@firefly/durable';
+import type { ServerEnv } from './env.js';
+import type { Repository } from './db/types.js';
+import { MemoryRepository } from './db/memory-repository.js';
+import { PostgresRepository } from './db/postgres-repository.js';
+import { listMigrationFiles, runMigrations } from './db/migrate.js';
+import { PostgresHarnessStore } from './harness/postgres-store.js';
+import type { ProcurementReader } from './workflows/procurement-evidence.js';
+import { createWorkflowDefinitions } from './workflows/definitions.js';
+import { DurableWorkflowRunner, MemoryWorkflowRunner, type WorkflowRunner } from './workflows/runner.js';
+import { soleWorkspaceCompany } from './tools/company-scope.js';
+import { createServerTools, type ServerToolContext } from './tools/index.js';
+import { WorkflowCompletionUiBinder } from './tools/workflow-completion.js';
+import { cancelDeferredWorkflow, resolveDeferredWorkflow } from './tools/deferred.js';
+import { registerAuthRoutes } from './auth/routes.js';
+import { registerAuditRoutes } from './routes/audit.js';
+import { registerThreadRoutes } from './routes/threads.js';
+import { registerWorkspaceRoutes } from './routes/workspace.js';
+import { registerContentAssetRoutes } from './routes/content-assets.js';
+import { registerConversationRoutes } from './routes/conversations.js';
+import { registerOperationRoutes } from './routes/operations.js';
+import { registerIntegrationRoutes } from './routes/integrations.js';
+import { registerMarketRoutes } from './routes/market.js';
+import { registerCustomerPortfolioRoutes } from './routes/customer-portfolio.js';
+import { registerCompanyMediaRoutes } from './routes/company-media.js';
+import { registerOutreachRoutes } from './routes/outreach.js';
+import { registerAutopilotRoutes } from './routes/autopilot.js';
+import { registerTradeAssessmentRoutes } from './routes/trade-assessment.js';
+import { registerCompanyMemoryRoutes } from './routes/company-memory.js';
+import { registerProductSpecRoutes } from './routes/product-specs.js';
+import { flushMemoryFromEvents, formatCompanyMemoryForPrompt, getCompanyMemory } from './workflows/company-memory.js';
+import { formatProductSpecsForAiPrompt, listProductAiSpecs } from './workflows/product-ai-spec.js';
+import { announceToMainThread } from './workflows/announce.js';
+import type { ImapTransport, SmtpTransport } from './mail/smtp-imap.js';
+import type { EnrichmentClient } from './workflows/enrichment-pipeline.js';
+import {
+  AUTOPILOT_WORKFLOW,
+  getAutopilotPolicy,
+  getPriceCatalog,
+  listApprovalItems,
+  startAutopilotWatchdog,
+  type AutopilotDeps,
+} from './workflows/autopilot.js';
+
+export type BuildServerOptions = {
+  env: ServerEnv;
+  repository?: Repository;
+  harnessStore?: HarnessStore;
+  chatProvider?: ChatProvider;
+  modelGateway?: ModelGateway;
+  workflowRunner?: WorkflowRunner;
+  pool?: Pool;
+  runMigrations?: boolean;
+  seedAnboDemo?: boolean;
+  emailDns?: unknown;
+  fetchFn?: typeof fetch;
+  uploadStorage?: unknown;
+  sourceContentExtractorOverride?: unknown;
+  websiteSourceFetcherOverride?: unknown;
+  publicProcurement?: ProcurementReader;
+  smtpTransport?: SmtpTransport;
+  imapTransport?: ImapTransport;
+  enrichmentClient?: EnrichmentClient;
+  pauseBetweenSends?: (ms: number) => Promise<void>;
+};
+
+export type BuiltServer = FastifyInstance & {
+  repository: Repository;
+  workflowRunner: WorkflowRunner;
+  runtime: AgentRuntime<ServerToolContext>;
+};
+
+type ErrorLike = { statusCode?: unknown; code?: unknown; message?: unknown; details?: unknown };
+const isStructuredAppError = (error: unknown): error is ErrorLike & { statusCode: number; code: string; message: string } => {
+  const row = error as ErrorLike;
+  return typeof row?.statusCode === 'number' && typeof row.code === 'string' && typeof row.message === 'string';
+};
+
+/** PostgreSQL 错误码 22P02（invalid_text_representation）：非 UUID 等非法输入不应上浮为 500。 */
+const isPgInvalidTextRepresentation = (error: unknown): boolean =>
+  typeof error === 'object' && error !== null && (error as { code?: unknown }).code === '22P02';
+
+// 路径基准一律用 import.meta.url（apps/server/src 或编译后 dist 到仓库根都是 3 级），不再依赖进程 cwd。
+const SERVER_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+const MIGRATIONS_DIR = resolve(SERVER_ROOT, 'infra/migrations');
+const WEB_DIST_DIR = resolve(SERVER_ROOT, 'apps/web/dist');
+
+/**
+ * 按 MODEL_PROVIDER 装配模型网关：
+ * - openai：优先全能力走 OpenAI；若同时配置了 DEEPSEEK_API_KEY，则在 OpenAI 没 tokens/余额耗尽时自动切 DeepSeek；
+ * - deepseek：全部能力直接走 DeepSeek；
+ * - hybrid：智能类（画像/市场/获客）优先走 OpenAI（OpenAI 没 tokens 时自动切 DeepSeek），执行类走 DeepSeek；
+ * - fake：本地模拟；production 拒绝启动（env 校验之外的装配层兜底，防止绕过 loadEnv 直接注入）。
+ */
+export function buildModelGateway(env: ServerEnv, onFallback?: (event: FallbackNotice) => void): ModelGateway {
+  const makeDeepSeek = () =>
+    new OpenAiModelGateway(
+      env.DEEPSEEK_API_KEY!,
+      env.DEEPSEEK_MODEL ?? 'deepseek-chat',
+      env.DEEPSEEK_MODEL ?? 'deepseek-chat',
+      env.DEEPSEEK_BASE_URL ?? 'https://api.deepseek.com/v1',
+      env.DEEPSEEK_MODEL ?? 'deepseek-chat',
+      'deepseek',
+      'DeepSeek',
+    );
+  const makeOpenAi = () =>
+    new OpenAiModelGateway(
+      env.OPENAI_API_KEY!,
+      env.OPENAI_MODEL ?? 'gpt-4o-mini',
+      env.OPENAI_MODEL ?? 'gpt-4o-mini',
+      env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1',
+    );
+
+  if (env.MODEL_PROVIDER === 'deepseek') {
+    if (!env.DEEPSEEK_API_KEY) throw new Error('MODEL_PROVIDER=deepseek 时必须配置 DEEPSEEK_API_KEY');
+    return makeDeepSeek();
+  }
+  if (env.MODEL_PROVIDER === 'openai') {
+    if (!env.OPENAI_API_KEY) throw new Error('MODEL_PROVIDER=openai 时必须配置 OPENAI_API_KEY');
+    const openai = makeOpenAi();
+    if (env.DEEPSEEK_API_KEY) {
+      return new HybridModelGateway(openai, makeDeepSeek(), onFallback, { routeAllOpenAiFirst: true });
+    }
+    return openai;
+  }
+  if (env.MODEL_PROVIDER === 'hybrid') {
+    if (!env.OPENAI_API_KEY || !env.DEEPSEEK_API_KEY)
+      throw new Error('MODEL_PROVIDER=hybrid 时必须同时配置 OPENAI_API_KEY 与 DEEPSEEK_API_KEY');
+    return new HybridModelGateway(makeOpenAi(), makeDeepSeek(), onFallback);
+  }
+  if (env.NODE_ENV === 'production') throw new Error('生产环境禁止使用 fake 模型供应商');
+  return new FakeModelGateway();
+}
+
+/**
+ * 装配主对话 Agent ChatProvider：
+ * - fake → FakeChatProvider；
+ * - deepseek → OpenAiCompatibleChatProvider（DeepSeek）；
+ * - openai / hybrid 且同时配置 OPENAI_API_KEY 与 DEEPSEEK_API_KEY → FallbackChatProvider（主 OpenAI，没 tokens 自动切 DeepSeek）；
+ * - 仅配置其一时走已配置的真实供应商。
+ */
+export function buildChatProvider(
+  env: ServerEnv,
+  hooks?: {
+    onFallback?: (notice: ChatFallbackNotice) => void;
+    onRecover?: (info: { primaryProvider: string; fallbackProvider: string }) => void;
+  },
+): ChatProvider {
+  if (env.MODEL_PROVIDER === 'fake') return new FakeChatProvider();
+  const makeDeepSeekChat = () =>
+    new OpenAiCompatibleChatProvider({
+      baseUrl: env.DEEPSEEK_BASE_URL ?? 'https://api.deepseek.com/v1',
+      apiKey: env.DEEPSEEK_API_KEY!,
+      model: env.DEEPSEEK_MODEL ?? 'deepseek-chat',
+      providerLabel: 'DeepSeek',
+    });
+  if (env.MODEL_PROVIDER === 'deepseek') {
+    if (!env.DEEPSEEK_API_KEY) throw new Error('MODEL_PROVIDER=deepseek 时必须配置 DEEPSEEK_API_KEY');
+    return makeDeepSeekChat();
+  }
+  if (env.OPENAI_API_KEY) {
+    const primary = new OpenAiResponsesProvider({
+      baseUrl: env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1',
+      apiKey: env.OPENAI_API_KEY,
+      model: env.OPENAI_MODEL ?? 'gpt-4o-mini',
+      providerLabel: 'OpenAI',
+      reasoningEffort: env.OPENAI_REASONING_EFFORT || undefined,
+    });
+    if (env.DEEPSEEK_API_KEY) {
+      return new FallbackChatProvider({
+        primary,
+        fallback: makeDeepSeekChat(),
+        primaryLabel: 'OpenAI',
+        fallbackLabel: 'DeepSeek',
+        ...(hooks?.onFallback ? { onFallback: hooks.onFallback } : {}),
+        ...(hooks?.onRecover ? { onRecover: hooks.onRecover } : {}),
+      });
+    }
+    return primary;
+  }
+  if (env.DEEPSEEK_API_KEY) return makeDeepSeekChat();
+  return new FakeChatProvider();
+}
+
+export async function buildServer(options: BuildServerOptions): Promise<BuiltServer> {
+  const env = options.env;
+  // 生产必须 Postgres：内存仓储重启即丢数据，不允许仅告警继续启动。
+  if (!env.DATABASE_URL && !options.repository && env.NODE_ENV === 'production') {
+    throw new Error('生产环境必须配置 DATABASE_URL（PostgreSQL 连接串）');
+  }
+  const pool = options.pool ?? (env.DATABASE_URL ? new Pool({ connectionString: env.DATABASE_URL }) : undefined);
+  if (pool && options.runMigrations !== false) {
+    await runMigrations(pool, MIGRATIONS_DIR);
+  }
+  const latestMigration = (await listMigrationFiles(MIGRATIONS_DIR).catch(() => [] as string[])).at(-1);
+  const repository = options.repository ?? (pool ? new PostgresRepository(pool, latestMigration) : new MemoryRepository());
+  const harnessStore = options.harnessStore ?? (pool ? new PostgresHarnessStore(pool) : new MemoryHarnessStore());
+  // hybrid 回退告警回调闭包引用后文的 app 与双向容灾实例：回调只在运行期触发，彼时均已完成初始化。
+  let chatProviderRef: ChatProvider | undefined;
+  const modelGateway =
+    options.modelGateway ??
+    buildModelGateway(env, (event) => {
+      app.log.warn({ modelFallback: event }, 'model provider fallback');
+      if (event.errorCode === 'QUOTA_EXHAUSTED' && chatProviderRef instanceof FallbackChatProvider) {
+        chatProviderRef.markQuotaExhausted(event.message);
+      }
+    });
+  const chatProvider =
+    options.chatProvider ??
+    buildChatProvider(env, {
+      onFallback: (notice) => {
+        app.log.warn({ chatFallback: notice }, 'OpenAI 对话额度不足，已自动切换至 DeepSeek');
+        if (modelGateway instanceof HybridModelGateway) {
+          const untilMs = Date.parse(notice.cooldownUntil);
+          modelGateway.markQuotaExhausted(notice.reason, Number.isFinite(untilMs) ? untilMs : undefined);
+        }
+      },
+      onRecover: (info) => {
+        app.log.info({ chatRecover: info }, 'OpenAI 对话额度已恢复，切回主供应商');
+      },
+    });
+  chatProviderRef = chatProvider;
+
+  const uploadStorage = new LocalUploadStorage(env.UPLOAD_DIR);
+  const sourceStorage = (options.uploadStorage as UploadStorage | undefined) ?? uploadStorage;
+  const openaiSourceExtractor = env.OPENAI_API_KEY
+    ? new OpenAISourceContentExtractor(
+        env.OPENAI_API_KEY,
+        env.OPENAI_MODEL_VISION ?? 'gpt-4.1-mini',
+        'gpt-4o-mini-transcribe',
+        env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1',
+        'OpenAI',
+      )
+    : undefined;
+  const deepseekSourceExtractor = env.DEEPSEEK_API_KEY
+    ? new OpenAISourceContentExtractor(
+        env.DEEPSEEK_API_KEY,
+        env.DEEPSEEK_MODEL_VISION ?? env.DEEPSEEK_MODEL ?? 'deepseek-chat',
+        'gpt-4o-mini-transcribe',
+        env.DEEPSEEK_BASE_URL ?? 'https://api.deepseek.com/v1',
+        'DeepSeek',
+      )
+    : undefined;
+  const sourceContentExtractor: SourceContentExtractor =
+    (options.sourceContentExtractorOverride as SourceContentExtractor | undefined) ??
+    (openaiSourceExtractor && deepseekSourceExtractor
+      ? new FallbackSourceContentExtractor(openaiSourceExtractor, deepseekSourceExtractor, {
+          onFallback: (info) => app.log.warn({ sourceExtractorFallback: info }, 'OpenAI 资料解析额度不足，已自动切换至 DeepSeek'),
+        })
+      : (openaiSourceExtractor ?? deepseekSourceExtractor ?? new DisabledSourceContentExtractor()));
+  const websiteSourceFetcher =
+    (options.websiteSourceFetcherOverride as WebsiteSourceFetcherLike | undefined) ?? new SafeWebsiteSourceFetcher();
+  const emailContext = {
+    env,
+    repository,
+    ...(options.emailDns ? { emailDns: options.emailDns as EmailDnsResolver } : {}),
+    ...(options.fetchFn ? { fetchFn: options.fetchFn } : {}),
+    ...(options.pauseBetweenSends ? { pauseBetweenSends: options.pauseBetweenSends } : {}),
+    ...(options.smtpTransport ? { smtpTransport: options.smtpTransport } : {}),
+    ...(options.imapTransport ? { imapTransport: options.imapTransport } : {}),
+  };
+  let workflowRunner = options.workflowRunner;
+  const autopilotDeps: AutopilotDeps = {
+    env,
+    repository,
+    modelGateway,
+    uploadStorage: sourceStorage,
+    ...(options.smtpTransport ? { smtpTransport: options.smtpTransport } : {}),
+    ...(options.imapTransport ? { imapTransport: options.imapTransport } : {}),
+    ...(options.enrichmentClient ? { enrichmentClient: options.enrichmentClient } : {}),
+    ...(options.emailDns ? { emailDns: options.emailDns as EmailDnsResolver } : {}),
+    ...(options.fetchFn ? { fetchFn: options.fetchFn } : {}),
+    ...(options.pauseBetweenSends ? { pauseBetweenSends: options.pauseBetweenSends } : {}),
+    scheduleNextAutopilotChunk: async (principal, nextInput) => {
+      if (!workflowRunner?.persistent) return;
+      await workflowRunner.startWorkflow(AUTOPILOT_WORKFLOW, nextInput, {
+        tenantId: principal.tenantId,
+        idempotencyKey: `autopilot:${nextInput.companyId}:${nextInput.activation}:r${nextInput.round}`,
+      });
+    },
+    startBuyerDiscovery: async (principal, targetInput) => {
+      if (!workflowRunner) return false;
+      const started = await workflowRunner.startWorkflow(
+        'buyer_discovery',
+        {
+          companyId: targetInput.companyId,
+          userId: principal.userId,
+          targetMarketId: targetInput.targetId,
+          targetCount: 10,
+          reusePrior: true,
+        },
+        {
+          tenantId: principal.tenantId,
+          idempotencyKey: `autopilot-disc:${targetInput.targetId}:${new Date().toISOString().slice(0, 10)}`,
+        },
+      );
+      return !started.alreadyExisted;
+    },
+    syncZohoInbox: (principal, companyId, requestId) => syncCompanyInbox(emailContext, principal, companyId, requestId),
+    sendZohoEmail: (principal, draftId, kind, companyId, expected) =>
+      sendReviewedCompanyEmail(emailContext, principal, draftId, kind, undefined, companyId, expected),
+  };
+  const definitions = createWorkflowDefinitions({
+    repository,
+    modelGateway,
+    uploadStorage,
+    websiteSourceFetcher,
+    autopilot: autopilotDeps,
+    ...(options.publicProcurement
+      ? { publicProcurement: options.publicProcurement }
+      : env.NODE_ENV !== 'test' && env.MODEL_PROVIDER !== 'fake'
+        ? {
+            publicProcurement: {
+              ...createPublicProcurement(),
+              ...(licensedConfigured(env)
+                ? {
+                    licensedFor: (tenantId: string) => licensedFor(env, tenantId),
+                    inspectLicensed: commercialShipments({
+                      url: 'https://api.panjiva.com/latest/shipments/search',
+                      key: env.PANJIVA_API_KEY ?? '',
+                      clientId: env.PANJIVA_CLIENT_ID,
+                      clientSecret: env.PANJIVA_CLIENT_SECRET,
+                    }),
+                  }
+                : {}),
+              ...(env.HUNTER_API_KEY
+                ? { verifyMailbox: hunterVerifier(env.HUNTER_API_KEY), findPurchasers: hunterDirectory(env.HUNTER_API_KEY) }
+                : {}),
+            },
+          }
+        : {}),
+    materials: {
+      harnessStore,
+      storage: sourceStorage,
+      extractor: sourceContentExtractor,
+      startClarification: async (principal, input) => {
+        const next = await workflowRunner!.startWorkflow(
+          CLARIFICATION_WORKFLOW,
+          { ...input, userId: principal.userId },
+          {
+            tenantId: principal.tenantId,
+            idempotencyKey: [input.threadId, input.profileId, input.preferredProduct].filter(Boolean).join(':'),
+          },
+        );
+        return next.runId;
+      },
+    },
+    ...(pool
+      ? {
+          scheduleProfileReminder: async (principal, input) => {
+            await workflowRunner!.startWorkflow(
+              PROFILE_REMINDER_WORKFLOW,
+              { ...input, userId: principal.userId },
+              {
+                tenantId: principal.tenantId,
+                idempotencyKey: [input.previousRunId, input.gapKey, input.dueAt].join(':'),
+              },
+            );
+          },
+        }
+      : {}),
+    privateTenantId: env.FIREFLY_PRIVATE_TENANT_ID,
+    billingEnforcementEnabled: env.BILLING_ENFORCEMENT_ENABLED,
+    syncInbox: (principal, companyId, requestId) => syncCompanyInbox(emailContext, principal, companyId, requestId),
+    scheduleInbox: (principal, companyId, subscription, dueAt) =>
+      scheduleCompanyInbox(workflowRunner!, principal, companyId, subscription, dueAt),
+    screenshotParser: new ConversationScreenshotParser(
+      env.DEEPSEEK_API_KEY,
+      env.DEEPSEEK_BASE_URL ?? 'https://api.deepseek.com/v1',
+      env.DEEPSEEK_MODEL_VISION ?? env.DEEPSEEK_MODEL ?? 'deepseek-chat',
+    ),
+  });
+  // DATABASE_URL 缺失时回落内存仓储仅限非生产环境（生产 fail-fast 见函数入口）。
+  let durableEngine: DurableEngine | undefined;
+  if (!workflowRunner) {
+    if (pool) {
+      durableEngine = new DurableEngine({ pool });
+      for (const definition of definitions) durableEngine.register(definition);
+      workflowRunner = new DurableWorkflowRunner(durableEngine);
+    } else {
+      const memory = new MemoryWorkflowRunner();
+      for (const definition of definitions) memory.register(definition);
+      workflowRunner = memory;
+    }
+  }
+
+  const workflowUiBinder = new WorkflowCompletionUiBinder({ repository, workflowRunner, harnessStore });
+  workflowUiBinder.start();
+
+  /**
+   * 按线程解析真实发起人 principal：Thread.userId 是创建会话的成员。
+   * 不再回退到「租户最早活跃成员」（多成员环境下归属错误）。
+   * 发起人被移出租户或账号被禁用时抛出中文错误，run 失败并如实告知用户。
+   */
+  const resolveThreadPrincipal = async (thread: Thread): Promise<Principal> => {
+    if (!thread.tenantId) {
+      throw new AppError(500, 'THREAD_CONTEXT_INVALID', '会话线程缺少租户信息，无法确定执行身份');
+    }
+    // listTenantMembers 需要 principal 仅用于定位租户；用仅含 tenantId 的系统主体查询。
+    const system: Principal = {
+      tenantId: thread.tenantId,
+      userId: '00000000-0000-4000-8000-000000000000',
+      email: 'system@firefly.local',
+      role: 'OWNER',
+    };
+    const members = await repository.listTenantMembers(system);
+    const member = members.find((item) => item.id === thread.userId);
+    if (!member) {
+      throw new AppError(404, 'THREAD_OWNER_NOT_FOUND', '会话发起人已不在当前租户中，无法继续执行任务');
+    }
+    if (member.status !== 'ACTIVE') {
+      throw new AppError(403, 'THREAD_OWNER_DISABLED', '会话发起人账号已被禁用，无法继续执行任务');
+    }
+    return { tenantId: thread.tenantId, userId: member.id, email: member.email, role: member.role };
+  };
+  const toolContext = async (thread: Thread, invocation?: ToolInvocation): Promise<ServerToolContext> => ({
+    principal: await resolveThreadPrincipal(thread),
+    ...(thread.companyId ? { companyId: thread.companyId } : {}),
+    threadId: thread.id,
+    latestUserText: async () => {
+      const event = (await harnessStore.listEvents(thread.id)).reverse().find((e) => e.type === 'user_message' || e.type === 'steer');
+      return String(event?.payload['content'] ?? '');
+    },
+    env,
+    repository,
+    harnessStore,
+    workflowRunner,
+    workflowUiBinder,
+    sendReviewedEmail: (principal, draftId, kind, companyId, expected) =>
+      sendReviewedCompanyEmail(emailContext, principal, draftId, kind, undefined, companyId, expected),
+    autopilotDeps,
+    chatProvider,
+    ...(invocation ? { invocation } : {}),
+    modelGateway,
+  });
+  const systemPrompt = async (thread: Thread): Promise<string> => {
+    const principal = await resolveThreadPrincipal(thread);
+    const companyId = thread.companyId ?? (await soleWorkspaceCompany(repository, principal))?.id;
+    if (!companyId)
+      return buildSystemPrompt({ extra: '本方企业尚未确定。空工作区可建立企业资料，多企业工作区按用户指定的本方企业开展业务。' });
+    const [brief, autopilotPolicy, priceCatalog, approvals, companyMemory, productSpecList] = await Promise.all([
+      enterpriseBrief(repository, principal, companyId),
+      getAutopilotPolicy(repository, principal, companyId).catch(() => null),
+      getPriceCatalog(repository, principal, companyId).catch(() => []),
+      listApprovalItems(repository, principal, companyId).catch(() => []),
+      getCompanyMemory(repository, principal, companyId).catch(() => ({ items: [], lastDreamAt: null, updatedAt: null })),
+      listProductAiSpecs(repository, principal, companyId).catch(() => ({ specs: [], companyName: '', industry: '' })),
+    ]);
+    const formattedMemory = formatCompanyMemoryForPrompt(companyMemory);
+    const formattedProductSpecs = formatProductSpecsForAiPrompt(productSpecList.specs);
+    const label = (value: string) => value.replace(/[\r\n\t]/g, ' ').slice(0, 120);
+    const selected = brief.markets.filter((m) => m.selected);
+    const pendingApprovals = approvals.filter((item) => item.status === 'PENDING');
+    const pendingRfqApprovals = pendingApprovals.filter((item) => item.kind === 'RFQ_RESPONSE').length;
+    const autopilotStatus = autopilotPolicy
+      ? [
+          autopilotPolicy.enabled
+            ? autopilotPolicy.circuitReason
+              ? `熔断暂停（${label(autopilotPolicy.circuitReason)}）`
+              : '运行中'
+            : '未开启',
+          `模式 ${autopilotPolicy.mode === 'FULL_AUTOPILOT' ? '全自动托管' : '人工批示放行'}`,
+          `每日发信上限 ${autopilotPolicy.dailySendCap} 封`,
+          pendingApprovals.length > 0
+            ? `待审批 ${pendingApprovals.length} 项${pendingRfqApprovals > 0 ? `（含 ${pendingRfqApprovals} 条询盘回复）` : ''}`
+            : '当前无积压审批',
+        ].join(' · ')
+      : '尚未配置';
+    const pricingSummary =
+      priceCatalog.length > 0
+        ? `已录入 ${priceCatalog.length} 项产品底价（${priceCatalog
+            .slice(0, 4)
+            .map((p) => label(p.productName))
+            .join('、')}${priceCatalog.length > 4 ? '等' : ''}）`
+        : '尚未录入产品出厂底价';
+
+    let crossThreadContext: string | undefined;
+    if (thread.kind === 'page_assist') {
+      const pageLines: string[] = [
+        `当前处于页面协助抽屉（${label(thread.title)}），专注回答用户正在查看的页面内容；如做出业务变更会同步写入企业工作区。`,
+      ];
+      const companyThreads = await harnessStore.listThreads({ tenantId: principal.tenantId }).catch(() => []);
+      const mainThread = companyThreads.find(
+        (t) => t.id !== thread.id && t.status === 'active' && t.companyId === companyId && t.kind === 'main',
+      );
+      if (mainThread) {
+        const mainEvents = await harnessStore.listEvents(mainThread.id).catch(() => []);
+        const mainCheckpoint = extractLatestCheckpoint(mainEvents);
+        if (mainCheckpoint?.summary) {
+          pageLines.push('【主对话已整理前情参考】\n' + mainCheckpoint.summary.slice(0, 420));
+        }
+      }
+      crossThreadContext = pageLines.join('\n');
+    }
+
+    return buildSystemPrompt({
+      companyName: label(brief.company.name),
+      ...(brief.company.industry ? { industry: label(brief.company.industry) } : {}),
+      mainProducts: brief.products
+        .filter((p) => p.confirmed)
+        .slice(0, 12)
+        .map((p) => label(p.name) + (p.ready ? (p.uses.length ? '（' + label(p.uses[0]!) + '）' : '') : '（用途待核对）')),
+      targetMarkets: selected.slice(0, 12).map((m) => label(m.product) + ' · ' + m.country + (m.mode === 'simulated' ? '（模拟）' : '')),
+      queueCounts: brief.queueCounts,
+      pendingFollowUps: brief.counts.followUps,
+      pendingClaims: brief.pendingCount,
+      activeOpportunities: brief.counts.opportunities,
+      autopilotStatus,
+      pricingSummary,
+      ...(formattedProductSpecs ? { productSpecs: formattedProductSpecs } : {}),
+      ...(formattedMemory ? { companyMemory: formattedMemory } : {}),
+      ...(crossThreadContext ? { crossThreadContext } : {}),
+      extra: [
+        '企业资料 ' + brief.sourceCount + ' 份，有可查原文的核准事实 ' + brief.confirmedCount + ' 条',
+        '客户 ' + brief.counts.customers + ' 家，待回复 ' + brief.counts.replies + ' 家，到期商机 ' + brief.counts.dueDeals + ' 个',
+        ...(brief.assessment
+          ? [
+              `外贸能力评估（V${brief.assessment.version}）：${brief.assessment.totalScore} 分（${brief.assessment.gradeLabel} · ${brief.assessment.cultivationTierLabel}），主要堵点 ${brief.assessment.topBottlenecks.map((b) => `${b.code} ${b.label}`).join('、')}`,
+            ]
+          : []),
+        ...brief.questions
+          .filter((q) => q.threadId === thread.id && q.status === 'OPEN')
+          .slice(0, 1)
+          .map((q) => '当前待补问题 ' + label(q.question) + '，仅在用户明确回复时用 profile_answer_clarification，runId=' + q.runId),
+        ...brief.opportunities.slice(0, 3).map((o) => '商机 ' + label(o.customer) + ' · ' + label(o.title) + ' · ' + o.due.slice(0, 10)),
+      ].join('。'),
+    });
+  };
+
+  const realCompactionProvider = !options.chatProvider && !(chatProvider instanceof FakeChatProvider) ? chatProvider : undefined;
+  const runtime = new AgentRuntime<ServerToolContext>({
+    store: harnessStore,
+    provider: withBuyerFileRead(chatProvider),
+    // 仅在真实远程模型运行时启用语义前情压缩，测试桩与 FakeChatProvider 走确定性摘要避免消耗模拟队列。
+    ...(realCompactionProvider ? { compactionProvider: realCompactionProvider } : {}),
+    // 压缩前静默落盘（OpenClaw Pre-Compaction Memory Flush）：在早期回合被折叠前先沉淀企业长期偏好与红线。
+    beforeCompact: async (thread, eventsToCompact) => {
+      if (!thread.companyId) return;
+      const principal = await resolveThreadPrincipal(thread);
+      await flushMemoryFromEvents(repository, principal, thread.companyId, eventsToCompact, realCompactionProvider);
+    },
+    tools: createServerTools(),
+    toolContext,
+    systemPrompt,
+    resolveDeferredTool: (thread, runId) =>
+      resolveDeferredWorkflow(workflowRunner, thread, runId, (run) => workflowUiBinder.reconcile(run)),
+    cancelDeferredTool: (thread, runId) => cancelDeferredWorkflow(workflowRunner, thread, runId),
+  });
+
+  // 回填托管与后台长任务的 Announce & Dreaming 依赖，使后台事件主动回传至企业唯一主对话。
+  const announceDeps = { runtime, harnessStore };
+  autopilotDeps.announce = announceDeps;
+  autopilotDeps.harnessStore = harnessStore;
+  if (realCompactionProvider) autopilotDeps.compactionProvider = realCompactionProvider;
+
+  workflowUiBinder.setOutcomeListener(async ({ snapshot, sourceThreadId, workflowLabel }) => {
+    if (snapshot.status !== 'completed') return;
+    if (!['market_research', 'buyer_discovery', 'buyer_development', 'buyer_enrichment', 'profile_analysis'].includes(snapshot.workflow)) {
+      return;
+    }
+    const sourceThread = await harnessStore.getThread(sourceThreadId);
+    if (!sourceThread || sourceThread.kind === 'main' || !sourceThread.companyId) return;
+    const principal = await resolveThreadPrincipal(sourceThread).catch(() => null);
+    if (!principal) return;
+    await announceToMainThread(announceDeps, principal, sourceThread.companyId, {
+      dedupeKey: `wf:${snapshot.runId}`,
+      category: 'workflow',
+      title: `后台任务「${workflowLabel}」已完成`,
+      summary: `此前在「${sourceThread.title}」发起的${workflowLabel}已产出最新结果，已同步写入企业工作区，你可以直接在主对话继续推进下一步。`,
+      actionPrompt: `帮我汇报刚才完成的「${workflowLabel}」核心结论和下一步建议`,
+    });
+  });
+
+  const app = Fastify({ logger: env.NODE_ENV !== 'test' }) as unknown as BuiltServer;
+  // 私有案例租户凭证约束所需环境（authenticate 读取）。
+  app.fireflyEnv = env;
+  app.repository = repository;
+  app.workflowRunner = workflowRunner;
+  app.runtime = runtime;
+
+  app.setErrorHandler((error, request, reply) => {
+    if (error instanceof ZodError) {
+      return reply.code(400).send({
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: '请求参数校验失败',
+          details: error.issues.map((issue) => ({ path: issue.path.join('.'), message: issue.message })),
+        },
+        requestId: request.id,
+      });
+    }
+    if (isStructuredAppError(error)) {
+      return reply.code(error.statusCode).send({
+        error: { code: error.code, message: error.message, ...(error.details !== undefined ? { details: error.details } : {}) },
+        requestId: request.id,
+      });
+    }
+    // PG 22P02（invalid_text_representation）：非 UUID/非法字面量入参穿透到 SQL 层时归一化为 400，
+    // 不允许上浮 500（zod 收紧是第一道防线，本映射是存储层兜底线）。
+    if (isPgInvalidTextRepresentation(error)) {
+      return reply.code(400).send({ error: { code: 'VALIDATION_ERROR', message: '请求参数格式不正确' }, requestId: request.id });
+    }
+    const envelope = toErrorEnvelope(error, request.id);
+    request.log.error(error);
+    return reply.code(envelope.statusCode).send(envelope.body);
+  });
+  await app.register(helmet, { contentSecurityPolicy: false });
+  await app.register(cors, { origin: true, credentials: true });
+  await app.register(jwt, { secret: env.JWT_SECRET });
+  await app.register(multipart);
+
+  app.get('/health', async () => ({ ok: true, service: 'firefly-server' }));
+  app.get('/api/v1/health', async () => ({
+    ok: true,
+    database: pool
+      ? await repository.checkHealth().catch((error) => ({ ok: false, detail: error instanceof Error ? error.message : String(error) }))
+      : { ok: true, mode: 'memory' },
+    models: {
+      configuredProvider: env.MODEL_PROVIDER,
+      autoFallbackToDeepSeek: Boolean(env.OPENAI_API_KEY && env.DEEPSEEK_API_KEY && env.MODEL_PROVIDER !== 'fake'),
+      chat:
+        chatProvider instanceof FallbackChatProvider
+          ? chatProvider.getStatus()
+          : {
+              activeProvider: env.MODEL_PROVIDER === 'deepseek' ? 'DeepSeek' : env.MODEL_PROVIDER === 'fake' ? 'Fake' : 'OpenAI',
+              inFallback: false,
+              fallbackUntil: null,
+              lastReason: null,
+            },
+      gateway:
+        modelGateway instanceof HybridModelGateway
+          ? modelGateway.getStatus()
+          : {
+              mode: env.MODEL_PROVIDER,
+              inFallback: false,
+              fallbackUntil: null,
+              lastReason: null,
+            },
+    },
+  }));
+
+  await registerAuthRoutes(app, {
+    env,
+    repository,
+    seedAnboDemo:
+      options.seedAnboDemo === false
+        ? undefined
+        : async (repo, principal) => {
+            await seedAnboDemo(repo as never, principal as never);
+          },
+  });
+  await registerAuditRoutes(app, { repository });
+  await registerWorkspaceRoutes(app, { env, repository, runtime, workflowRunner });
+  await registerThreadRoutes(app, { repository, runtime, harnessStore, modelGateway, workflowUiBinder, workflowRunner, env });
+  await registerContentAssetRoutes(app, { env, repository, storage: (options.uploadStorage as never) ?? uploadStorage });
+  await registerConversationRoutes(app, { repository, workflowRunner, storage: (options.uploadStorage as never) ?? uploadStorage });
+  await registerOperationRoutes(app, { env, repository });
+  await registerIntegrationRoutes(app, { env, repository });
+  await registerMarketRoutes(app, { repository });
+  await registerCustomerPortfolioRoutes(app, { repository });
+  await registerCompanyMediaRoutes(app, { env, repository });
+  await registerOutreachRoutes(app, { repository, workflowRunner });
+  await registerAutopilotRoutes(app, { ...autopilotDeps, workflowRunner });
+  await registerTradeAssessmentRoutes(app, { env, repository, chatProvider });
+  await registerCompanyMemoryRoutes(app, {
+    repository,
+    harnessStore,
+    ...(realCompactionProvider ? { compactionProvider: realCompactionProvider } : {}),
+  });
+  await registerProductSpecRoutes(app, {
+    repository,
+    ...(realCompactionProvider ? { chatProvider: realCompactionProvider } : {}),
+  });
+  await registerQuotationRoutes(app, { repository });
+  await registerTradeDocumentRoutes(app, { repository });
+  await registerTradeOrderRoutes(app, repository);
+  await registerEmailConnectionRoutes(app, {
+    ...emailContext,
+    runner: workflowRunner,
+    recurring: Boolean(durableEngine),
+  });
+  await registerSourceRoutes(app, {
+    env,
+    repository,
+    storage: sourceStorage,
+    sourceContentExtractor,
+    websiteSourceFetcher,
+  });
+  await registerSourceIntakeRoutes(app, {
+    repository,
+    runtime,
+    runner: workflowRunner,
+    storage: sourceStorage,
+    maxUploadBytes: env.MAX_UPLOAD_BYTES,
+  });
+
+  const webDist = WEB_DIST_DIR;
+  const hasWebDist = existsSync(webDist);
+  if (hasWebDist) {
+    await app.register(fastifyStatic, {
+      root: webDist,
+      prefix: '/',
+      setHeaders: (reply, filePath) => {
+        if (filePath.endsWith('index.html')) {
+          reply.header('Cache-Control', 'no-cache');
+        }
+      },
+    });
+  }
+  app.setNotFoundHandler((request, reply) => {
+    if (request.url.startsWith('/api/') || !hasWebDist) {
+      return reply.code(404).send({ error: { code: 'NOT_FOUND', message: '接口不存在' }, requestId: request.id });
+    }
+    const pathname = request.url.split('?')[0] ?? '';
+    if (pathname.startsWith('/assets/') || /\.(?:js|mjs|css|map|woff2?|png|jpe?g|svg|ico|webp)$/i.test(pathname)) {
+      return reply.code(404).type('text/plain').send('Asset not found');
+    }
+    reply.header('Cache-Control', 'no-cache');
+    return reply.sendFile('index.html');
+  });
+
+  let closing = false;
+  workflowRunner.start?.();
+  const initialRecovery = runtime.recoverInterruptedRuns().catch((error) => {
+    if (!closing) app.log.warn({ err: error }, 'harness 中断运行恢复失败');
+  });
+  const resume = () => {
+    if (closing) return;
+    void runtime.resumeDeferredTools().catch((error) => {
+      if (!closing) app.log.warn({ err: error }, '恢复后台任务结果失败');
+    });
+  };
+  const resumeTimer = setInterval(resume, 800);
+  resumeTimer.unref();
+  const unsubscribeResume = workflowRunner.onEvent((event) => {
+    if (['run.completed', 'run.failed', 'run.cancelled'].includes(event.type)) resume();
+  });
+  const stopAutopilotWatchdog =
+    pool && durableEngine && env.NODE_ENV !== 'test'
+      ? startAutopilotWatchdog({
+          pool,
+          repository,
+          workflowRunner,
+          onLog: (msg) => app.log.info(msg),
+        })
+      : null;
+  app.addHook('onClose', async () => {
+    closing = true;
+    stopAutopilotWatchdog?.();
+    clearInterval(resumeTimer);
+    unsubscribeResume();
+    await workflowUiBinder.stop();
+    await workflowRunner.stop?.();
+    await initialRecovery;
+    if (!options.pool && pool) await pool.end();
+  });
+  return app;
+}

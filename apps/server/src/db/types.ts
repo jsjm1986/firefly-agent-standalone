@@ -1,0 +1,1476 @@
+/**
+ * 萤火 AI · 存储契约（Repository 接口）。
+ *
+ * 本接口逐方法覆盖旧系统 memory-repository.js 全部 100 个方法，
+ * 是 apps/server 的唯一存储契约。实体类型按 infra/migrations 的列定义
+ * 转 camelCase；输入类型按旧路由调用点逐一对齐。
+ *
+ * 语义来源（事实标准）：系统文件/apps/api/dist/src/db/memory-repository.js。
+ * Postgres 侧列名与约束见 infra/migrations/*.sql。
+ *
+ * 跨租户访问一律返回 null / 空数组，由上层转 404，不得泄露存在性。
+ */
+
+/** JSON 字段（profile/analysis/scope/criteria/metrics 等）在域类型就绪前以宽松对象承载。 */
+export type JsonObject = Record<string, unknown>;
+
+export type Role = 'OWNER' | 'ADMIN' | 'OPERATOR' | 'REVIEWER' | 'VIEWER';
+
+export type Principal = {
+  tenantId: string;
+  userId: string;
+  email: string;
+  role: Role;
+};
+
+// ---------------------------------------------------------------------------
+// 租户 / 成员 / 鉴权
+// ---------------------------------------------------------------------------
+
+export type Tenant = {
+  id: string;
+  name: string;
+  slug: string;
+  createdAt: string;
+};
+
+export type TenantMember = {
+  id: string;
+  tenantId: string;
+  email: string;
+  displayName: string;
+  role: Role;
+  status: string; // ACTIVE / DISABLED
+  createdAt: string;
+};
+
+/** 登录前索引：auth_identities 不参与租户 RLS（见 postgres-repository 豁免说明）。 */
+export type AuthIdentity = {
+  tenantId: string;
+  userId: string;
+  email: string;
+  role: Role;
+  passwordHash: string;
+  displayName: string;
+  status: string; // ACTIVE / DISABLED
+};
+
+export type TenantInvitation = {
+  id: string;
+  tenantId: string;
+  email: string;
+  role: Role;
+  status: string; // PENDING / ACCEPTED / REVOKED / EXPIRED
+  expiresAt: string;
+  invitedBy: string;
+  createdAt: string;
+  /** 仅内存实现原样保留；Postgres 实现不回读令牌哈希。 */
+  tokenHash?: string;
+};
+
+export type Subscription = {
+  id: string;
+  tenantId: string;
+  planCode: string; // TRIAL / STARTER / GROWTH / SCALE
+  billingCycle: string; // MONTHLY / QUARTERLY / YEARLY
+  status: string; // TRIALING / ACTIVE / PAST_DUE / CANCELLED / EXPIRED
+  currentPeriodStart: string;
+  currentPeriodEnd: string;
+  trialEndsAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type UsageCounter = {
+  tenantId: string;
+  metric: string; // AI_ACTION / DISCOVERY_LEAD / CONTENT_EXPORT
+  periodStart: string;
+  periodEnd: string;
+  used: number;
+};
+
+export type BillingOrder = {
+  id: string;
+  tenantId: string;
+  planCode: string; // STARTER / GROWTH / SCALE
+  billingCycle: string;
+  status: string; // PENDING_QUOTE / PENDING_PAYMENT / PAID / CANCELLED
+  amountCnyFen: number | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type Registration = {
+  principal: Principal;
+  tenant: Tenant;
+  member: TenantMember;
+  workspace?: { company: Company; subscription: Subscription };
+};
+
+export type RegisterTenantOwnerInput = {
+  /** 自助注册同时开通本方企业与试用。内部导入历史账号时可只建立租户。 */
+  workspace?: { trialDays: number };
+  email: string;
+  tenantName: string;
+  displayName: string;
+  passwordHash: string;
+};
+
+export type CreateInvitationInput = {
+  email: string;
+  role: Role;
+  tokenHash: string;
+  expiresAt: string;
+};
+
+export type AcceptInvitationInput = {
+  tokenHash: string;
+  displayName: string;
+  passwordHash: string;
+};
+
+export type CreateBillingOrderInput = {
+  planCode: string;
+  billingCycle: string;
+};
+
+// ---------------------------------------------------------------------------
+// 企业 / 资料
+// ---------------------------------------------------------------------------
+
+export type Company = {
+  id: string;
+  tenantId: string;
+  legalName: string;
+  displayName: string;
+  createdAt: string;
+  countryCode?: string;
+  industry?: string;
+  websiteUrl?: string;
+};
+
+export type CreateCompanyInput = {
+  /** 工作流持久化的 ID，用于恢复时返回已建档的企业。 */
+  id?: string;
+  /** 新用户资料任务：在建档事务中绑定会话。 */
+  bindThreadId?: string;
+  legalName: string;
+  displayName: string;
+  countryCode?: string;
+  industry?: string;
+  websiteUrl?: string;
+};
+
+export type SourceDocument = {
+  id: string;
+  tenantId: string;
+  companyId: string;
+  kind: string;
+  title: string;
+  mimeType: string;
+  sha256: string;
+  extractedText: string;
+  status: string; // INGESTED / PROCESSING / READY / FAILED
+  version: number;
+  createdAt: string;
+  sourceUrl?: string;
+  storageKey?: string;
+};
+
+export type CreateSourceInput = {
+  companyId: string;
+  kind: string;
+  title: string;
+  mimeType: string;
+  sha256: string;
+  extractedText: string;
+  sourceUrl?: string;
+  storageKey?: string;
+};
+
+export type SourceChunk = {
+  id: string;
+  tenantId: string;
+  companyId: string;
+  sourceId: string;
+  ordinal: number;
+  content: string;
+  tokenEstimate: number;
+};
+
+// ---------------------------------------------------------------------------
+// 企业画像 / 事实主张
+// ---------------------------------------------------------------------------
+
+/**
+ * 画像状态。注意旧系统两实现分歧：内存实现初始为 'PENDING'，
+ * Postgres 实现初始为 'DRAFT'（SQL 枚举 DRAFT/APPROVED/PUBLISHED/ARCHIVED）。
+ */
+export type ProfileVersion = {
+  id: string;
+  tenantId: string;
+  companyId: string;
+  version: number;
+  status: string;
+  modelProvider: string;
+  modelName: string;
+  modelMode: string;
+  profile: JsonObject;
+  createdAt: string;
+};
+
+/**
+ * 事实主张状态。同样存在 'PENDING'（内存）与 'DRAFT'（Postgres/SQL 枚举）分歧，
+ * 路由只依赖 APPROVED/REJECTED 终态，初值分歧原样保留。
+ */
+export type Claim = {
+  id: string;
+  tenantId: string;
+  companyId: string;
+  profileVersionId: string;
+  category: string;
+  claimText: string;
+  confidence: number;
+  sensitive: boolean;
+  status: string;
+  createdAt: string;
+  evidenceSourceId?: string;
+  product?: string;
+  factKey?: string;
+  evidenceExcerpt?: string;
+  evidenceOrdinal?: number;
+  expiresOn?: string;
+  inheritedFrom?: string;
+};
+
+export type CreateClaimInput = {
+  category: string;
+  claimText: string;
+  confidence: number;
+  sensitive: boolean;
+  evidenceSourceId?: string;
+  product?: string;
+  factKey?: string;
+  evidenceExcerpt?: string;
+  evidenceOrdinal?: number;
+  expiresOn?: string;
+};
+
+/**
+ * 事实主张审批记录（对应 PG claim_approvals 表）。
+ * 仓储接口不提供读取方法：Postgres 实现落 claim_approvals 行，
+ * 内存实现保存在实例的 claimApprovals 列表中（与 audits 同一暴露模式），
+ * 供测试与进程内诊断核对决策 comment 是否被记录。
+ */
+export type ClaimApproval = {
+  id: string;
+  tenantId: string;
+  claimId: string;
+  decision: string;
+  comment: string | null;
+  decidedBy: string;
+  decidedAt: string;
+};
+
+export type CreateProfileInput = {
+  /** 工作流持久化的 ID，同一次生成只形成一个画像版本。 */
+  id?: string;
+  companyId: string;
+  modelProvider: string;
+  modelName: string;
+  modelMode: string;
+  profile: JsonObject;
+  claims: CreateClaimInput[];
+};
+
+// ---------------------------------------------------------------------------
+// 市场分析 / 获客
+// ---------------------------------------------------------------------------
+
+export type MarketAnalysis = {
+  id: string;
+  tenantId: string;
+  companyId: string;
+  profileVersionId: string;
+  version: number;
+  status: string; // COMPLETED / FAILED
+  modelProvider: string;
+  modelName: string;
+  modelMode: string;
+  scope: JsonObject;
+  analysis: JsonObject;
+  createdAt: string;
+};
+
+export type MarketEvidence = {
+  id: string;
+  tenantId: string;
+  marketAnalysisId: string;
+  evidenceType: string;
+  claim: string;
+  sourceUrl: string;
+  sourceTitle: string;
+  publishedAt: string | null;
+  accessedAt: string;
+  sourceTier: string; // PRIMARY / AUTHORITATIVE / SECONDARY
+  confidence: number;
+  countryCode?: string;
+  sourceExcerpt?: string;
+  verifiedAt?: string;
+};
+
+export type MarketEvidenceInput = {
+  evidenceType: string;
+  claim: string;
+  sourceUrl: string;
+  sourceTitle: string;
+  publishedAt: string | null;
+  sourceTier: string;
+  confidence: number;
+  countryCode?: string;
+  sourceExcerpt?: string;
+  verifiedAt?: string;
+};
+
+export type CreateMarketAnalysisInput = {
+  id?: string;
+  companyId: string;
+  profileVersionId: string;
+  modelProvider: string;
+  modelName: string;
+  modelMode: string;
+  scope: JsonObject;
+  analysis: JsonObject;
+  evidence: MarketEvidenceInput[];
+};
+
+export type DiscoveryJob = {
+  id: string;
+  tenantId: string;
+  companyId: string;
+  marketAnalysisId: string;
+  mode: string; // FOCUS / ICP / BROAD
+  status: string; // COMPLETED / FAILED
+  criteria: JsonObject;
+  targetCount: number;
+  resultCount: number;
+  modelProvider: string;
+  modelName: string;
+  modelMode: string;
+  createdAt: string;
+};
+
+export type LeadEvidence = {
+  id: string;
+  tenantId: string;
+  leadId: string;
+  evidenceType: string;
+  claim: string;
+  sourceUrl: string;
+  sourceTitle: string;
+  publishedAt: string | null;
+  accessedAt: string;
+  sourceTier: string;
+  confidence: number;
+  sourceExcerpt?: string;
+  verifiedAt?: string;
+};
+
+export type LeadEvidenceInput = {
+  evidenceType: string;
+  claim: string;
+  sourceUrl: string;
+  sourceTitle: string;
+  publishedAt: string | null;
+  accessedAt?: string;
+  sourceTier: string;
+  confidence: number;
+  sourceExcerpt?: string;
+  verifiedAt?: string;
+};
+
+export type LeadContact = {
+  id: string;
+  tenantId: string;
+  leadId: string;
+  fullName: string;
+  jobTitle: string;
+  email: string | null;
+  linkedinUrl: string | null;
+  facebookUrl: string | null;
+  whatsapp: string | null;
+  verificationStatus: string;
+  sourceUrl?: string;
+  sourceExcerpt?: string;
+};
+
+export type LeadContactInput = {
+  fullName: string;
+  jobTitle: string;
+  email: string | null;
+  linkedinUrl: string | null;
+  facebookUrl: string | null;
+  whatsapp: string | null;
+  verificationStatus: string;
+  sourceUrl?: string;
+  sourceExcerpt?: string;
+};
+
+export type LeadCompany = {
+  id: string;
+  tenantId: string;
+  discoveryJobId: string;
+  legalName: string;
+  domain: string | null;
+  countryCode: string;
+  buyerType: string;
+  fitScore: number;
+  intentScore: number;
+  reachabilityScore: number;
+  status: string; // CANDIDATE / QUALIFIED / COLLECTED / REJECTED
+  dedupeKey: string;
+  profile: JsonObject;
+  evidence: LeadEvidence[];
+  contacts: LeadContact[];
+  createdAt: string;
+};
+
+export type DiscoveryLeadSearch = {
+  query?: string | undefined;
+  countryCode?: string | undefined;
+  product?: string | undefined;
+  reportId?: string | undefined;
+  limit: number;
+};
+
+export type DiscoveryLeadMatch = {
+  lead: LeadCompany;
+  reportId: string;
+  product: string;
+  researchedAt: string;
+  modelMode: string;
+};
+
+export type DiscoveryLeadInput = {
+  legalName: string;
+  domain: string | null;
+  countryCode: string;
+  buyerType: string;
+  fitScore: number;
+  intentScore: number;
+  reachabilityScore: number;
+  dedupeKey: string;
+  profile: JsonObject;
+  evidence: LeadEvidenceInput[];
+  contacts: LeadContactInput[];
+};
+
+export type CreateDiscoveryJobInput = {
+  id?: string;
+  companyId: string;
+  marketAnalysisId: string;
+  mode: string;
+  criteria: JsonObject;
+  targetCount: number;
+  modelProvider: string;
+  modelName: string;
+  modelMode: string;
+  leads: DiscoveryLeadInput[];
+};
+
+/** collectLeads 的研究溯源信息（customer-workspace 路由构造）。 */
+export type ResearchOrigin = {
+  reportId: string;
+  version: number;
+  jobId: string;
+  product?: unknown;
+  hsCode?: unknown;
+  collectedAt: string;
+} | null;
+
+// ---------------------------------------------------------------------------
+// 客户工作库
+// ---------------------------------------------------------------------------
+
+export type CustomerContact = {
+  id: string;
+  tenantId: string;
+  customerId: string;
+  fullName: string;
+  jobTitle: string;
+  email: string | null;
+  linkedinUrl: string | null;
+  facebookUrl: string | null;
+  whatsapp: string | null;
+  verificationStatus: string;
+  /** 联系方式的公开出处仅供核对，不代表渠道已确认。 */
+  sourceUrl?: string;
+  sourceExcerpt?: string;
+};
+
+export type Customer = {
+  id: string;
+  tenantId: string;
+  companyId: string;
+  sourceLeadId: string | null;
+  legalName: string;
+  domain: string | null;
+  countryCode: string;
+  buyerType: string;
+  status: string; // VERIFYING / READY_FOR_OUTREACH / ACTIVE / NURTURING / DISQUALIFIED
+  ownerUserId: string;
+  nextAction: string;
+  nextActionAt: string | null;
+  tags: string[];
+  profile: JsonObject;
+  contacts: CustomerContact[];
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type CustomerTask = {
+  id: string;
+  tenantId: string;
+  companyId: string;
+  customerId: string;
+  type: string; // COMPANY_REVIEW / CONTACT_ENRICH / CHANNEL_VERIFY / OUTREACH_PREP
+  title: string;
+  status: string; // TODO / DONE / CANCELLED
+  assigneeUserId: string;
+  dueAt: string | null;
+  completedAt: string | null;
+  createdAt: string;
+};
+
+export type UpdateCustomerPatch = {
+  status?: string;
+  ownerUserId?: string;
+  nextAction?: string;
+  nextActionAt?: string | null;
+  tags?: string[];
+};
+
+export type CollectLeadsResult = {
+  customers: Customer[];
+  tasks: CustomerTask[];
+  createdCount: number;
+  existingCount: number;
+};
+
+/** 手工录入客户行（workspace-desk 路由 zod 形状）。 */
+export type IntakeRowInput = {
+  legalName: string;
+  countryCode: string;
+  marketScope?: string;
+  domain?: string;
+  buyerType?: string;
+  contact?: string;
+  role?: string;
+  email?: string;
+  source?: string;
+  note?: string;
+  ownerUserId?: string;
+};
+
+export type IntakeResultItem = {
+  row: number;
+  customerId: string;
+  legalName: string;
+  action: 'CREATE' | 'ADD_CONTACT' | 'EXISTING';
+};
+
+/** 客户记忆条目（workspace-desk 路由 zod 形状 + author）。 */
+export type CustomerMemoryEntryInput = {
+  key: string;
+  sourceMessageId: string;
+  kind: string;
+  text: string;
+  author: string;
+  dueAt?: string | null;
+  replaces?: string;
+};
+
+export type CustomerMemoryEntry = CustomerMemoryEntryInput & {
+  id: string;
+  createdAt: string;
+};
+
+export type CustomerChannel = {
+  id: string;
+  tenantId: string;
+  companyId: string;
+  customerId: string;
+  contactId: string | null;
+  type: string; // EMAIL / LINKEDIN / FACEBOOK / WHATSAPP / WEBSITE
+  scope: string; // COMPANY / CONTACT
+  address: string;
+  displayName: string;
+  verificationStatus: string; // UNVERIFIED / OPERATOR_CONFIRMED / VERIFIED
+  sourceUrl: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type CreateCustomerChannelInput = {
+  companyId: string;
+  customerId: string;
+  contactId: string | null;
+  type: string;
+  scope: string;
+  address: string;
+  displayName: string;
+  verificationStatus: string;
+  sourceUrl: string | null;
+};
+
+// ---------------------------------------------------------------------------
+// 触达草稿
+// ---------------------------------------------------------------------------
+
+export type OutreachDraft = {
+  id: string;
+  tenantId: string;
+  companyId: string;
+  customerId: string;
+  channelId: string;
+  channelType: string;
+  targetLanguage: string;
+  subject: string | null;
+  chineseText: string;
+  localizedText: string;
+  rationale: string[];
+  warnings: string[];
+  evidenceClaimIds: string[];
+  modelProvider: string;
+  modelName: string;
+  modelMode: string;
+  version: number;
+  status: string; // DRAFT / REVIEWED / COPIED / EXECUTED / SUPERSEDED
+  parentDraftId: string | null;
+  executionMode: string; // MANUAL_COPY
+  reviewedBy: string | null;
+  reviewedAt: string | null;
+  copiedAt: string | null;
+  executedAt: string | null;
+  externalReference: string | null;
+  executionNote: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type CreateOutreachDraftInput = {
+  id?: string;
+  companyId: string;
+  customerId: string;
+  channelId: string;
+  channelType: string;
+  targetLanguage: string;
+  subject: string | null;
+  chineseText: string;
+  localizedText: string;
+  rationale: string[];
+  warnings: string[];
+  evidenceClaimIds: string[];
+  modelProvider: string;
+  modelName: string;
+  modelMode: string;
+  parentDraftId: string | null;
+};
+
+export type DraftTransitionPatch = {
+  externalReference?: string | null;
+  executionNote?: string | null;
+  executionMode?: string;
+};
+
+// ---------------------------------------------------------------------------
+// 统一会话
+// ---------------------------------------------------------------------------
+
+export type Conversation = {
+  id: string;
+  tenantId: string;
+  companyId: string;
+  customerId: string;
+  state: string; // NEEDS_REPLY / WAITING_CUSTOMER / FOLLOW_UP_DUE / NURTURING
+  ownerUserId: string;
+  followUpAt: string | null;
+  lastMessageAt: string | null;
+  latestInboundAt: string | null;
+  latestOutboundAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type UpdateConversationPatch = {
+  state?: string;
+  followUpAt?: string | null;
+};
+
+export type ConversationMessage = {
+  id: string;
+  tenantId: string;
+  companyId: string;
+  conversationId: string;
+  customerId: string;
+  channelId: string;
+  channelType: string;
+  direction: string; // INBOUND / OUTBOUND
+  origin: string; // MANUAL_IMPORT / OUTREACH_EXECUTION / REPLY_EXECUTION（Zoho 同步另见报告）
+  originalText: string;
+  chineseText: string;
+  externalReference: string | null;
+  occurredAt: string;
+  createdBy: string;
+  createdAt: string;
+};
+
+export type CreateConversationMessageInput = {
+  companyId: string;
+  conversationId: string;
+  customerId: string;
+  channelId: string;
+  channelType: string;
+  direction: string;
+  origin: string;
+  originalText: string;
+  chineseText: string;
+  externalReference: string | null;
+  occurredAt: string;
+};
+
+export type ReplyDraft = {
+  id: string;
+  tenantId: string;
+  companyId: string;
+  conversationId: string;
+  customerId: string;
+  channelId: string;
+  channelType: string;
+  targetLanguage: string;
+  subject: string | null;
+  chineseText: string;
+  localizedText: string;
+  rationale: string[];
+  communicationSummary: string;
+  missingInformation: string[];
+  recommendedNextAction: string;
+  warnings: string[];
+  evidenceClaimIds?: string[];
+  basisMessageId?: string | null;
+  modelProvider: string;
+  modelName: string;
+  modelMode: string;
+  version: number;
+  status: string; // DRAFT / REVIEWED / COPIED / EXECUTED / SUPERSEDED
+  parentDraftId: string | null;
+  reviewedBy: string | null;
+  reviewedAt: string | null;
+  copiedAt: string | null;
+  executedAt: string | null;
+  externalReference: string | null;
+  executionNote: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type CreateReplyDraftInput = {
+  id?: string;
+  reuseExisting?: boolean;
+  companyId: string;
+  conversationId: string;
+  customerId: string;
+  channelId: string;
+  channelType: string;
+  targetLanguage: string;
+  subject: string | null;
+  chineseText: string;
+  localizedText: string;
+  rationale: string[];
+  communicationSummary: string;
+  missingInformation: string[];
+  recommendedNextAction: string;
+  warnings: string[];
+  evidenceClaimIds?: string[];
+  basisMessageId?: string | null;
+  modelProvider: string;
+  modelName: string;
+  modelMode: string;
+  parentDraftId: string | null;
+};
+
+// ---------------------------------------------------------------------------
+// 智能跟进
+// ---------------------------------------------------------------------------
+
+export type FollowUpPlan = {
+  id: string;
+  tenantId: string;
+  companyId: string;
+  customerId: string;
+  conversationId: string;
+  ownerUserId: string;
+  status: string; // OPEN / COMPLETED / CANCELLED
+  priority: string; // HIGH / MEDIUM / LOW
+  reason: string; // REPLY_ACTION / WAITING_TIMEOUT / SIGNAL_REVIEW / NURTURE_WAKE
+  dueAt: string;
+  suggestedChannelId: string | null;
+  suggestedChannelType: string | null;
+  communicationSummary: string;
+  enterpriseSignalSummary: string;
+  enterpriseSignalObservedAt: string | null;
+  missingInformation: string[];
+  riskAssessment: string;
+  recommendedAction: string;
+  messageGoal: string;
+  rationale: string[];
+  modelProvider: string;
+  modelName: string;
+  modelMode: string;
+  completedBy: string | null;
+  completedAt: string | null;
+  completionNote: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type CreateFollowUpPlanInput = {
+  id?: string;
+  expectedMessageId?: string;
+  expectedConversationState?: string;
+  reuseOpen?: boolean;
+  skipIfOpen?: boolean;
+  updateAfterOutbound?: boolean;
+  companyId: string;
+  customerId: string;
+  conversationId: string;
+  ownerUserId: string;
+  priority: string;
+  reason: string;
+  dueAt: string;
+  suggestedChannelId: string | null;
+  suggestedChannelType: string | null;
+  communicationSummary: string;
+  enterpriseSignalSummary: string;
+  enterpriseSignalObservedAt: string | null;
+  missingInformation: string[];
+  riskAssessment: string;
+  recommendedAction: string;
+  messageGoal: string;
+  rationale: string[];
+  modelProvider: string;
+  modelName: string;
+  modelMode: string;
+};
+
+// ---------------------------------------------------------------------------
+// 商机协作
+// ---------------------------------------------------------------------------
+
+export type Opportunity = {
+  id: string;
+  tenantId: string;
+  companyId: string;
+  customerId: string;
+  conversationId: string;
+  title: string;
+  ownerUserId: string;
+  status: string; // ACTIVE / ON_HOLD / WON / LOST
+  stage: string; // NEED_DISCOVERY / NEED_CLARIFICATION / TECHNICAL_VALIDATION / SOLUTION_COORDINATION / MUTUAL_ACTION
+  demandSummary: string;
+  customerNextStep: string;
+  sellerNextStep: string;
+  nextStepAt: string;
+  demandConfirmed: boolean;
+  customerWillingNextStep: boolean;
+  quantityOrTimelineConfirmed: boolean;
+  technicalFitVerified: boolean;
+  decisionChain: unknown[];
+  missingConditions: string[];
+  riskSummary: string;
+  modelProvider: string;
+  modelName: string;
+  modelMode: string;
+  lostReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type CreateOpportunityInput = {
+  companyId: string;
+  customerId: string;
+  conversationId: string;
+  title: string;
+  ownerUserId: string;
+  demandSummary: string;
+  customerNextStep: string;
+  sellerNextStep: string;
+  nextStepAt: string;
+  demandConfirmed: boolean;
+  customerWillingNextStep: boolean;
+  quantityOrTimelineConfirmed: boolean;
+  technicalFitVerified: boolean;
+  decisionChain: unknown[];
+  missingConditions: string[];
+  riskSummary: string;
+  modelProvider: string;
+  modelName: string;
+  modelMode: string;
+};
+
+export type UpdateOpportunityPatch = Partial<Omit<CreateOpportunityInput, 'companyId' | 'customerId' | 'conversationId'>> & {
+  status?: string;
+  stage?: string;
+  lostReason?: string | null;
+};
+
+export type OpportunityTask = {
+  id: string;
+  tenantId: string;
+  companyId: string;
+  opportunityId: string;
+  customerId: string;
+  type: string; // DECISION_CHAIN_ENRICH / TECHNICAL_REVIEW / COMMERCIAL_REVIEW / DOCUMENT_PREP / MEETING_PREP
+  title: string;
+  assigneeUserId: string;
+  status: string; // TODO / DONE / CANCELLED
+  dueAt: string | null;
+  result: string | null;
+  completedBy: string | null;
+  completedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type CreateOpportunityTaskInput = {
+  companyId: string;
+  opportunityId: string;
+  customerId: string;
+  type: string;
+  title: string;
+  assigneeUserId: string;
+  dueAt: string | null;
+};
+
+// ---------------------------------------------------------------------------
+// 复盘
+// ---------------------------------------------------------------------------
+
+export type ReviewSnapshot = {
+  id: string;
+  tenantId: string;
+  companyId: string;
+  periodStart: string;
+  periodEnd: string;
+  metrics: JsonObject;
+  buyerSegments: unknown[];
+  channelPerformance: unknown[];
+  stageLosses: unknown[];
+  executiveConclusion: string;
+  limitations: string[];
+  modelProvider: string;
+  modelName: string;
+  modelMode: string;
+  createdAt: string;
+};
+
+export type ReviewAction = {
+  id: string;
+  tenantId: string;
+  companyId: string;
+  reviewId: string;
+  area: string; // MARKET / ACQUISITION / OUTREACH / FOLLOW_UP / OPPORTUNITY
+  title: string;
+  detail: string;
+  expectedEffect: string;
+  status: string; // PROPOSED / APPLIED / REJECTED
+  appliedBy: string | null;
+  appliedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type ReviewActionInput = {
+  area: string;
+  title: string;
+  detail: string;
+  expectedEffect: string;
+};
+
+export type CreateReviewSnapshotInput = {
+  companyId: string;
+  periodStart: string;
+  periodEnd: string;
+  metrics: JsonObject;
+  buyerSegments: unknown[];
+  channelPerformance: unknown[];
+  stageLosses: unknown[];
+  executiveConclusion: string;
+  limitations: string[];
+  modelProvider: string;
+  modelName: string;
+  modelMode: string;
+  actions: ReviewActionInput[];
+};
+
+// ---------------------------------------------------------------------------
+// 内容工作室
+// ---------------------------------------------------------------------------
+
+export type ContentAsset = {
+  id: string;
+  tenantId: string;
+  companyId: string;
+  type: string; // IMAGE / VIDEO / DOCUMENT
+  originalName: string;
+  mimeType: string;
+  storageKey: string;
+  sha256: string;
+  sizeBytes: number;
+  description: string;
+  rightsConfirmed: boolean;
+  publicApproved: boolean;
+  createdBy: string;
+  createdAt: string;
+};
+
+export type CreateContentAssetInput = {
+  companyId: string;
+  type: string;
+  originalName: string;
+  mimeType: string;
+  storageKey: string;
+  sha256: string;
+  sizeBytes: number;
+  description: string;
+  rightsConfirmed: boolean;
+  publicApproved: boolean;
+};
+
+export type ContentProject = {
+  id: string;
+  tenantId: string;
+  companyId: string;
+  format: string; // VIDEO / IMAGE / ARTICLE
+  platform: string; // LINKEDIN / FACEBOOK / WEBSITE / EXHIBITION
+  audience: string;
+  targetLanguage: string;
+  assetIds: string[];
+  status: string; // DRAFT / REVIEWED / EXPORTED / SUPERSEDED
+  version: number;
+  parentProjectId: string | null;
+  chineseTitle: string;
+  chineseBody: string;
+  localizedTitle: string;
+  localizedBody: string;
+  visualBrief: string;
+  storyboard: unknown[];
+  callToAction: string;
+  evidenceClaimIds: string[];
+  warnings: string[];
+  modelProvider: string;
+  modelName: string;
+  modelMode: string;
+  reviewedBy: string | null;
+  reviewedAt: string | null;
+  exportedBy: string | null;
+  exportedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type CreateContentProjectInput = {
+  companyId: string;
+  format: string;
+  platform: string;
+  audience: string;
+  targetLanguage: string;
+  assetIds: string[];
+  parentProjectId: string | null;
+  chineseTitle: string;
+  chineseBody: string;
+  localizedTitle: string;
+  localizedBody: string;
+  visualBrief: string;
+  storyboard: unknown[];
+  callToAction: string;
+  evidenceClaimIds: string[];
+  warnings: string[];
+  modelProvider: string;
+  modelName: string;
+  modelMode: string;
+};
+
+// ---------------------------------------------------------------------------
+// 审计 / 工作区记录 / 报价 / 贸易单据
+// ---------------------------------------------------------------------------
+
+export type AuditEvent = {
+  id: string;
+  tenantId: string;
+  actorUserId: string;
+  action: string;
+  entityType: string;
+  createdAt: string;
+  entityId?: string;
+  requestId?: string;
+  before?: unknown;
+  after?: unknown;
+};
+
+export type AppendAuditInput = {
+  action: string;
+  entityType: string;
+  entityId?: string | null;
+  requestId?: string | null;
+  before?: unknown;
+  after?: unknown;
+};
+
+export type WorkspaceRecord = {
+  id: string;
+  tenantId: string;
+  companyId: string;
+  kind: string; // INTEGRATION / TARGET_MARKET / BUYER_REVIEW
+  recordKey: string;
+  data: JsonObject;
+  createdAt: string;
+  updatedAt: string;
+  updatedBy: string;
+};
+
+/**
+ * 贸易单据快照（报价配套单据：QUOTATION/PI/INVOICE/PACKING/CONTRACT）。
+ * 快照字段由路由构造，存储层原样保留。
+ */
+export type TradeDocument = {
+  id: string;
+  tenantId: string;
+  companyId: string;
+  key: string;
+  versionId: string;
+  createdAt: string;
+  createdBy: string;
+} & JsonObject;
+
+export type CreateTradeDocumentInput = {
+  key: string;
+  versionId: string;
+} & JsonObject;
+
+/**
+ * 报价不可变版本快照。结构由 trade-core 快照函数决定，
+ * 存储层只保证 revision 递增与幂等。
+ */
+export type QuoteVersion = {
+  id: string;
+  revision: number;
+  createdAt: string;
+} & JsonObject;
+
+export type CreateQuoteVersionInput = {
+  tenantId: string;
+  companyId: string;
+  actorId: string;
+  idempotencyKey: string;
+  requestHash: string;
+  candidate: JsonObject & { id: string; createdAt: string };
+};
+
+export type CreateQuoteVersionResult = {
+  version: QuoteVersion;
+  replayed: boolean;
+};
+
+// ---------------------------------------------------------------------------
+// 邮箱连接
+// ---------------------------------------------------------------------------
+
+export type EmailConnection = {
+  id: string;
+  tenantId: string;
+  companyId: string;
+  provider: string; // ZOHO
+  domain: string;
+  primarySender: string;
+  dkimSelector: string;
+  status: string; // DOMAIN_PENDING / DNS_READY / OAUTH_PENDING / CONNECTED / ERROR / DISCONNECTED
+  dnsChecks: unknown[];
+  dnsCheckedAt: string | null;
+  encryptedAccessToken: string | null;
+  encryptedRefreshToken: string | null;
+  tokenExpiresAt: string | null;
+  oauthStateHash: string | null;
+  oauthStateExpiresAt: string | null;
+  providerAccountId: string | null;
+  connectedAt: string | null;
+  lastError: string | null;
+  syncCursor: string | null;
+  lastSyncAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  /**
+   * replyAddress / lastInboundCount 对应列由 20261211_schema_fixes.sql 补入
+   * email_connections（reply_address / last_inbound_count），两种实现均已持久化。
+   * 未写入时读出为 null。
+   */
+  replyAddress?: string | null;
+  lastInboundCount?: number | null;
+};
+
+export type UpsertEmailConnectionInput = {
+  companyId: string;
+  provider?: string;
+  domain?: string;
+  primarySender?: string;
+  replyAddress?: string | null;
+  dkimSelector?: string;
+  status?: string;
+  dnsChecks?: unknown[];
+  dnsCheckedAt?: string | null;
+  encryptedAccessToken?: string | null;
+  encryptedRefreshToken?: string | null;
+  tokenExpiresAt?: string | null;
+  oauthStateHash?: string | null;
+  oauthStateExpiresAt?: string | null;
+  providerAccountId?: string | null;
+  connectedAt?: string | null;
+  lastError?: string | null;
+  syncCursor?: string | null;
+  lastSyncAt?: string | null;
+  lastInboundCount?: number | null;
+};
+
+export type UpdateEmailConnectionPatch = Partial<Omit<UpsertEmailConnectionInput, 'companyId'>>;
+
+// ---------------------------------------------------------------------------
+// 健康检查
+// ---------------------------------------------------------------------------
+
+export type HealthStatus = {
+  ok: boolean;
+  storage: string;
+  detail: string;
+};
+
+// ---------------------------------------------------------------------------
+// Repository 接口（100 个方法，分组与旧实现对齐）
+// ---------------------------------------------------------------------------
+
+export interface Repository {
+  /** 同一业务对象的本地写入与审计共同提交。回调里不做外部请求。 */
+  atomic<T>(principal: Principal, key: string, work: () => Promise<T>): Promise<T>;
+  // ---- 工作区记录 / 可达客户（工作台聚合） ----
+  listReachableCustomerIds(p: Principal, companyId: string): Promise<string[]>;
+  listWorkspaceRecords(p: Principal, companyId: string, kind: string, prefix?: string): Promise<WorkspaceRecord[]>;
+  updateWorkspaceRecord(p: Principal, companyId: string, kind: string, recordKey: string, change: JsonObject): Promise<WorkspaceRecord>;
+  writeWorkspaceRevision(
+    p: Principal,
+    companyId: string,
+    kind: string,
+    recordKey: string,
+    expectedRevision: number,
+    data: JsonObject,
+  ): Promise<WorkspaceRecord | null>;
+
+  // ---- 健康检查 ----
+  checkHealth(): Promise<HealthStatus>;
+
+  // ---- 租户 / 成员 / 鉴权 ----
+  bootstrapPrincipal(principal: Principal, tenantName: string): Promise<void>;
+  registerTenantOwner(input: RegisterTenantOwnerInput): Promise<Registration>;
+  findAuthIdentity(email: string): Promise<AuthIdentity | null>;
+  getTenant(principal: Principal): Promise<Tenant | null>;
+  listTenantMembers(principal: Principal): Promise<TenantMember[]>;
+  createInvitation(principal: Principal, input: CreateInvitationInput): Promise<TenantInvitation>;
+  findInvitationByTokenHash(tokenHash: string): Promise<TenantInvitation | null>;
+  acceptInvitation(input: AcceptInvitationInput): Promise<{ principal: Principal; member: TenantMember }>;
+
+  // ---- 订阅 / 用量 / 账单 ----
+  ensureTrialSubscription(principal: Principal, trialDays: number): Promise<Subscription>;
+  getActiveSubscription(principal: Principal): Promise<Subscription | null>;
+  getUsageCounters(principal: Principal, periodStart: string): Promise<UsageCounter[]>;
+  consumeUsage(
+    principal: Principal,
+    metric: string,
+    units: number,
+    limit: number,
+    periodStart: string,
+    periodEnd: string,
+  ): Promise<UsageCounter>;
+  createBillingOrder(principal: Principal, input: CreateBillingOrderInput): Promise<BillingOrder>;
+  listBillingOrders(principal: Principal): Promise<BillingOrder[]>;
+
+  // ---- 企业 ----
+  createCompany(principal: Principal, input: CreateCompanyInput): Promise<Company>;
+  getCompany(principal: Principal, companyId: string): Promise<Company | null>;
+  listCompanies(principal: Principal): Promise<Company[]>;
+
+  // ---- 邮箱连接 ----
+  getEmailConnection(principal: Principal, companyId: string): Promise<EmailConnection | null>;
+  upsertEmailConnection(principal: Principal, input: UpsertEmailConnectionInput): Promise<EmailConnection>;
+  findEmailConnectionByOAuthStateHash(stateHash: string): Promise<EmailConnection | null>;
+  updateEmailConnectionInternal(connectionId: string, patch: UpdateEmailConnectionPatch): Promise<EmailConnection | null>;
+
+  // ---- 资料 / 知识切片 ----
+  createSource(principal: Principal, input: CreateSourceInput, contents: string[]): Promise<SourceDocument>;
+  listPurchaseDocuments(p: Principal, companyId: string): Promise<{ id: string; title: string; text: string }[]>;
+  listAwardDocuments(principal: Principal, companyId: string): Promise<{ url: string; text: string }[]>;
+  listSources(principal: Principal, companyId: string): Promise<SourceDocument[]>;
+  listSourceIndex(principal: Principal, companyId: string): Promise<Pick<SourceDocument, 'id' | 'kind' | 'title' | 'status'>[]>;
+  findSourcePassages(principal: Principal, companyId: string, sourceIds: string[], terms: string[], limit: number): Promise<SourceChunk[]>;
+  listSourceChunks(principal: Principal, companyId: string): Promise<SourceChunk[]>;
+
+  // ---- 企业画像 / 事实主张 ----
+  createProfile(principal: Principal, input: CreateProfileInput): Promise<{ profile: ProfileVersion; claims: Claim[] }>;
+  getLatestProfile(principal: Principal, companyId: string): Promise<ProfileVersion | null>;
+  listCompanyClaims(principal: Principal, companyId: string): Promise<Claim[]>;
+  listClaims(principal: Principal, profileVersionId: string): Promise<Claim[]>;
+  decideClaim(principal: Principal, claimId: string, decision: string, comment?: string, companyId?: string): Promise<Claim | null>;
+
+  // ---- 市场分析 ----
+  createMarketAnalysis(
+    principal: Principal,
+    input: CreateMarketAnalysisInput,
+  ): Promise<{ analysis: MarketAnalysis; evidence: MarketEvidence[] }>;
+  listMarketAnalyses(principal: Principal, companyId: string): Promise<MarketAnalysis[]>;
+  getMarketAnalysis(principal: Principal, companyId: string, id: string): Promise<MarketAnalysis | null>;
+  getLatestMarketAnalysis(principal: Principal, companyId: string): Promise<MarketAnalysis | null>;
+  listMarketEvidence(principal: Principal, marketAnalysisId: string): Promise<MarketEvidence[]>;
+  getProfileVersion(principal: Principal, companyId: string, id: string): Promise<ProfileVersion | null>;
+
+  // ---- 贸易单据 / 报价版本 ----
+  createTradeDocument(principal: Principal, companyId: string, document: CreateTradeDocumentInput): Promise<TradeDocument>;
+  listTradeDocuments(principal: Principal, companyId: string, versionId: string): Promise<TradeDocument[]>;
+  createQuoteVersion(input: CreateQuoteVersionInput): Promise<CreateQuoteVersionResult>;
+  listQuoteVersions(tenantId: string, companyId: string): Promise<QuoteVersion[]>;
+
+  // ---- 获客 ----
+  createDiscoveryJob(principal: Principal, input: CreateDiscoveryJobInput): Promise<{ job: DiscoveryJob; leads: LeadCompany[] }>;
+  getDiscoveryJob(principal: Principal, jobId: string): Promise<DiscoveryJob | null>;
+  getLeadEvidence(principal: Principal, leadId: string, companyId?: string): Promise<LeadEvidence[]>;
+  listDiscoveryLeads(principal: Principal, jobId: string): Promise<LeadCompany[]>;
+  listCompanyDiscoveryJobs(principal: Principal, companyId: string): Promise<DiscoveryJob[]>;
+  knownBuyerIdentities(principal: Principal, companyId: string, country: string): Promise<{ legalName: string; domain: string | null }[]>;
+  searchDiscoveryLeads(principal: Principal, companyId: string, search: DiscoveryLeadSearch): Promise<DiscoveryLeadMatch[]>;
+
+  // ---- 客户工作库 ----
+  collectLeads(principal: Principal, companyId: string, leadIds: string[], origin: ResearchOrigin): Promise<CollectLeadsResult>;
+  createCustomerIntake(principal: Principal, companyId: string, rows: IntakeRowInput[], preview: boolean): Promise<IntakeResultItem[]>;
+  createCustomerMemory(
+    principal: Principal,
+    customerId: string,
+    entry: CustomerMemoryEntryInput,
+    expected: number,
+  ): Promise<CustomerMemoryEntry[] | null>;
+  listContactOptOuts(principal: Principal, companyId: string, customerId?: string): Promise<Map<string, string>>;
+  listCustomers(principal: Principal, companyId: string): Promise<Customer[]>;
+  getCustomer(principal: Principal, customerId: string): Promise<Customer | null>;
+  updateCustomer(principal: Principal, customerId: string, patch: UpdateCustomerPatch): Promise<Customer | null>;
+  listCustomerTasks(principal: Principal, customerId: string): Promise<CustomerTask[]>;
+  getCustomerTask(principal: Principal, taskId: string): Promise<CustomerTask | null>;
+  decideCustomerTask(principal: Principal, taskId: string, status: string): Promise<CustomerTask | null>;
+
+  // ---- 客户渠道 ----
+  createCustomerChannel(principal: Principal, input: CreateCustomerChannelInput): Promise<CustomerChannel>;
+  listCompanyChannels(principal: Principal, companyId: string): Promise<CustomerChannel[]>;
+
+  listCustomerChannels(principal: Principal, customerId: string): Promise<CustomerChannel[]>;
+
+  // ---- 触达草稿 ----
+  createOutreachDraft(principal: Principal, input: CreateOutreachDraftInput): Promise<OutreachDraft>;
+  getOutreachDraft(principal: Principal, draftId: string): Promise<OutreachDraft | null>;
+  openDrafts(principal: Principal, companyId: string): Promise<{ id: string; customerId: string; status: string; kind: string }[]>;
+
+  listOutreachDrafts(principal: Principal, customerId: string): Promise<OutreachDraft[]>;
+  transitionOutreachDraft(
+    principal: Principal,
+    draftId: string,
+    expectedStatus: string,
+    status: string,
+    patch?: DraftTransitionPatch,
+  ): Promise<OutreachDraft | null>;
+
+  // ---- 统一会话 ----
+  ensureConversation(principal: Principal, companyId: string, customerId: string): Promise<Conversation>;
+  getConversation(principal: Principal, conversationId: string): Promise<Conversation | null>;
+  getCustomerConversation(principal: Principal, customerId: string): Promise<Conversation | null>;
+  listConversations(principal: Principal, companyId: string): Promise<Conversation[]>;
+  updateConversation(principal: Principal, conversationId: string, patch: UpdateConversationPatch): Promise<Conversation | null>;
+  createConversationMessage(principal: Principal, input: CreateConversationMessageInput): Promise<ConversationMessage>;
+  listConversationMessages(principal: Principal, conversationId: string): Promise<ConversationMessage[]>;
+  /**
+   * 批量取多个会话的最近消息（工作区聚合防 N+1 与全量加载）：
+   * 每个会话最多返回 limit 条（按 occurredAt 最新的若干条，数组内保持时间升序），
+   * total 为该会话消息总数（用于 hasMore 判断）。SQL 层截断，不允许内存切片。
+   */
+  existingMessageReferences(principal: Principal, companyId: string, refs: string[]): Promise<Set<string>>;
+  olderMessages(principal: Principal, conversationId: string, before: string): Promise<ConversationMessage[]>;
+
+  listRecentConversationMessages(
+    principal: Principal,
+    conversationIds: string[],
+    limit: number,
+  ): Promise<Map<string, { messages: ConversationMessage[]; total: number }>>;
+
+  // ---- 会话回复草稿 ----
+  createReplyDraft(principal: Principal, input: CreateReplyDraftInput): Promise<ReplyDraft>;
+  getReplyDraft(principal: Principal, draftId: string): Promise<ReplyDraft | null>;
+  listReplyDrafts(principal: Principal, conversationId: string): Promise<ReplyDraft[]>;
+  transitionReplyDraft(
+    principal: Principal,
+    draftId: string,
+    expectedStatus: string,
+    status: string,
+    patch?: DraftTransitionPatch,
+  ): Promise<ReplyDraft | null>;
+
+  // ---- 智能跟进 ----
+  replaceOpenFollowUpPlan(principal: Principal, input: CreateFollowUpPlanInput): Promise<FollowUpPlan>;
+  getFollowUpPlan(principal: Principal, planId: string): Promise<FollowUpPlan | null>;
+  listFollowUpPlans(principal: Principal, companyId: string, status?: string): Promise<FollowUpPlan[]>;
+  completeFollowUpPlan(principal: Principal, planId: string, completionNote: string | null): Promise<FollowUpPlan | null>;
+
+  // ---- 商机协作 ----
+  createOpportunity(principal: Principal, input: CreateOpportunityInput): Promise<Opportunity>;
+  getOpportunity(principal: Principal, opportunityId: string): Promise<Opportunity | null>;
+  getActiveCustomerOpportunity(principal: Principal, customerId: string): Promise<Opportunity | null>;
+  listOpportunities(principal: Principal, companyId: string): Promise<Opportunity[]>;
+  updateOpportunity(principal: Principal, opportunityId: string, patch: UpdateOpportunityPatch): Promise<Opportunity | null>;
+  createOpportunityTask(principal: Principal, input: CreateOpportunityTaskInput): Promise<OpportunityTask>;
+  listOpportunityTasks(principal: Principal, opportunityId: string): Promise<OpportunityTask[]>;
+  decideOpportunityTask(
+    principal: Principal,
+    taskId: string,
+    status: string,
+    result: string | null,
+    companyId?: string,
+  ): Promise<OpportunityTask | null>;
+
+  // ---- 复盘 ----
+  createReviewSnapshot(
+    principal: Principal,
+    input: CreateReviewSnapshotInput,
+  ): Promise<{ review: ReviewSnapshot; actions: ReviewAction[] }>;
+  getReviewSnapshot(principal: Principal, id: string): Promise<ReviewSnapshot | null>;
+  getLatestReviewSnapshot(principal: Principal, companyId: string): Promise<ReviewSnapshot | null>;
+  listReviewActions(principal: Principal, reviewId: string): Promise<ReviewAction[]>;
+  decideReviewAction(principal: Principal, id: string, status: string, companyId?: string): Promise<ReviewAction | null>;
+
+  // ---- 内容工作室 ----
+  createContentAsset(principal: Principal, input: CreateContentAssetInput): Promise<ContentAsset>;
+  getContentAsset(principal: Principal, id: string): Promise<ContentAsset | null>;
+  listContentAssets(principal: Principal, companyId: string): Promise<ContentAsset[]>;
+  createContentProject(principal: Principal, input: CreateContentProjectInput): Promise<ContentProject>;
+  getContentProject(principal: Principal, id: string): Promise<ContentProject | null>;
+  listContentProjects(principal: Principal, companyId: string): Promise<ContentProject[]>;
+  transitionContentProject(principal: Principal, id: string, status: string): Promise<ContentProject | null>;
+
+  // ---- 审计 ----
+  appendAudit(principal: Principal, event: AppendAuditInput): Promise<void>;
+  listAudit(principal: Principal, limit: number): Promise<AuditEvent[]>;
+
+  // ---- 生命周期 ----
+  close(): Promise<void>;
+}

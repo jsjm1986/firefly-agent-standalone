@@ -1,0 +1,73 @@
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { Link, useLocation } from 'react-router-dom';
+import { apiRequest } from './api/client';
+
+type Scope = { companies: { id: string; name: string }[]; role: string };
+const Workspace = createContext<Scope>({ companies: [], role: '' });
+export const useWorkspace = () => useContext(Workspace);
+export function quotationUrl(companyId: string, versionId = '', extra: Record<string, string> = {}) {
+  const thread = new URLSearchParams(window.location.search).get('thread');
+  const query = new URLSearchParams({ ...(companyId ? { company: companyId } : {}), ...(thread ? { thread } : {}), ...extra });
+  return '/quotation' + (versionId ? '/' + encodeURIComponent(versionId) : '') + (query.size ? '?' + query : '');
+}
+
+export function conversationUrl(company?: string | null, thread?: string | null) {
+  const current = new URLSearchParams(window.location.search);
+  const id = company ?? current.get('company');
+  const origin = thread ?? current.get('thread');
+  return '/?' + new URLSearchParams({ guide: '1', ...(id ? { company: id } : {}), ...(origin ? { thread: origin } : {}) });
+}
+
+export function WorkspaceScope({ children }: { children: ReactNode }) {
+  const { pathname, search } = useLocation();
+  const params = new URLSearchParams(search);
+  const id = params.get('company');
+  const [scope, setScope] = useState<Scope>();
+  const [error, setError] = useState('');
+  useEffect(() => {
+    const controller = new AbortController();
+    const refresh = () =>
+      void apiRequest<Scope>('/workspace/companies', { signal: controller.signal })
+        .then(setScope)
+        .catch((e) => {
+          if (!controller.signal.aborted) setError(e.message);
+        });
+    refresh();
+    window.addEventListener('firefly:company-created', refresh);
+    return () => {
+      controller.abort();
+      window.removeEventListener('firefly:company-created', refresh);
+    };
+  }, [id]);
+  if (!scope)
+    return (
+      <main className="boot-screen">
+        {error || '正在确认工作区…'}
+        {error && <button onClick={() => location.reload()}>重新加载</button>}
+      </main>
+    );
+  const unscoped = !id && scope.companies.length > 1 && !['/', '/settings'].includes(pathname);
+  if (unscoped)
+    return (
+      <main className="boot-screen">
+        <section className="boot-inner">
+          <h2>为哪家企业处理业务？</h2>
+          {scope.companies.map((company) => {
+            const next = new URLSearchParams(search);
+            next.set('company', company.id);
+            next.delete('thread');
+            return (
+              <Link key={company.id} className="rg-btn" to={pathname + '?' + next}>
+                {company.name}
+              </Link>
+            );
+          })}
+        </section>
+      </main>
+    );
+  return (
+    <Workspace.Provider key={pathname === '/' ? 'chat' : id} value={scope}>
+      {children}
+    </Workspace.Provider>
+  );
+}

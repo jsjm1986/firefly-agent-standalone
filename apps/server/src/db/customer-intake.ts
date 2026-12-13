@@ -1,0 +1,258 @@
+/**
+ * 客户录入 / 客户记忆 / 研究溯源纯逻辑 —— 1:1 移植自旧系统
+ * `domain/customer-intake.js` 与 `domain/research-origin.js`。
+ *
+ * 架构契约中这些函数归属 @firefly/domain；该包尚未就绪，而 repository
+ * 语义（去重合并、MEMORY_CHANGED/MEMORY_REPLACED 乐观并发、researchOrigins 追加）
+ * 依赖它们，故在此桥接。domain 包就绪后应删除本文件并改从 @firefly/domain 导入。
+ *
+ * 语义逐行对齐旧实现，包括其在对象上原地可变/不可变的细微差异。
+ */
+import { randomUUID } from 'node:crypto';
+import { AppError } from './errors.js';
+import type {
+  Customer,
+  CustomerContact,
+  CustomerMemoryEntry,
+  CustomerMemoryEntryInput,
+  IntakeResultItem,
+  IntakeRowInput,
+  JsonObject,
+  LeadCompany,
+  Principal,
+  ResearchOrigin,
+} from './types.js';
+
+export function domainKey(value: string | null | undefined): string {
+  if (!value || !String(value).trim()) return '';
+  try {
+    const u = new URL(/^https?:\/\//i.test(value) ? value : 'https://' + value);
+    return u.hostname
+      .toLowerCase()
+      .replace(/^www\./, '')
+      .replace(/\.$/, '');
+  } catch {
+    return '';
+  }
+}
+
+const norm = (s: unknown): string =>
+  String(s || '')
+    .normalize('NFKC')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+const companyName = (value: unknown): string => norm(String(value || '').replace(/\s*\([A-Z][A-Z0-9& -]{1,11}\)\s*$/u, ''));
+
+export function intakeRows(
+  principal: Principal,
+  companyId: string,
+  current: Customer[],
+  rows: IntakeRowInput[],
+): { changes: Customer[]; items: IntakeResultItem[] } {
+  const known = [...current];
+  const changes = new Map<string, Customer>();
+  const results: IntakeResultItem[] = [];
+  for (const [index, row] of rows.entries()) {
+    const domain = domainKey(row.domain);
+    const existing = known.find(
+      (c) =>
+        (domain && domainKey(c.domain) === domain) ||
+        (companyName(c.legalName) === companyName(row.legalName) && c.countryCode === row.countryCode),
+    );
+    const stamp = new Date().toISOString();
+    const customer: Customer = existing
+      ? { ...existing, contacts: [...existing.contacts] }
+      : {
+          id: randomUUID(),
+          tenantId: principal.tenantId,
+          companyId,
+          sourceLeadId: null,
+          legalName: row.legalName,
+          domain: domain || null,
+          countryCode: row.countryCode,
+          buyerType: row.buyerType || '待核实',
+          status: 'VERIFYING',
+          ownerUserId: row.ownerUserId || principal.userId,
+          nextAction: '核实业务与联系渠道',
+          nextActionAt: null,
+          tags: [],
+          profile: {
+            sourceType: 'OWN',
+            sourceLabel: row.source || '自有客户',
+            businessSummary: row.note || '',
+            marketScope: row.marketScope || '',
+          },
+          contacts: [],
+          createdAt: stamp,
+          updatedAt: stamp,
+        };
+    const references = Array.isArray(customer.profile?.intakeReferences) ? (customer.profile.intakeReferences as JsonObject[]) : [];
+    const website = domain ? (/^https?:\/\//i.test(row.domain ?? '') ? row.domain! : 'https://' + domain) : '';
+    const reference = { source: row.source || '自有客户', website, marketScope: row.marketScope || '', note: row.note || '' };
+    const newReference = !references.some(
+      (item) =>
+        item.source === reference.source &&
+        item.website === website &&
+        item.marketScope === reference.marketScope &&
+        item.note === reference.note,
+    );
+    if (newReference) customer.profile = { ...customer.profile, intakeReferences: [...references, reference] };
+    const hasContact = !!(row.contact || row.email);
+    const match =
+      hasContact &&
+      customer.contacts.some(
+        (c) =>
+          (row.email && norm(c.email) === norm(row.email)) ||
+          (row.contact && norm(c.fullName) === norm(row.contact) && (!row.email || !c.email)),
+      );
+    if (hasContact && !match)
+      customer.contacts.push({
+        id: randomUUID(),
+        tenantId: principal.tenantId,
+        customerId: customer.id,
+        fullName: row.contact || '企业公开联络',
+        jobTitle: row.role || '',
+        email: row.email || null,
+        linkedinUrl: null,
+        facebookUrl: null,
+        whatsapp: null,
+        verificationStatus: 'UNVERIFIED',
+      });
+    if (!existing || (hasContact && !match) || newReference) {
+      customer.updatedAt = stamp;
+      changes.set(customer.id, customer);
+      if (existing) known[known.indexOf(existing)] = customer;
+      else known.push(customer);
+    }
+    results.push({
+      row: index + 1,
+      customerId: customer.id,
+      legalName: customer.legalName,
+      action: !existing ? 'CREATE' : hasContact && !match ? 'ADD_CONTACT' : 'EXISTING',
+    });
+  }
+  return { changes: [...changes.values()], items: results };
+}
+
+/**
+ * 客户记忆追加（乐观并发）。
+ * 语义 1:1：
+ * - key 重复 → 幂等返回原数组；
+ * - expected 与当前长度不一致 → 409 MEMORY_CHANGED「客户记忆已更新，请重新读取后确认」；
+ * - replaces 指向的记忆已被更新版本取代 → 409 MEMORY_REPLACED「原记忆已有新版本」。
+ */
+export function addMemory(customer: { profile?: JsonObject }, entry: CustomerMemoryEntryInput, expected: number): CustomerMemoryEntry[] {
+  const previous = (customer.profile?.communicationMemory as CustomerMemoryEntry[] | undefined) || [];
+  const duplicate = previous.find((v) => v.key === entry.key);
+  if (duplicate) return previous;
+  if (expected !== previous.length) throw new AppError(409, 'MEMORY_CHANGED', '客户记忆已更新，请重新读取后确认');
+  if (entry.replaces && !previous.some((v) => v.id === entry.replaces && !previous.some((n) => n.replaces === v.id)))
+    throw new AppError(409, 'MEMORY_REPLACED', '原记忆已有新版本');
+  return [...previous, { ...entry, id: randomUUID(), createdAt: new Date().toISOString() }];
+}
+
+type Person = Pick<CustomerContact, 'fullName' | 'jobTitle' | 'email' | 'linkedinUrl' | 'facebookUrl' | 'whatsapp'>;
+const contactKey = (c: Person) => JSON.stringify([c.fullName, c.jobTitle, c.email, c.linkedinUrl, c.facebookUrl, c.whatsapp].map(norm));
+const records = (input: unknown): JsonObject[] => (Array.isArray(input) ? input.filter((r) => r && typeof r === 'object') : []);
+
+/** 新线索保留原联系人。补查已有客户时只新增带出处的联系人，不覆盖人工维护的记录和渠道。 */
+export function contactsToCollect(lead: LeadCompany, customerId: string, existing?: CustomerContact[]): CustomerContact[] {
+  const seen = new Set(existing?.map(contactKey));
+  return lead.contacts.flatMap((c) => {
+    const key = contactKey(c);
+    const cited = c.sourceUrl && c.sourceExcerpt;
+    if (seen.has(key) || (existing && !cited)) return [];
+    seen.add(key);
+    return [
+      {
+        id: randomUUID(),
+        customerId,
+        tenantId: lead.tenantId,
+        fullName: c.fullName,
+        jobTitle: c.jobTitle,
+        email: c.email,
+        linkedinUrl: c.linkedinUrl,
+        facebookUrl: c.facebookUrl,
+        whatsapp: c.whatsapp,
+        verificationStatus: 'UNVERIFIED',
+        ...(cited ? { sourceUrl: c.sourceUrl!, sourceExcerpt: c.sourceExcerpt! } : {}),
+      },
+    ];
+  });
+}
+
+/** 联系人表没有来源列，按本次入库的联系人 ID 还原批次出处，避免给同名人套用别人的邮箱。 */
+export function attachContactSources(profile: JsonObject, contacts: CustomerContact[]): CustomerContact[] {
+  if (!contacts.length) return contacts;
+  const sources = new Map<string, JsonObject>();
+  const rows = records(profile['sourceContacts']);
+  for (const batch of records(profile['researchOrigins'])) {
+    const info = batch['assessment'] as JsonObject | undefined;
+    rows.push(...records(info?.['citedContacts']));
+  }
+  for (const c of rows) if (typeof c['contactId'] === 'string') sources.set(c['contactId'], c);
+  return contacts.map((c) => {
+    const ref = sources.get(c.id);
+    return ref && typeof ref['sourceUrl'] === 'string' && typeof ref['excerpt'] === 'string'
+      ? { ...c, sourceUrl: ref['sourceUrl'], sourceExcerpt: ref['excerpt'] }
+      : c;
+  });
+}
+
+/** 研究溯源：将获客出处并入客户 profile.researchOrigins（幂等，重复返回原对象）。 */
+export function withOrigin(profile: JsonObject, origin: ResearchOrigin, lead: LeadCompany, contacts: CustomerContact[]): JsonObject {
+  const ids = new Map(contacts.map((c) => [contactKey(c), c.id]));
+  const citedContacts = lead.contacts.flatMap((c) =>
+    c.sourceUrl && c.sourceExcerpt
+      ? [
+          {
+            contactId: ids.get(contactKey(c)),
+            name: c.fullName,
+            role: c.jobTitle,
+            email: c.email,
+            linkedinUrl: c.linkedinUrl,
+            facebookUrl: c.facebookUrl,
+            whatsapp: c.whatsapp,
+            sourceUrl: c.sourceUrl,
+            excerpt: c.sourceExcerpt,
+            verificationStatus: 'UNVERIFIED',
+          },
+        ]
+      : [],
+  );
+  if (!origin) {
+    const previous = records(profile['sourceContacts']);
+    const added = citedContacts.filter(
+      (c) => !previous.some((p) => p['contactId'] === c.contactId && p['sourceUrl'] === c.sourceUrl && p['excerpt'] === c.excerpt),
+    );
+    return added.length ? { ...profile, sourceContacts: [...previous, ...added] } : profile;
+  }
+  const list = records(profile['researchOrigins']);
+  const previous = list.find((r) => r['jobId'] === origin.jobId && r['leadId'] === lead.id);
+  if (previous?.['evidenceVersion'] === 2) return profile;
+  return {
+    ...profile,
+    researchOrigins: [
+      ...list.filter((row) => row !== previous),
+      {
+        ...origin,
+        ...previous,
+        evidenceVersion: 2,
+        leadId: lead.id,
+        countryCode: lead.countryCode,
+        assessment: {
+          fitScore: lead.fitScore,
+          intentScore: lead.intentScore,
+          reachabilityScore: lead.reachabilityScore,
+          fitAnalysis: lead.profile['fitAnalysis'],
+          purchaseSignals: lead.profile['projectAndPurchaseSignals'],
+          procurementResearch: lead.profile['procurementResearch'],
+          sourceQuality: lead.profile['sourceQuality'],
+          citedContacts,
+        },
+        evidence: lead.evidence,
+      },
+    ],
+  };
+}

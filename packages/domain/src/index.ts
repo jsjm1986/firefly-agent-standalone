@@ -1,0 +1,121 @@
+/** @firefly/domain 集中导出。 */
+export { AppError } from './errors.js';
+export * as tradeCore from './trade/index.js';
+export { accountAction, accountQueues } from './queue/account-queue.js';
+export type { AccountActionInput } from './queue/account-queue.js';
+export { domainKey, intakeRows, addMemory } from './intake/customer-intake.js';
+export type { IntakeRow, IntakeCustomer, MemoryEntry } from './intake/customer-intake.js';
+export * from './market/market-scope.js';
+export * from './research/research-origin.js';
+export { reviewPublicPages } from './research/source-check.js';
+export { sourceDate } from './research/source-date.js';
+export * from './directory/integration-directory.js';
+export type { PublicResearchEvidence } from './gateways/model-gateway.js';
+export {
+  createPublicProcurement,
+  procurementStage,
+  nationalProcurementProvider,
+  supportsPublicProcurement,
+} from './intelligence/public-procurement.js';
+export type { ProcurementLookup, ProcurementNotice, ProcurementScope } from './intelligence/public-procurement.js';
+export { createTradeIntelligence } from './intelligence/trade-intelligence.js';
+export type { TradeIntelligenceClient, TradeIntelligenceOptions, TradeSeries, TradeSnapshot } from './intelligence/trade-intelligence.js';
+export { hashPassword, verifyPassword } from './auth/password.js';
+export * as schemas from './schemas/index.js';
+export {
+  ModelProviderError,
+  providerHttpError,
+  providerOutputError,
+  providerTransportError,
+  shouldFallbackModelProvider,
+  isModelQuotaExhausted,
+  redactSecrets,
+} from './gateways/model-provider-error.js';
+export type * from './gateways/model-gateway.js';
+export { FakeModelGateway } from './gateways/fake-model-gateway.js';
+export {
+  OpenAiModelGateway,
+  OpenAIModelGateway,
+  deepSeekCompatibleSchema,
+  extractOutputText,
+  collectSourceUrls,
+  collectResearchEvidence,
+  normalizeUrl,
+  normalizeDomain,
+  normalizeName,
+  buyerLegalNameKey,
+} from './gateways/openai-model-gateway.js';
+export { HybridModelGateway } from './gateways/hybrid-model-gateway.js';
+export type { FallbackNotice, HybridModelGatewayOptions, HybridModelGatewayStatus } from './gateways/hybrid-model-gateway.js';
+export { ConversationScreenshotParser } from './gateways/conversation-screenshot-parser.js';
+export type { ScreenshotParseInput, ScreenshotParseResult, ScreenshotMessage } from './gateways/conversation-screenshot-parser.js';
+export { parseDocument } from './source/document-parser.js';
+export type { ParseDocumentInput, ParsedDocument } from './source/document-parser.js';
+export { SafeWebsiteSourceFetcher, assertPublicHttpUrl, isPrivateAddress, htmlToText } from './source/website-fetcher.js';
+export type { WebsiteFetchResult } from './source/website-fetcher.js';
+export {
+  OpenAISourceContentExtractor,
+  FallbackSourceContentExtractor,
+  DisabledSourceContentExtractor,
+} from './source/content-extractor.js';
+export type { SourceContentExtractor, ExtractInput, ExtractResult } from './source/content-extractor.js';
+export { PLAN_CATALOG, USAGE_METRICS, DEFAULT_PLAN_KEY, getPlan } from './billing/plans.js';
+export type { PlanDefinition, UsageMetric } from './billing/plans.js';
+export {
+  QUOTA_EXEMPT_TENANT_ID,
+  ACTIVE_SUBSCRIPTION_STATUSES,
+  assertSubscriptionActive,
+  isSubscriptionActive,
+  consumeQuota,
+} from './billing/entitlements.js';
+export type {
+  SubscriptionLike,
+  UsageCounterLike,
+  UsageConsumptionStore,
+  PrincipalLike,
+  ConsumeQuotaResult,
+} from './billing/entitlements.js';
+export { seedAnboDemo, buildAnboDemoLeads } from './demo/anbo-demo.js';
+export type { AnboDemoRepository, DemoPrincipal, DemoRecord } from './demo/anbo-demo.js';
+export {
+  isAnboSpace,
+  privateCase,
+  caseWorkspace,
+  glassInsulatorArchiveScope,
+  industryReference,
+  caseOriginals,
+  companyMedia,
+  referenceBuyers,
+  referenceMarket,
+  prepareAnbo,
+  connectTrainingCase,
+} from './demo/anbo-reference.js';
+export type { AnboReferenceRepository, AnboPrincipal } from './demo/anbo-reference.js';
+export * from './state-machines/index.js';
+export * from './assessment/trade-capability.js';
+
+export { buyerTypeIsUnverified, buyerTypeMatches } from './market/buyer-segments.js';
+
+export type * from './intelligence/award-types.js';
+export { checkMailDomains } from './research/procurement-research.js';
+export { inspectSourcing } from './research/sourcing-signals.js';
+export { parseVietnamAwardPages } from './intelligence/vietnam-awards.js';
+export { publicSubpage } from './source/website-fetcher.js';
+export { gradeRole, directoryPage, historicalPage } from './research/procurement-authority.js';
+
+export { parsePurchaseImport } from './intelligence/purchase-import.js';
+
+export { commercialShipments } from './intelligence/commercial-shipments.js';
+export { renderTradeDocumentPdf } from './trade/document-pdf.js';
+export type { TradeDocumentPdfInput } from './trade/document-pdf.js';
+export {
+  buyerUtcOffsetHours,
+  isBuyerWorkHours,
+  nextBuyerWorkSlot,
+  effectiveDailySendCap,
+  evaluateBounceCircuit,
+  classifyInboundIntent,
+  prefillQuoteFromRfq,
+  appendComplianceFooter,
+} from './outreach/delivery-policy.js';
+export type { InboundIntentKind, InboundIntentResult } from './outreach/delivery-policy.js';

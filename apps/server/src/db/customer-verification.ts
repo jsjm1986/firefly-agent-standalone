@@ -1,0 +1,80 @@
+import { contactPolicies } from './contact-policy.js';
+import { AppError, type Principal } from '@firefly/shared';
+import type { CustomerChannel, Repository } from './types.js';
+
+export function confirmedOutreachChannel(channel: CustomerChannel): boolean {
+  return channel.type !== 'WEBSITE' && ['OPERATOR_CONFIRMED', 'VERIFIED'].includes(channel.verificationStatus);
+}
+
+export async function customerVerification(repository: Repository, principal: Principal, customerId: string) {
+  const [tasks, channels] = await Promise.all([
+    repository.listCustomerTasks(principal, customerId),
+    repository.listCustomerChannels(principal, customerId),
+  ]);
+  const hasConfirmedChannel = channels.some(confirmedOutreachChannel);
+  const pendingTasks = tasks.filter((task) => !['DONE', 'CANCELLED'].includes(task.status)).length;
+  return { tasks, channels, hasConfirmedChannel, pendingTasks };
+}
+
+export async function assertOutreachReady(repository: Repository, principal: Principal, customerId: string): Promise<void> {
+  const { pendingTasks, hasConfirmedChannel } = await customerVerification(repository, principal, customerId);
+  if (pendingTasks) throw new AppError(409, 'CUSTOMER_TASKS_PENDING', `仍有 ${pendingTasks} 项核验任务未完成，不能进入触达`);
+  if (!hasConfirmedChannel)
+    throw new AppError(409, 'CONFIRMED_CHANNEL_REQUIRED', '至少需要一个经运营确认的邮箱、LinkedIn、Facebook或WhatsApp渠道');
+}
+
+/** 重新读取客户和指定渠道；历史审批不能替代执行时检查。 */
+export async function assertContact(
+  repository: Repository,
+  principal: Principal,
+  target: { companyId: string; customerId: string; channelId: string },
+  kind: 'outreach' | 'reply',
+  ownSendingId?: string,
+) {
+  const { companyId, customerId, channelId } = target;
+  const customer = await repository.getCustomer(principal, customerId);
+  if (!customer || customer.companyId !== companyId) throw new AppError(404, 'CUSTOMER_NOT_FOUND', '客户不存在');
+  if (customer.status === 'DISQUALIFIED') throw new AppError(409, 'CUSTOMER_DISQUALIFIED', '客户已排除。请先确认是否恢复联系。');
+  const rule = (await contactPolicies(repository, principal, companyId, customerId)).blocked.get(customerId);
+  if (rule)
+    throw new AppError(
+      409,
+      rule.action === 'stop' ? 'CONTACT_STOPPED' : 'CONTACT_PAUSED',
+      (rule.until ? '已暂停联系至 ' + rule.until : '已停止联系') + '。' + rule.reason,
+    );
+  const conversation = await repository.getCustomerConversation(principal, customerId);
+  if (
+    customer.status === 'NURTURING' &&
+    customer.nextActionAt &&
+    Date.parse(customer.nextActionAt) > Date.now() &&
+    conversation?.state !== 'NEEDS_REPLY'
+  )
+    throw new AppError(409, 'CONTACT_PAUSED', '客户仍在培育期，请到约定日期再联系。');
+  if (kind === 'outreach') {
+    if (conversation?.lastMessageAt) throw new AppError(409, 'EXISTING_CONVERSATION', '客户已有沟通记录，请在统一会话继续联系');
+    if (!['READY_FOR_OUTREACH', 'ACTIVE'].includes(customer.status)) throw new AppError(409, 'CUSTOMER_NOT_READY', '请先完成客户核验');
+  }
+  const { pendingTasks, channels } = await customerVerification(repository, principal, customerId);
+  if (pendingTasks) throw new AppError(409, 'CUSTOMER_TASKS_PENDING', '仍有 ' + pendingTasks + ' 项核验任务未完成，请先核对客户信息');
+  if (customer.status === 'VERIFYING')
+    throw new AppError(409, 'CUSTOMER_NOT_READY', '请先核对客户身份并确认可以联系，已验证的邮箱仍可接收来信。');
+  const channel = channels.find((item) => item.id === channelId && item.companyId === companyId && confirmedOutreachChannel(item));
+  if (!channel) throw new AppError(409, 'CHANNEL_NOT_READY', '请重新核对该客户的联系渠道');
+  if (kind === 'reply' && conversation?.lastMessageAt) {
+    const latest = (await repository.listRecentConversationMessages(principal, [conversation.id], 1)).get(conversation.id)?.messages.at(-1);
+    if (latest?.direction === 'INBOUND' && latest.channelId !== channelId)
+      throw new AppError(409, 'REPLY_CHANNEL_CHANGED', '收件人和最新来信渠道不一致，请按原渠道重新拟稿');
+  }
+  // 首封未收到回执时，客户可能已经来信。换渠道或切换到回复仍须先核对上次发送。
+  const [outreach, replies] = await Promise.all([
+    repository.listOutreachDrafts(principal, customerId),
+    conversation ? repository.listReplyDrafts(principal, conversation.id) : [],
+  ]);
+  if (
+    outreach.some((d) => d.status === 'SENDING' && (kind !== 'outreach' || d.id !== ownSendingId)) ||
+    replies.some((d) => d.status === 'SENDING' && (kind !== 'reply' || d.id !== ownSendingId))
+  ) {
+    throw new AppError(409, 'ALREADY_DISPATCHING', '上一封邮件的发送结果还未确认，请先在客户会话核对发送记录。');
+  }
+  return channel;
+}

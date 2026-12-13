@@ -1,0 +1,16 @@
+{
+  "name": "@firefly/domain",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": { "@firefly/shared": "*", "entities": "^6.0.1", "zod": "^4.1.11", "fast-xml-parser": "^5.3.0", "fflate": "^0.8.2", "mammoth": "^1.11.0", "pdf-lib": "^1.17.1", "tldts": "^7.6.6", "pdfjs-dist": "^6.2.108" },
+  "devDependencies": { "docx": "^9.5.1", "jsdom": "^27.0.0", "@types/jsdom": "^21.1.7" }
+}
