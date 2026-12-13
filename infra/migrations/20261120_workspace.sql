@@ -48,3 +48,4 @@ CREATE TABLE IF NOT EXISTS trade_documents (id uuid PRIMARY KEY,tenant_id uuid N
 ALTER TABLE trade_documents ENABLE ROW LEVEL SECURITY;
 ALTER TABLE trade_documents FORCE ROW LEVEL SECURITY;
 CREATE POLICY trade_documents_tenant ON trade_documents USING(tenant_id=nullif(current_setting('app.tenant_id',true),'')::uuid) WITH CHECK(tenant_id=nullif(current_setting('app.tenant_id',true),'')::uuid);
+

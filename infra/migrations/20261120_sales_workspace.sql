@@ -19,3 +19,4 @@ DO $$ BEGIN
         WITH CHECK (tenant_id=nullif(current_setting('app.tenant_id',true),'')::uuid);
     END IF;
 END $$;
+
