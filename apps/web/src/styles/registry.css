@@ -18,21 +18,29 @@
 }
 .rg-block-head {
   display: flex;
-  align-items: baseline;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
   padding: 11px 14px 0;
 }
+.rg-block-head-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
 .rg-block-head h5 {
   margin: 0;
   color: var(--ink);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 640;
   letter-spacing: 0.01em;
 }
 .rg-block-note {
+  margin: 0;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
+  line-height: 1.45;
 }
 .rg-block-body {
   padding: 10px 14px 13px;
@@ -806,11 +814,11 @@
   max-width: 18ch;
 }
 @container (width < 680px) {
-  .rg-table {
+  .rg-table:not(.rg-matrix-table):not(.rg-edit-table) {
     width: 100%;
     min-width: 0;
   }
-  .rg-table thead {
+  .rg-table:not(.rg-matrix-table):not(.rg-edit-table) thead {
     display: none;
   }
   .rg-table tbody,
@@ -1589,8 +1597,10 @@
   font-size: 12.5px;
   line-height: 1.75;
   resize: vertical;
-  outline: none;
-  box-shadow: 0 0 0 3px rgb(36 93 80 / 8%);
+}
+.rg-draft-editor:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
 }
 .rg-draft-hint {
   margin: 7px 0 0;
@@ -2902,4 +2912,342 @@
 }
 .rg-table-wrap::-webkit-scrollbar-thumb:hover {
   background: #a8a59b;
+}
+
+/* ---------- SchemaForm 多选与提交回执 ---------- */
+.rg-form-checkbox-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+.rg-form-receipt {
+  display: grid;
+  gap: 8px;
+}
+.rg-form-receipt-list {
+  margin: 0;
+  padding: 8px 12px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 6px 16px;
+  background: var(--canvas);
+  border: 1px solid var(--line-soft);
+  border-radius: 2px;
+}
+.rg-form-receipt-list dt {
+  font-size: 11px;
+  color: var(--muted);
+}
+.rg-form-receipt-list dd {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  color: var(--ink);
+  font-weight: 560;
+  word-break: break-word;
+}
+
+/* ---------- ComparisonMatrix（多方案动态横向比选） ---------- */
+.rg-table.rg-matrix-table {
+  width: 100%;
+  min-width: 100%;
+  table-layout: auto;
+}
+.rg-table.rg-matrix-table th,
+.rg-table.rg-matrix-table td {
+  white-space: normal;
+  vertical-align: top;
+  overflow-wrap: break-word;
+  word-break: break-word;
+  min-width: 165px;
+  max-width: 28ch;
+}
+.rg-table.rg-matrix-table th.rg-matrix-dim-col,
+.rg-table.rg-matrix-table td.rg-matrix-dim-cell {
+  min-width: 124px;
+  max-width: 20ch;
+}
+.rg-matrix-dim-hint {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.rg-matrix-opt-head {
+  vertical-align: top;
+  white-space: normal;
+  text-transform: none;
+  letter-spacing: 0;
+  line-height: 1.45;
+}
+.rg-matrix-opt-rec {
+  border-top: 2px solid var(--accent);
+  background: var(--accent-faint);
+}
+.rg-matrix-opt-chosen {
+  background: #edf5ef;
+}
+.rg-matrix-opt-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 6px;
+  font-size: 12.5px;
+  font-weight: 640;
+  line-height: 1.4;
+  color: var(--ink);
+  white-space: normal;
+}
+.rg-matrix-opt-title > span:first-child {
+  flex: 1 1 100%;
+}
+.rg-matrix-opt-summary {
+  margin: 5px 0 0;
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: 1.45;
+  color: var(--ink-soft);
+  white-space: normal;
+}
+.rg-matrix-col-rec {
+  background: rgba(47, 62, 143, 0.03);
+}
+.rg-matrix-cell-best {
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+.rg-matrix-foot-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.rg-matrix-foot-cell {
+  padding-top: 10px;
+  padding-bottom: 10px;
+}
+.rg-matrix-chosen-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--success);
+}
+
+/* ---------- ChartBlock（轻量声明式 SVG 图表） ---------- */
+.rg-chart-legend {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  font-size: 11.5px;
+  color: var(--ink-soft);
+}
+.rg-chart-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.rg-chart-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 1px;
+  display: inline-block;
+}
+.rg-chart-swatch-primary {
+  background: var(--accent);
+}
+.rg-chart-swatch-secondary {
+  background: #9ea5b3;
+}
+.rg-hbar-list {
+  display: grid;
+  gap: 9px;
+}
+.rg-hbar-row {
+  display: grid;
+  grid-template-columns: minmax(90px, 160px) minmax(0, 1fr) minmax(76px, auto);
+  align-items: center;
+  gap: 10px;
+}
+.rg-hbar-label {
+  display: grid;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--ink);
+  font-weight: 560;
+}
+.rg-hbar-label span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rg-hbar-label small {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rg-hbar-tracks {
+  display: grid;
+  gap: 3px;
+}
+.rg-hbar-track {
+  height: 9px;
+  background: var(--canvas);
+  border: 1px solid var(--line-soft);
+  border-radius: 1px;
+  overflow: hidden;
+}
+.rg-hbar-track-sec {
+  height: 6px;
+}
+.rg-hbar-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+.rg-hbar-fill-highlight {
+  background: var(--accent-strong);
+}
+.rg-hbar-fill-sec {
+  display: block;
+  height: 100%;
+  background: #9ea5b3;
+}
+.rg-hbar-val {
+  display: grid;
+  justify-items: end;
+  font-family: var(--firefly-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  color: var(--ink);
+}
+.rg-hbar-val small {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.rg-chart-svg-scroll {
+  overflow-x: auto;
+}
+.rg-chart-svg {
+  display: block;
+  width: 100%;
+  min-width: 420px;
+  height: auto;
+  max-height: 220px;
+}
+.rg-svg-axis {
+  font-family: var(--firefly-mono);
+  font-size: 10px;
+  fill: #727782;
+}
+.rg-svg-val {
+  font-family: var(--firefly-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  fill: #1e2126;
+}
+.rg-svg-label {
+  font-size: 11px;
+  fill: #3d434c;
+}
+.rg-chart-radar-wrap {
+  display: grid;
+  grid-template-columns: minmax(220px, 270px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: center;
+}
+.rg-chart-radar-svg {
+  width: 100%;
+  max-width: 270px;
+  height: auto;
+  margin: 0 auto;
+}
+.rg-chart-radar-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.rg-chart-radar-list li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  background: var(--canvas);
+  border: 1px solid var(--line-soft);
+  border-radius: 2px;
+  font-size: 12.5px;
+}
+.rg-chart-radar-list strong {
+  font-family: var(--firefly-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+.rg-chart-radar-list small {
+  font-family: var(--firefly-mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+@media (max-width: 680px) {
+  .rg-chart-radar-wrap {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .rg-hbar-row {
+    grid-template-columns: minmax(72px, 110px) minmax(0, 1fr) auto;
+  }
+}
+
+/* ---------- EditableTable（行内结构化微调表格） ---------- */
+.rg-table.rg-edit-table th {
+  white-space: normal;
+  line-height: 1.35;
+  vertical-align: bottom;
+}
+.rg-table.rg-edit-table td {
+  vertical-align: middle;
+  padding: 7px 10px;
+}
+.rg-edit-input {
+  width: 100%;
+  min-width: 96px;
+  box-sizing: border-box;
+  padding: 5px 8px;
+  font-size: 12.5px;
+  font-family: inherit;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 2px;
+}
+.rg-edit-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+  border-color: var(--accent);
+}
+.rg-edit-num {
+  min-width: 78px;
+  font-family: var(--firefly-mono);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.rg-edit-check {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.rg-edit-table-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 10px;
 }

@@ -185,6 +185,7 @@ type QuotaRow = { kind: string; used: number; limit: number };
 function BillingTab() {
   const [planName, setPlanName] = useState('');
   const [planDesc, setPlanDesc] = useState('');
+  const [localTestMode, setLocalTestMode] = useState(false);
   const [memberLimit, setMemberLimit] = useState<number | null>(null);
   const [quotas, setQuotas] = useState<QuotaRow[]>([]);
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
@@ -197,28 +198,32 @@ function BillingTab() {
         const payload = await apiRequest('/billing/summary');
         if (cancelled) return;
         const root = isRecord(payload) ? payload : {};
+        setLocalTestMode(Boolean(root.localTestMode));
         const plan = pick(root, 'plan');
         setPlanName(asString(pick(plan, 'nameZh')) || asString(pick(plan, 'code')) || '当前套餐');
         setPlanDesc(asString(pick(plan, 'descriptionZh')));
         const limit = pick(plan, 'memberLimit');
         setMemberLimit(typeof limit === 'number' ? limit : null);
 
-        // 用量：优先 usage 数组，兜底 quotas/consumed 双映射合并。
-        const rows: QuotaRow[] = [];
+        // 对齐后端：usage 条目使用 metric（兜底 kind），上限优先读 plan.quotas / root.quotas。
+        const quotaLimits = isRecord(pick(plan, 'quotas'))
+          ? (pick(plan, 'quotas') as Record<string, unknown>)
+          : isRecord(root.quotas)
+            ? root.quotas
+            : {};
+        const usedByKind = new Map<string, number>();
         for (const entry of asArray(pick(root, 'usage'))) {
           if (!isRecord(entry)) continue;
-          rows.push({
-            kind: asString(entry.kind, 'AI_ACTION'),
-            used: asNumber(entry.used),
-            limit: asNumber(entry.limit),
-          });
+          const key = asString(entry.metric) || asString(entry.kind);
+          if (!key) continue;
+          usedByKind.set(key, (usedByKind.get(key) ?? 0) + asNumber(entry.used));
         }
-        if (rows.length === 0 && isRecord(root.quotas)) {
-          const consumed = isRecord(root.consumed) ? root.consumed : {};
-          for (const [kind, quota] of Object.entries(root.quotas)) {
-            rows.push({ kind, used: asNumber(consumed[kind]), limit: asNumber(quota) });
-          }
-        }
+        const allKinds = new Set<string>([...Object.keys(quotaLimits), ...usedByKind.keys()]);
+        const rows: QuotaRow[] = [...allKinds].map((kind) => ({
+          kind,
+          used: usedByKind.get(kind) ?? 0,
+          limit: asNumber(quotaLimits[kind]),
+        }));
         setQuotas(rows);
         setState('ready');
       } catch (cause) {
@@ -251,6 +256,7 @@ function BillingTab() {
         <div>
           <strong className="billing-plan-name">{planName}</strong>
           {planDesc ? <p>{planDesc}</p> : null}
+          {localTestMode ? <p className="settings-note">当前环境未启用计费拦截，配额仅作参考展示。</p> : null}
         </div>
         {memberLimit !== null ? <span className="billing-members">成员上限 {memberLimit} 人</span> : null}
       </div>
@@ -262,9 +268,7 @@ function BillingTab() {
             <li key={quota.kind}>
               <div className="billing-quota-head">
                 <span>{QUOTA_ZH[quota.kind] ?? quota.kind}</span>
-                <span className="billing-quota-num">
-                  {quota.used} / {quota.limit}
-                </span>
+                <span className="billing-quota-num">{quota.limit > 0 ? `${quota.used} / ${quota.limit}` : `${quota.used}（不限）`}</span>
               </div>
               <div className="billing-quota-track">
                 <span className={`billing-quota-fill${ratio >= 90 ? ' billing-quota-hot' : ''}`} style={{ width: `${ratio}%` }} />
@@ -279,6 +283,61 @@ function BillingTab() {
   );
 }
 
+const AUDIT_ACTION_ZH: Record<string, string> = {
+  'auth.login': '账号登录',
+  'auth.register': '注册账号',
+  'company.created': '新建企业档案',
+  'thread.created': '新建对话',
+  'thread.archived': '归档对话',
+  'thread.cancelled': '取消运行',
+  'thread.compacted': '整理对话前情',
+  'thread.approval_decided': '确认审批',
+  'source.ingested': '导入文本资料',
+  'source.website_ingested': '抓取官网资料',
+  'source.file_ingested': '上传文件资料',
+  'email_connection.inbox_synced': '同步企业收件箱',
+  'outreach_draft.sent_by_company_email': '发送开发信',
+  'reply_draft.sent_by_company_email': '发送客户回复',
+  'trade_order.created': '登记外贸订单',
+  CLAIM_APPROVED: '核准企业事实',
+  CLAIM_REJECTED: '驳回企业事实',
+  CLAIM_INLINE_UPDATED: '修订企业事实',
+  PROFILE_QUICK_CONFIRMED: '一键确认企业资料',
+  TRADE_CAPABILITY_ASSESSED: '生成外贸能力评估',
+  QUOTATION_SENT_BY_EMAIL: '发送正式报价单',
+  MAIL_CIRCUIT_TRIPPED: '触发发信熔断保护',
+  MAIL_CIRCUIT_RESET: '重置发信熔断',
+  AUTOPILOT_POLICY_UPDATED: '更新托管策略',
+  AUTOPILOT_MODE_CHANGED: '切换托管模式',
+};
+
+const AUDIT_ENTITY_ZH: Record<string, string> = {
+  company: '企业档案',
+  thread: '对话',
+  approval: '审批',
+  claim: '企业事实',
+  source_document: '企业资料',
+  customer: '潜在客户',
+  trade_order: '外贸订单',
+  quote_version: '正式报价',
+  outreach_draft: '开发信草稿',
+  reply_draft: '回复草稿',
+  email_connection: '企业邮箱',
+  workspace_record: '工作区配置',
+};
+
+function summarizeAuditAfter(after: unknown): string {
+  if (!isRecord(after)) return '';
+  const parts: string[] = [];
+  for (const [key, value] of Object.entries(after)) {
+    if (value === null || value === undefined || value === '' || typeof value === 'object') continue;
+    if (key.endsWith('Id') || key === 'id' || key === 'sha256') continue;
+    parts.push(`${key}: ${String(value).slice(0, 40)}`);
+    if (parts.length >= 3) break;
+  }
+  return parts.join('；');
+}
+
 /* ---------- 审计 ---------- */
 function AuditTab() {
   const [rows, setRows] = useState<Array<Record<string, unknown>>>([]);
@@ -288,16 +347,39 @@ function AuditTab() {
   const load = useCallback(async () => {
     setState('loading');
     try {
-      const payload = await apiRequest('/audit-events');
-      const list = Array.isArray(payload) ? payload : asArray(pick(payload, 'events'));
+      const [payload, membersPayload] = await Promise.all([
+        apiRequest('/audit-events'),
+        apiRequest('/tenant/members').catch(() => ({ members: [] })),
+      ]);
+      const memberMap = new Map<string, string>();
+      for (const m of asArray(pick(membersPayload, 'members'))) {
+        if (!isRecord(m)) continue;
+        const id = asString(m.id);
+        const label = asString(m.name) || asString(m.email);
+        if (id && label) memberMap.set(id, label);
+      }
+      const list = Array.isArray(payload) ? payload : asArray(pick(payload, 'items') ?? pick(payload, 'events'));
       setRows(
-        list.filter(isRecord).map((event) => ({
-          time: event.createdAt ? formatFullTime(asString(event.createdAt)) : '—',
-          actor: asString(event.actorEmail) || asString(event.actorName) || '系统',
-          action: asString(event.action, '—'),
-          target: [asString(event.targetType), asString(event.targetId)].filter(Boolean).join(' · ') || '—',
-          detail: asString(event.detail, ''),
-        })),
+        list.filter(isRecord).map((event) => {
+          const rawAction = asString(event.action, '—');
+          const actorId = asString(event.actorUserId);
+          const actor =
+            asString(event.actorEmail) ||
+            asString(event.actorName) ||
+            (actorId ? (memberMap.get(actorId) ?? `成员 ${actorId.slice(0, 6)}`) : '系统自动');
+          const rawEntityType = asString(event.entityType) || asString(event.targetType);
+          const entityLabel = AUDIT_ENTITY_ZH[rawEntityType] ?? rawEntityType;
+          const entityId = asString(event.entityId) || asString(event.targetId);
+          const target = [entityLabel, entityId ? `#${entityId.slice(0, 6)}` : ''].filter(Boolean).join(' · ') || '—';
+          const detail = asString(event.detail) || summarizeAuditAfter(event.after);
+          return {
+            time: event.createdAt ? formatFullTime(asString(event.createdAt)) : '—',
+            actor,
+            action: AUDIT_ACTION_ZH[rawAction] ?? rawAction,
+            target,
+            detail: detail || '—',
+          };
+        }),
       );
       setState('ready');
     } catch (cause) {
@@ -375,8 +457,31 @@ export function SettingsPage() {
     setSearchParams(params, { replace: true });
   };
 
+  const switchCompany = (nextId: string) => {
+    const params = new URLSearchParams(searchParams);
+    params.set('company', nextId);
+    setSearchParams(params, { replace: true });
+  };
+
   return (
-    <PageShell title="托管设置" subtitle="集中管理自动托管策略、企业档案确认、通用企业邮箱、推送告警与工作区团队。">
+    <PageShell
+      title="托管设置"
+      subtitle="集中管理自动托管策略、企业档案确认、通用企业邮箱、推送告警与工作区团队。"
+      actions={
+        companies.length > 1 ? (
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
+            <span>当前企业：</span>
+            <select className="rg-select" value={companyId} onChange={(e) => switchCompany(e.target.value)} aria-label="切换设置所属企业">
+              {companies.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : undefined
+      }
+    >
       <div className="settings-tabs" role="tablist">
         {TABS.map((item) => (
           <button

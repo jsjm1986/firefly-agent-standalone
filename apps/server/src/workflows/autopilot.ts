@@ -32,6 +32,10 @@ import {
   latestReplaceableReplyDraftId,
   nextBuyerWorkSlot,
   prefillQuoteFromRfq,
+  probeBuyerAuthoritativeSources,
+  type BuyerDnsResolver,
+  type BuyerWebsiteReader,
+  type DeepSeekWebTools,
   type ModelGateway,
 } from '@firefly/domain';
 import type { Pool } from 'pg';
@@ -40,6 +44,27 @@ import type { ConversationMessage, Repository } from '../db/types.js';
 import type { ServerEnv } from '../env.js';
 import { announceToMainThread, type AnnounceDeps } from './announce.js';
 import { consolidateCompanyMemoryDream } from './company-memory.js';
+import { listMarketAiPlaybooks, marketPlaybookKey } from './market-ai-playbook.js';
+import { getAssessmentAiDirectives } from './assessment-ai-directives.js';
+import { evaluateFullAutoReadiness } from './autonomy-readiness.js';
+import { learnFromApprovalRejection, scheduleBuyerBriefsAutoCompile } from './dossier-automation.js';
+import {
+  getBuyerIntelligence,
+  refreshBuyerIntelligence,
+  refreshStaleCustomersBatch,
+  scheduleBuyerIntelligenceRefresh,
+} from './buyer-intelligence.js';
+import {
+  DISCOVERY_FRONTIER_KIND,
+  PROSPECT_POOL_KIND,
+  enrichFrontierPoolProspect,
+  listCompanyDiscoveryFrontiers,
+  promoteFrontierPoolProspect,
+  runMarketFrontierExploreRound,
+} from './discovery-frontier.js';
+import { AI_MARKET_OPPORTUNITIES_KIND } from './ai-demand-discovery.js';
+import { getGlobalMarketPortfolio, pickNextCountryForAutopilotExplore } from './global-market-portfolio.js';
+import { attachAiDirectivesToProfile, buildOutreachReplyAiContext } from './ai-execution-context.js';
 import { assertContact } from '../db/customer-verification.js';
 import { assertCurrentClaimBasis, businessProfile, claimsForCustomer, loadBusinessClaims } from '../db/profile-facts.js';
 import { contactPolicies, preparePreference, savePreference } from '../db/contact-policy.js';
@@ -114,6 +139,10 @@ export type AutopilotDeps = {
   /** 可选注入：用于夜间/日报周期执行跨线程记忆沉淀（Dreaming）。 */
   harnessStore?: HarnessStore;
   compactionProvider?: ChatProvider;
+  /** 可选注入：供潜在客户多源权威情报定时/即时保鲜使用。 */
+  websiteReader?: BuyerWebsiteReader;
+  deepseekWebTools?: DeepSeekWebTools;
+  dnsResolver?: BuyerDnsResolver;
 };
 
 const isExerciseCustomer = (c: { domain?: string | null; profile: Record<string, unknown> }): boolean =>
@@ -382,22 +411,32 @@ export async function checkAutopilotReadiness(
   readyCustomersCount: number;
   missingSteps: string[];
 }> {
-  const [state, transport, customers] = await Promise.all([
+  const [state, transport, customers, frontierRecs, oppRecs, marketPortfolio] = await Promise.all([
     researchState(repo, p, companyId),
     resolveMailTransport(repo, p, companyId),
     repo.listCustomers(p, companyId),
+    repo.listWorkspaceRecords(p, companyId, DISCOVERY_FRONTIER_KIND).catch(() => []),
+    repo.listWorkspaceRecords(p, companyId, AI_MARKET_OPPORTUNITIES_KIND).catch(() => []),
+    getGlobalMarketPortfolio(repo, p, companyId).catch(() => null),
   ]);
   const realReachable = customers.filter((c) => !isExerciseCustomer(c) && ['READY_FOR_OUTREACH', 'ACTIVE'].includes(c.status)).length;
+  const hasPortfolioMarkets = Boolean(
+    marketPortfolio && (marketPortfolio.rolloutMode === 'GLOBAL_AUTO' || marketPortfolio.entries.some((e) => e.status === 'ACTIVE')),
+  );
+  const hasAiMarket =
+    frontierRecs.some((r) => Boolean(r.data['countryCode'])) ||
+    oppRecs.some((r) => Array.isArray(r.data['recommendedMarkets']) && (r.data['recommendedMarkets'] as unknown[]).length > 0);
+  const hasSelectedMarkets = state.progress.marketReady || hasPortfolioMarkets || hasAiMarket;
   const missingSteps: string[] = [];
   if (!state.progress.profileReady) missingSteps.push('请先确认企业主营产品与应用场景（说「一键确认企业资料」）');
-  if (!state.progress.marketReady) missingSteps.push('请先选定至少一个目标出口国家（说「帮我分析最适合卖到哪些国家」）');
+  if (!hasSelectedMarkets) missingSteps.push('请先选定至少一个目标出口国家或让 AI 推演推荐市场（说「帮我分析最适合卖到哪些国家」）');
   if (transport === 'NONE') missingSteps.push('尚未绑定发信企业邮箱（可在「设置 → 发信邮箱」一键配置，绑定前草稿会先暂存待发）');
   return {
     profileReady: state.progress.profileReady,
-    hasSelectedMarkets: state.progress.marketReady,
+    hasSelectedMarkets,
     mailboxReady: transport !== 'NONE',
     mailTransport: transport,
-    enrichmentReady: Boolean(process.env.APOLLO_API_KEY || process.env.HUNTER_API_KEY),
+    enrichmentReady: Boolean(process.env.APOLLO_API_KEY || process.env.HUNTER_API_KEY || process.env.DEEPSEEK_API_KEY),
     readyCustomersCount: realReachable,
     missingSteps,
   };
@@ -489,13 +528,21 @@ export async function dispatchApprovalDraft(
   if (transport === 'ZOHO' && deps.sendZohoEmail) {
     const zoho = await repo.getEmailConnection(p, companyId);
     if (!zoho) throw new AppError(409, 'ZOHO_NOT_CONNECTED', 'Zoho 邮箱连接已失效');
-    // Zoho 通道同样受日发信上限、渐进预热与退信熔断保护
+    // Zoho 通道同样受日发信上限、外贸评估节流、渐进预热与退信熔断保护
     const today = businessDate(new Date(), await businessZone(repo, p, companyId));
-    const stats = await loadUnifiedMailStats(repo, p, companyId, today);
+    const [stats, zohoAssessmentDir] = await Promise.all([
+      loadUnifiedMailStats(repo, p, companyId, today),
+      getAssessmentAiDirectives(repo, p, companyId).catch(() => null),
+    ]);
     if (stats.circuitOpen) {
       throw new AppError(409, 'MAIL_CIRCUIT_OPEN', stats.circuitReason || '发信健康熔断已触发，请先核查退信并重置熔断后再发信');
     }
-    const effectiveCap = effectiveDailySendCap(policy, today);
+    const zohoAssessmentCap =
+      zohoAssessmentDir && (zohoAssessmentDir.assessmentVersion !== null || zohoAssessmentDir.userEditedFields.includes('capacityThrottle'))
+        ? zohoAssessmentDir.capacityThrottle.recommendedDailySendCap
+        : null;
+    const zohoPolicyCap = zohoAssessmentCap ? Math.min(policy.dailySendCap, zohoAssessmentCap) : policy.dailySendCap;
+    const effectiveCap = effectiveDailySendCap({ ...policy, dailySendCap: zohoPolicyCap }, today);
     if (stats.sentToday >= effectiveCap) {
       throw new AppError(
         429,
@@ -505,11 +552,15 @@ export async function dispatchApprovalDraft(
     }
     const draft = item.draftKind === 'outreach' ? await repo.getOutreachDraft(p, item.draftId) : await repo.getReplyDraft(p, item.draftId);
     if (!draft) throw new AppError(404, 'DRAFT_NOT_FOUND', '草稿不存在');
+    const zohoBody =
+      item.kind === 'OUTREACH_FIRST' || item.kind === 'SEQUENCE_FOLLOWUP'
+        ? appendComplianceFooter(draft.localizedText, draft.targetLanguage)
+        : draft.localizedText;
     const res = await deps.sendZohoEmail(p, item.draftId, item.draftKind, companyId, {
       from: zoho.primarySender,
       to: item.toEmail,
       subject: draft.subject || item.subject,
-      body: draft.localizedText,
+      body: zohoBody,
     });
     const extRef = String(res.draft.externalReference ?? 'zoho');
     return { sent: true, messageId: extRef, transport: 'ZOHO', note: `已通过 Zoho 企业邮箱发出（${extRef}）` };
@@ -539,6 +590,12 @@ export async function dispatchApprovalDraft(
       : draft.localizedText;
 
   // 阶段二：真实发信（锁外网络 I/O）
+  const assessmentDir = await getAssessmentAiDirectives(repo, p, companyId).catch(() => null);
+  const assessmentCap =
+    assessmentDir && (assessmentDir.assessmentVersion !== null || assessmentDir.userEditedFields.includes('capacityThrottle'))
+      ? assessmentDir.capacityThrottle.recommendedDailySendCap
+      : null;
+  const effectivePolicyCap = assessmentCap ? Math.min(policy.dailySendCap, assessmentCap) : policy.dailySendCap;
   let sendResult: { messageId: string; from: string; sentToday: number; effectiveCap: number };
   try {
     sendResult = await sendViaSmtpMailbox({
@@ -551,16 +608,24 @@ export async function dispatchApprovalDraft(
       body: sendBody,
       ...threadHeaders,
       attachments,
-      dailySendCap: policy.dailySendCap,
+      dailySendCap: effectivePolicyCap,
       warmupEnabled: policy.warmupEnabled,
       warmupStartDate: policy.warmupStartDate,
       bounceThresholdPct: policy.bounceCircuitThresholdPct,
       transport: deps.smtpTransport ?? defaultSmtpTransport,
     });
   } catch (err) {
-    if (err instanceof AppError && err.statusCode >= 400 && err.statusCode < 500) {
-      if (item.draftKind === 'outreach') await repo.transitionOutreachDraft(p, draft.id, 'SENDING', 'REVIEWED');
-      else await repo.transitionReplyDraft(p, draft.id, 'SENDING', 'REVIEWED');
+    // 4xx 校验/限流错误，以及在邮件投递完成前发生的连接/鉴权/命令错误（502/超时）安全回退 SENDING -> REVIEWED，避免永久锁死客户！
+    const canRevert =
+      (err instanceof AppError &&
+        ((err.statusCode >= 400 && err.statusCode < 500) ||
+          err.code === 'SMTP_COMMAND_FAILED' ||
+          err.code === 'SMTP_AUTH_FAILED' ||
+          err.code === 'SMTP_CONNECT_FAILED')) ||
+      (err instanceof Error && /超时|ECONNREFUSED|ENOTFOUND|ECONNRESET|ETIMEDOUT/i.test(err.message));
+    if (canRevert) {
+      if (item.draftKind === 'outreach') await repo.transitionOutreachDraft(p, draft.id, 'SENDING', 'REVIEWED').catch(() => undefined);
+      else await repo.transitionReplyDraft(p, draft.id, 'SENDING', 'REVIEWED').catch(() => undefined);
     }
     throw err;
   }
@@ -676,6 +741,27 @@ export async function runAutopilotCycle(
       summary.syncedInbound += synced.imported;
       if (synced.coldCaptured > 0) {
         summary.notes.push(`已从收件箱自动捕获 ${synced.coldCaptured} 位陌生买家主动冷询盘并建档，已自动起草回复并预警。`);
+        const capturedIds = synced.importedMessages.map((m) => m.customerId);
+        scheduleBuyerBriefsAutoCompile(
+          { repository: repo, ...(deps.compactionProvider ? { chatProvider: deps.compactionProvider } : {}) },
+          p,
+          companyId,
+          capturedIds,
+        );
+        scheduleBuyerIntelligenceRefresh(
+          {
+            repository: repo,
+            env: deps.env,
+            ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
+            ...(deps.dnsResolver ? { dnsResolver: deps.dnsResolver } : {}),
+            ...(deps.websiteReader ? { websiteReader: deps.websiteReader } : {}),
+            ...(deps.enrichmentClient ? { enrichmentClient: deps.enrichmentClient } : {}),
+            ...(deps.announce ? { announce: deps.announce } : {}),
+          },
+          p,
+          companyId,
+          capturedIds,
+        );
       }
       for (const m of synced.importedMessages) inboundBatch.push(m);
     } catch (err) {
@@ -829,7 +915,9 @@ export async function runAutopilotCycle(
 
     if (intent.intent === 'REFERRAL' && policy.autoHandleOooAndReferral && intent.referralEmail) {
       if (resolvedMsgId) {
-        const currentMemLen = Array.isArray(customer.profile['memory']) ? (customer.profile['memory'] as unknown[]).length : 0;
+        const currentMemLen = Array.isArray(customer.profile['communicationMemory'])
+          ? (customer.profile['communicationMemory'] as unknown[]).length
+          : 0;
         await repo
           .createCustomerMemory(
             p,
@@ -875,11 +963,17 @@ export async function runAutopilotCycle(
     }
 
     const isRfq = intent.intent === 'RFQ_INQUIRY';
-    const prefill = isRfq ? prefillQuoteFromRfq(catalog, inbound.text, customer.id, today, intent.rfq) : null;
+    const inboundAiCtx = await buildOutreachReplyAiContext(repo, p, companyId, customer.id).catch(() => null);
+    const prefill = isRfq ? prefillQuoteFromRfq(catalog, inbound.text, customer.id, today, intent.rfq, inboundAiCtx?.quoteOverrides) : null;
 
     // 全自动模式下常规要资料回复若恰逢买家非工作时段，暂缓至当地工作时段再自动外发，绝不降级成人工审批
     const isFullAutoRoutine =
-      !isRfq && intent.intent === 'CATALOG_INQUIRY' && policy.mode === 'FULL_AUTOPILOT' && policy.autoReplyRoutineInquiry;
+      !isRfq &&
+      intent.intent === 'CATALOG_INQUIRY' &&
+      policy.mode === 'FULL_AUTOPILOT' &&
+      policy.autoReplyRoutineInquiry &&
+      !inboundAiCtx?.forceApprovalMode &&
+      !inboundAiCtx?.blockAutoOutreach;
     if (isFullAutoRoutine && policy.respectBuyerWorkHours && !isBuyerWorkHours(customer.countryCode, now)) {
       const slot = nextBuyerWorkSlot(customer.countryCode, now);
       summary.notes.push(
@@ -903,13 +997,15 @@ export async function runAutopilotCycle(
     const latestMsg = await latestMessageOf(repo, p, conversation.id);
     if (!latestMsg || latestMsg.direction !== 'INBOUND') continue;
 
-    const targetLanguage = inferReplyLanguage(customer.countryCode);
+    const targetLanguage = inboundAiCtx?.overrideLanguage ?? inferReplyLanguage(customer.countryCode);
     const existingReplies = await repo.listReplyDrafts(p, conversation.id);
     let replyDraft = await reusableReply(repo, p, existingReplies, latestMsg, channel.id, targetLanguage);
 
     if (!replyDraft) {
       const messages = await repo.listConversationMessages(p, conversation.id);
-      const baseProfile = businessProfile(profile, scopedClaims);
+      const baseProfile = inboundAiCtx
+        ? attachAiDirectivesToProfile(businessProfile(profile, scopedClaims), inboundAiCtx.directivesPayload)
+        : businessProfile(profile, scopedClaims);
       // 将企业基础出厂价目表与 RFQ 试算结果传入回复草稿模型，确保报价口径、MOQ 与交期不脱节
       const enrichedProfile =
         (isRfq || intent.intent === 'CATALOG_INQUIRY') && catalog.length > 0
@@ -942,7 +1038,27 @@ export async function runAutopilotCycle(
         company: { id: company.id, legalName: company.legalName, displayName: company.displayName, industry: company.industry },
         profile: enrichedProfile,
         approvedClaims: scopedClaims.map((c) => ({ id: c.id, category: c.category, claimText: c.claimText, product: c.product })),
-        customer: { id: customer.id, legalName: customer.legalName, countryCode: customer.countryCode, domain: customer.domain },
+        customer: {
+          id: customer.id,
+          legalName: customer.legalName,
+          countryCode: customer.countryCode,
+          domain: customer.domain,
+          buyerType: customer.buyerType,
+          tags: customer.tags,
+          contacts: customer.contacts.slice(0, 4),
+          ...(typeof customer.profile['businessSummary'] === 'string' && customer.profile['businessSummary']
+            ? { businessSummary: String(customer.profile['businessSummary']).slice(0, 320) }
+            : {}),
+          ...(typeof customer.profile['aiDemandReason'] === 'string' && customer.profile['aiDemandReason']
+            ? { aiDemandReason: String(customer.profile['aiDemandReason']).slice(0, 240) }
+            : {}),
+          ...(typeof customer.profile['aiOutreachAngle'] === 'string' && customer.profile['aiOutreachAngle']
+            ? { aiOutreachAngle: String(customer.profile['aiOutreachAngle']).slice(0, 220) }
+            : {}),
+          communicationMemory: Array.isArray(customer.profile['communicationMemory'])
+            ? (customer.profile['communicationMemory'] as unknown[]).slice(-8)
+            : [],
+        },
         channel: { id: channel.id, type: channel.type, address: channel.address },
         targetLanguage,
         messages: messages.slice(-12).map((m) => ({
@@ -1071,11 +1187,12 @@ export async function runAutopilotCycle(
     const allCompletedJobs = (await repo.listCompanyDiscoveryJobs(p, companyId)).filter(
       (j) => j.status === 'COMPLETED' && !['simulated', 'curated-demo'].includes(j.modelMode),
     );
-    const jobs = allCompletedJobs.slice(0, 3);
+    const jobs = allCompletedJobs.slice(0, 12);
     const existingLeadIds = new Set(customers0.map((c) => c.sourceLeadId).filter(Boolean));
     let enrichUsed = 0;
     let remainingUncollectedLeads = 0;
     let missingEnricherHit = false;
+    const allowFreeWebProbe = deps.env.NODE_ENV !== 'test' || Boolean(deps.dnsResolver || deps.deepseekWebTools);
 
     for (const job of jobs) {
       if (enrichUsed >= policy.dailyEnrichCap) break;
@@ -1119,6 +1236,34 @@ export async function runAutopilotCycle(
               bestSourceUrl = chosen.sourceUrl ?? null;
               verifiedEmail = chosen.verified;
               isRoleEmail = Boolean(chosen.isRoleEmail || ROLE_EMAIL_RE.test(chosen.email));
+            }
+          } else if (allowFreeWebProbe) {
+            // 无 Apollo/Hunter 密钥时自动走免费一手官网公开邮箱探测，不再空跳过！
+            enrichUsed++;
+            try {
+              const probe = await probeBuyerAuthoritativeSources({
+                legalName: lead.legalName,
+                countryCode: lead.countryCode,
+                domain: lead.domain,
+                fetchFn: deps.fetchFn,
+                dnsResolver: deps.dnsResolver,
+                websiteReader: deps.websiteReader,
+              });
+              const webContact =
+                probe.discoveredContacts.find((c) => c.email && (!c.isRoleAddress || policy.allowRoleEmailFallback)) ??
+                probe.discoveredContacts.find((c) => c.email);
+              if (webContact?.email && (!webContact.isRoleAddress || policy.allowRoleEmailFallback)) {
+                summary.autoEnriched++;
+                bestEmail = webContact.email;
+                bestName = webContact.name || '采购负责部门';
+                bestRole = webContact.role || (webContact.isRoleAddress ? '企业采购角色邮箱' : '采购负责人');
+                bestSource = webContact.sourceName || '企业官网公开联络';
+                bestSourceUrl = webContact.sourceUrl || null;
+                verifiedEmail = Boolean(webContact.mxVerified ?? probe.domainHealth?.mxHosts.length);
+                isRoleEmail = Boolean(webContact.isRoleAddress || ROLE_EMAIL_RE.test(webContact.email));
+              }
+            } catch {
+              /* 官网探测失败不阻断 */
             }
           } else {
             missingEnricherHit = true;
@@ -1182,6 +1327,26 @@ export async function runAutopilotCycle(
             }
             const nextTags = isRoleEmail ? [...new Set([...(importedCustomer.tags ?? []), '角色邮箱'])] : importedCustomer.tags;
             await repo.updateCustomer(p, importedCustomer.id, { status: 'READY_FOR_OUTREACH', tags: nextTags });
+            scheduleBuyerBriefsAutoCompile(
+              { repository: repo, ...(deps.compactionProvider ? { chatProvider: deps.compactionProvider } : {}) },
+              p,
+              companyId,
+              [importedCustomer.id],
+            );
+            scheduleBuyerIntelligenceRefresh(
+              {
+                repository: repo,
+                env: deps.env,
+                ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
+                ...(deps.dnsResolver ? { dnsResolver: deps.dnsResolver } : {}),
+                ...(deps.websiteReader ? { websiteReader: deps.websiteReader } : {}),
+                ...(deps.enrichmentClient ? { enrichmentClient: deps.enrichmentClient } : {}),
+                ...(deps.announce ? { announce: deps.announce } : {}),
+              },
+              p,
+              companyId,
+              [importedCustomer.id],
+            );
             await repo.appendAudit(p, {
               action: 'AUTOPILOT_AUTO_IMPORTED_CUSTOMER',
               entityType: 'customer',
@@ -1197,6 +1362,131 @@ export async function runAutopilotCycle(
       summary.notes.push('未配置商业找人密钥（Apollo/Hunter），本轮仅自动入池已有核验邮箱的买家；可在客户档案手动补录联系人邮箱。');
     }
 
+    // ========== 阶段 2.1：打通全新 AI 需求勘探池（PROSPECT_POOL / DISCOVERY_FRONTIER）与全球目标市场组合 ==========
+    if (enrichUsed < policy.dailyEnrichCap) {
+      const [frontiers, marketPortfolio] = await Promise.all([
+        listCompanyDiscoveryFrontiers(repo, p, companyId).catch(() => []),
+        getGlobalMarketPortfolio(repo, p, companyId).catch(() => null),
+      ]);
+      const blockedCountries = new Set(
+        (marketPortfolio?.entries ?? [])
+          .filter((e) => e.status === 'EXCLUDED' || e.status === 'PAUSED')
+          .map((e) => e.countryCode.toUpperCase()),
+      );
+      const priorityRankByCode = new Map<string, number>();
+      for (const e of marketPortfolio?.entries ?? []) {
+        if (e.status === 'ACTIVE') {
+          priorityRankByCode.set(e.countryCode.toUpperCase(), e.priority === 'HIGH' ? 3 : e.priority === 'MEDIUM' ? 2 : 1);
+        }
+      }
+      const eligibleFrontiers = frontiers
+        .filter((f) => !blockedCountries.has(f.countryCode.toUpperCase()))
+        .sort(
+          (a, b) => (priorityRankByCode.get(b.countryCode.toUpperCase()) ?? 0) - (priorityRankByCode.get(a.countryCode.toUpperCase()) ?? 0),
+        );
+      const frontierDepsForAuto = {
+        repository: repo,
+        env: deps.env,
+        ...(deps.compactionProvider ? { chatProvider: deps.compactionProvider } : {}),
+        ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
+        ...(deps.dnsResolver ? { dnsResolver: deps.dnsResolver } : {}),
+        ...(deps.websiteReader ? { websiteReader: deps.websiteReader } : {}),
+        ...(deps.deepseekWebTools ? { deepseekWebTools: deps.deepseekWebTools } : {}),
+        ...(deps.enrichmentClient ? { enrichmentClient: deps.enrichmentClient } : {}),
+        ...(deps.announce ? { announce: deps.announce } : {}),
+      };
+      let frontierPendingCount = 0;
+      const parallelLimit = Math.max(4, Math.min(12, marketPortfolio?.maxParallelCountries ?? 6));
+      for (const fr of eligibleFrontiers.slice(0, parallelLimit)) {
+        if (enrichUsed >= policy.dailyEnrichCap) break;
+        const poolRows = await repo.listWorkspaceRecords(p, companyId, PROSPECT_POOL_KIND, fr.frontierKey).catch(() => []);
+        const poolItems =
+          (poolRows.find((r) => r.recordKey === fr.frontierKey)?.data?.['items'] as Array<{
+            id: string;
+            status: string;
+            matchScore: number;
+            aiVerdict?: string;
+            domain?: string;
+            discoveredEmails?: string[];
+          }>) ?? [];
+        const candidates = poolItems
+          .filter(
+            (item) =>
+              (item.status === 'NEW' || item.status === 'ENRICHED') &&
+              item.matchScore >= 65 &&
+              item.aiVerdict !== 'COMPETITOR' &&
+              item.aiVerdict !== 'UPSTREAM_SUPPLIER' &&
+              item.aiVerdict !== 'IRRELEVANT' &&
+              Boolean(item.domain || item.discoveredEmails?.length),
+          )
+          .sort((a, b) => b.matchScore - a.matchScore);
+        frontierPendingCount += candidates.length;
+        for (const cand of candidates) {
+          if (enrichUsed >= policy.dailyEnrichCap) break;
+          let current = cand;
+          if (!current.discoveredEmails?.length && allowFreeWebProbe) {
+            enrichUsed++;
+            try {
+              const enr = await enrichFrontierPoolProspect(frontierDepsForAuto, p, companyId, fr.frontierKey, current.id);
+              current = enr.prospect;
+              if (current.discoveredEmails?.length) summary.autoEnriched++;
+            } catch {
+              continue;
+            }
+          }
+          if (current.discoveredEmails?.length) {
+            const firstEmail = current.discoveredEmails[0]!;
+            if (!policy.allowRoleEmailFallback && ROLE_EMAIL_RE.test(firstEmail)) continue;
+            try {
+              const promoted = await promoteFrontierPoolProspect(frontierDepsForAuto, p, companyId, fr.frontierKey, current.id);
+              if (promoted.action === 'CREATE') summary.autoImported++;
+            } catch {
+              /* 单条导入失败不阻断其他高潜买家 */
+            }
+          }
+        }
+      }
+      remainingUncollectedLeads += frontierPendingCount;
+
+      // 若旧获客与候选池均已见底，按「全球目标市场组合（优先级 + 排除名单 + 全球自动滚动拓展开关）」自动推进 1 轮非重复勘探（每天限 1 轮）
+      if (remainingUncollectedLeads === 0 && allowFreeWebProbe && (deps.deepseekWebTools || deps.fetchFn)) {
+        const autoFrontierKey = `${AUTO_DISCOVERY_PREFIX}frontier`;
+        const prevAuto = await repo.listWorkspaceRecords(p, companyId, POLICY_KIND, autoFrontierKey).catch(() => []);
+        if (String(prevAuto[0]?.data?.['date'] ?? '') !== today) {
+          const picked = await pickNextCountryForAutopilotExplore(repo, p, companyId, {
+            ...(deps.compactionProvider ? { chatProvider: deps.compactionProvider } : {}),
+          }).catch(() => null);
+          const matchedFr = picked
+            ? eligibleFrontiers.find((f) => f.countryCode.toUpperCase() === picked.countryCode.toUpperCase())
+            : undefined;
+          if (picked) {
+            try {
+              const exp = await runMarketFrontierExploreRound(frontierDepsForAuto, p, companyId, {
+                countryCode: picked.countryCode,
+                ...(matchedFr?.productName ? { productName: matchedFr.productName } : {}),
+                sliceCount: 1,
+              });
+              await repo.updateWorkspaceRecord(p, companyId, POLICY_KIND, autoFrontierKey, {
+                date: today,
+                countryCode: picked.countryCode,
+                autoExpanded: picked.autoExpanded,
+                newCount: exp.newProspects.length,
+              });
+              if (exp.newProspects.length > 0 || picked.autoExpanded) {
+                summary.notes.push(
+                  picked.autoExpanded
+                    ? `全球滚动拓展自动切入新市场 ${exp.frontier.countryNameZh} 并完成首轮勘探，新增 ${exp.newProspects.length} 家高潜候选。`
+                    : `已按目标市场清单自动推进 1 轮 ${exp.frontier.countryNameZh} 非重复勘探，新增 ${exp.newProspects.length} 家高潜候选进入候选池。`,
+                );
+              }
+            } catch {
+              /* 探索异常不阻断后续发信 */
+            }
+          }
+        }
+      }
+    }
+
     // 已选定目标国家但尚无待挑候选时，自动触发一轮新买家发现任务（每个目标市场每日最多自动触发一次）
     if (remainingUncollectedLeads === 0 && deps.startBuyerDiscovery) {
       const state = await researchState(repo, p, companyId);
@@ -1205,6 +1495,14 @@ export async function runAutopilotCycle(
           t.data['state'] === 'ACTIVE' &&
           state.progress.markets.some((m) => m.reportId === t.data['reportId'] && m.active.includes(String(t.data['countryCode'] ?? ''))),
       );
+      // 按全球市场 AI 作业打法（MARKET_AI_PLAYBOOK）的 priorityWeight 降序安排自动找买家优先级
+      const pbRes = await listMarketAiPlaybooks(repo, p, companyId).catch(() => ({ playbooks: [], activeTargets: [] }));
+      const weightByKey = new Map(pbRes.playbooks.map((pb) => [pb.playbookKey, pb.priorityWeight]));
+      activeTargets.sort((a, b) => {
+        const wa = weightByKey.get(marketPlaybookKey(String(a.data['product'] ?? ''), String(a.data['countryCode'] ?? ''))) ?? 50;
+        const wb = weightByKey.get(marketPlaybookKey(String(b.data['product'] ?? ''), String(b.data['countryCode'] ?? ''))) ?? 50;
+        return wb - wa;
+      });
       const autoDiscRows = await repo.listWorkspaceRecords(p, companyId, POLICY_KIND, AUTO_DISCOVERY_PREFIX);
       const triggeredToday = new Map(
         autoDiscRows.map((r) => [r.recordKey.slice(AUTO_DISCOVERY_PREFIX.length), String(r.data['date'] ?? '')]),
@@ -1233,6 +1531,36 @@ export async function runAutopilotCycle(
       if (startedTargets > 0) {
         summary.notes.push(`已按已选目标市场自动发起 ${startedTargets} 项新买家发现任务，完成后下一轮自动核验入池。`);
       }
+    }
+  }
+
+  // ========== 阶段 2.4：潜在客户权威情报分层定时保鲜（VIP 7天 / 待开发 14天 / 休眠 30天） ==========
+  // 测试环境仅当显式注入 dnsResolver 时运行自动外网探针，避免污染仅用于拦截推送 Webhook 的 mock fetchFn
+  const allowExternalIntelProbe = deps.env.NODE_ENV !== 'test' || Boolean(deps.dnsResolver);
+  if (policy.autoRefreshCustomerIntel && policy.dailyIntelRefreshCap > 0 && allowExternalIntelProbe) {
+    const intelBatch = await refreshStaleCustomersBatch(
+      {
+        repository: repo,
+        env: deps.env,
+        ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
+        ...(deps.dnsResolver ? { dnsResolver: deps.dnsResolver } : {}),
+        ...(deps.websiteReader ? { websiteReader: deps.websiteReader } : {}),
+        ...(deps.enrichmentClient ? { enrichmentClient: deps.enrichmentClient } : {}),
+        ...(deps.announce ? { announce: deps.announce } : {}),
+      },
+      p,
+      companyId,
+      {
+        onlyStale: true,
+        limit: Math.min(3, policy.dailyIntelRefreshCap),
+        dailyCap: policy.dailyIntelRefreshCap,
+        trigger: 'scheduled',
+      },
+    ).catch(() => ({ refreshed: 0, skipped: 0, highAlertCustomers: [], results: [] }));
+    if (intelBatch.refreshed > 0) {
+      summary.notes.push(
+        `已自动刷新 ${intelBatch.refreshed} 家过期/未核验潜在客户的权威档案${intelBatch.highAlertCustomers.length ? `（重要变更/预警：${intelBatch.highAlertCustomers.slice(0, 3).join('、')}）` : ''}。`,
+      );
     }
   }
 
@@ -1372,10 +1700,37 @@ export async function runAutopilotCycle(
       const scopedClaims = claimsForCustomer(allClaims, customer).filter((c) => !c.sensitive);
       if (!scopedClaims.length) continue;
 
+      // 发信前及时保鲜：若客户权威情报从未核验或已超期，在起草前先快检一次，避免用旧信息或发给注销/无 MX 客户
+      if (policy.autoRefreshCustomerIntel && allowExternalIntelProbe) {
+        const curIntel = await getBuyerIntelligence(repo, p, companyId, customer.id).catch(() => null);
+        if (!curIntel || curIntel.freshnessStatus === 'NEVER_CHECKED' || curIntel.freshnessStatus === 'STALE') {
+          await refreshBuyerIntelligence(
+            {
+              repository: repo,
+              env: deps.env,
+              ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
+              ...(deps.dnsResolver ? { dnsResolver: deps.dnsResolver } : {}),
+              ...(deps.websiteReader ? { websiteReader: deps.websiteReader } : {}),
+              ...(deps.enrichmentClient ? { enrichmentClient: deps.enrichmentClient } : {}),
+              ...(deps.announce ? { announce: deps.announce } : {}),
+            },
+            p,
+            companyId,
+            customer.id,
+            { trigger: 'pre_send', announceChanges: true },
+          ).catch(() => undefined);
+        }
+      }
+
+      const seqAiCtx = await buildOutreachReplyAiContext(repo, p, companyId, customer.id).catch(() => null);
+      if (seqAiCtx?.blockAutoOutreach) {
+        continue;
+      }
+
       stepBudget--;
       const isPostQuote = existingSeq?.stage === 'POST_QUOTE';
       const seqMaxSteps = isPostQuote ? 3 : maxSteps;
-      const targetLanguage = inferOutreachLanguage(customer.countryCode);
+      const targetLanguage = seqAiCtx?.overrideLanguage ?? inferOutreachLanguage(customer.countryCode);
       const isRoleAddress = ROLE_EMAIL_RE.test(emailChannel.address) || (customer.tags ?? []).includes('角色邮箱');
       const baseHint = isPostQuote
         ? POST_QUOTE_STEP_HINTS[Math.min(nextStep - 1, POST_QUOTE_STEP_HINTS.length - 1)]!
@@ -1391,18 +1746,43 @@ export async function runAutopilotCycle(
       let previewText = '';
       let chineseSummary = '';
 
+      const richCustomerPayload = {
+        id: customer.id,
+        legalName: customer.legalName,
+        countryCode: customer.countryCode,
+        domain: customer.domain,
+        buyerType: customer.buyerType,
+        tags: customer.tags,
+        contacts: customer.contacts.slice(0, 4),
+        ...(typeof customer.profile['businessSummary'] === 'string' && customer.profile['businessSummary']
+          ? { businessSummary: String(customer.profile['businessSummary']).slice(0, 320) }
+          : {}),
+        ...(typeof customer.profile['aiDemandReason'] === 'string' && customer.profile['aiDemandReason']
+          ? { aiDemandReason: String(customer.profile['aiDemandReason']).slice(0, 240) }
+          : {}),
+        ...(typeof customer.profile['aiOutreachAngle'] === 'string' && customer.profile['aiOutreachAngle']
+          ? { aiOutreachAngle: String(customer.profile['aiOutreachAngle']).slice(0, 220) }
+          : {}),
+        communicationMemory: Array.isArray(customer.profile['communicationMemory'])
+          ? (customer.profile['communicationMemory'] as unknown[]).slice(-8)
+          : [],
+      };
+      const baseSeqProfile = seqAiCtx
+        ? attachAiDirectivesToProfile(businessProfile(profile, scopedClaims), seqAiCtx.directivesPayload)
+        : businessProfile(profile, scopedClaims);
+
       if (!isPostQuote && nextStep === 1) {
         const priorDrafts = await repo.listOutreachDrafts(p, customer.id);
         const generated = await modelGateway.generateOutreachDraft({
           company: { id: company.id, legalName: company.legalName, displayName: company.displayName, industry: company.industry },
           profile: isRoleAddress
             ? {
-                ...businessProfile(profile, scopedClaims),
+                ...baseSeqProfile,
                 outreachContext: '收件地址为企业通用角色邮箱，请先简短介绍核心产品并礼貌请求转交采购负责同事。',
               }
-            : businessProfile(profile, scopedClaims),
+            : baseSeqProfile,
           approvedClaims: scopedClaims.map((c) => ({ id: c.id, category: c.category, claimText: c.claimText, product: c.product })),
-          customer: { id: customer.id, legalName: customer.legalName, countryCode: customer.countryCode, domain: customer.domain },
+          customer: richCustomerPayload,
           channel: { id: emailChannel.id, type: 'EMAIL', address: emailChannel.address },
           targetLanguage,
         });
@@ -1434,9 +1814,9 @@ export async function runAutopilotCycle(
         const existingReplies = await repo.listReplyDrafts(p, conversation.id);
         const generated = await modelGateway.generateConversationReply({
           company: { id: company.id, legalName: company.legalName, displayName: company.displayName, industry: company.industry },
-          profile: businessProfile(profile, scopedClaims),
+          profile: baseSeqProfile,
           approvedClaims: scopedClaims.map((c) => ({ id: c.id, category: c.category, claimText: c.claimText, product: c.product })),
-          customer: { id: customer.id, legalName: customer.legalName, countryCode: customer.countryCode, domain: customer.domain },
+          customer: richCustomerPayload,
           channel: { id: emailChannel.id, type: 'EMAIL', address: emailChannel.address },
           targetLanguage,
           messages: [
@@ -1517,7 +1897,13 @@ export async function runAutopilotCycle(
       const nextAt = offsetDays ? new Date(now.getTime() + offsetDays * 86_400_000).toISOString() : undefined;
 
       const canAutoSend =
-        policy.mode === 'FULL_AUTOPILOT' && (!policy.respectBuyerWorkHours || isBuyerWorkHours(customer.countryCode, now));
+        policy.mode === 'FULL_AUTOPILOT' &&
+        !seqAiCtx?.forceApprovalMode &&
+        (!policy.respectBuyerWorkHours || isBuyerWorkHours(customer.countryCode, now));
+      if (policy.mode === 'FULL_AUTOPILOT' && seqAiCtx?.forceApprovalMode && seqAiCtx.forceApprovalReason) {
+        approvalItem.riskTier = 'L3_REDLINE';
+        approvalItem.chineseSummary = `[合规/VIP 护栏拦截：${seqAiCtx.forceApprovalReason}] ${approvalItem.chineseSummary}`;
+      }
 
       if (canAutoSend) {
         try {
@@ -1618,6 +2004,7 @@ export async function decideAutopilotApprovals(
   executed: number;
   approved: number;
   rejected: number;
+  learnedCount: number;
   failed: Array<{ id: string; customerName: string; error: string }>;
 }> {
   const { repository: repo } = deps;
@@ -1633,6 +2020,7 @@ export async function decideAutopilotApprovals(
   let executed = 0;
   let approved = 0;
   let rejected = 0;
+  let learnedCount = 0;
   const failed: Array<{ id: string; customerName: string; error: string }> = [];
 
   for (const id of [...new Set(input.ids)]) {
@@ -1659,6 +2047,13 @@ export async function decideAutopilotApprovals(
         revision: item.revision + 1,
       };
       await saveApprovalItem(repo, p, companyId, next);
+      if (input.reason?.trim()) {
+        const learned = await learnFromApprovalRejection(repo, p, companyId, item, input.reason).catch(() => ({
+          learnedBuyerRedline: false,
+          learnedCompanyMemory: false,
+        }));
+        if (learned.learnedBuyerRedline || learned.learnedCompanyMemory) learnedCount++;
+      }
       rejected++;
       continue;
     }
@@ -1706,6 +2101,21 @@ export async function decideAutopilotApprovals(
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      const isDailyCap = err instanceof AppError && (err.statusCode === 429 || err.code === 'DAILY_SEND_CAP_REACHED');
+      if (isDailyCap) {
+        // 触发每日发信上限时保持 APPROVED 排队状态，留待次日额度恢复后自动发送，绝不错误标记为永久 FAILED
+        const queued: AutopilotApprovalItem = {
+          ...item,
+          status: 'APPROVED',
+          decidedAt: nowIso,
+          decidedBy: p.userId,
+          executionError: `${msg}（已排队等待次日额度恢复后自动发出）`,
+          revision: item.revision + 1,
+        };
+        await saveApprovalItem(repo, p, companyId, queued);
+        approved++;
+        continue;
+      }
       const next: AutopilotApprovalItem = {
         ...item,
         status: 'FAILED',
@@ -1723,17 +2133,30 @@ export async function decideAutopilotApprovals(
     action: input.decision === 'APPROVE' ? 'AUTOPILOT_BATCH_APPROVED' : 'AUTOPILOT_BATCH_REJECTED',
     entityType: 'company',
     entityId: companyId,
-    after: { processed, executed, approved, rejected, failedCount: failed.length },
+    after: { processed, executed, approved, rejected, learnedCount, failedCount: failed.length },
   });
 
-  return { processed, executed, approved, rejected, failed };
+  return { processed, executed, approved, rejected, learnedCount, failed };
 }
 
 /* ---------- 驾驶舱聚合快照 ---------- */
 
 export async function getAutopilotDashboard(repo: Repository, p: Principal, companyId: string): Promise<AutopilotDashboard> {
   const today = businessDate(new Date(), await businessZone(repo, p, companyId));
-  const [policy, smtpStored, senderPool, zoho, unifiedStats, approvals, sequences, lastCycle, notif, catalog] = await Promise.all([
+  const [
+    policy,
+    smtpStored,
+    senderPool,
+    zoho,
+    unifiedStats,
+    approvals,
+    sequences,
+    lastCycle,
+    notif,
+    catalog,
+    assessmentDirectives,
+    autonomyReadiness,
+  ] = await Promise.all([
     getAutopilotPolicy(repo, p, companyId),
     loadStoredSmtpMailbox(repo, p, companyId),
     listSmtpSenderPool(repo, p, companyId),
@@ -1744,6 +2167,8 @@ export async function getAutopilotDashboard(repo: Repository, p: Principal, comp
     loadLastCycle(repo, p, companyId),
     getNotificationConfig(repo, p, companyId),
     getPriceCatalog(repo, p, companyId),
+    getAssessmentAiDirectives(repo, p, companyId).catch(() => null),
+    evaluateFullAutoReadiness(repo, p, companyId).catch(() => undefined),
   ]);
 
   const smtp = toPublicSmtpMailbox(smtpStored, today);
@@ -1751,13 +2176,19 @@ export async function getAutopilotDashboard(repo: Repository, p: Principal, comp
   const healthyPool = enabledPool.filter((s) => !s.circuitOpen);
   const mailTransport: 'ZOHO' | 'SMTP' | 'NONE' = zoho?.status === 'CONNECTED' ? 'ZOHO' : smtp.configured && smtp.enabled ? 'SMTP' : 'NONE';
   const perMailboxCap = effectiveDailySendCap(policy, today);
-  const effectiveCap =
+  const rawEffectiveCap =
     mailTransport === 'SMTP'
       ? Math.min(
           policy.dailySendCap * Math.max(1, (smtp.circuitOpen ? 0 : 1) + healthyPool.length),
           (smtp.circuitOpen ? 0 : perMailboxCap) + healthyPool.reduce((sum, s) => sum + Math.min(s.dailyLimit, perMailboxCap), 0),
         ) || perMailboxCap
       : perMailboxCap;
+  const assessmentDailyCap =
+    assessmentDirectives &&
+    (assessmentDirectives.assessmentVersion !== null || assessmentDirectives.userEditedFields.includes('capacityThrottle'))
+      ? assessmentDirectives.capacityThrottle.recommendedDailySendCap
+      : null;
+  const effectiveCap = assessmentDailyCap ? Math.min(rawEffectiveCap, assessmentDailyCap) : rawEffectiveCap;
   // 统一口径：Zoho 与 SMTP（含多邮箱轮询池）均汇总今日发信量、退信率与熔断态
   const poolSentToday = enabledPool.reduce((sum, s) => sum + s.sentToday, 0);
   const poolRecentSent = enabledPool.reduce((sum, s) => sum + s.recentSentCount, 0);
@@ -1776,6 +2207,8 @@ export async function getAutopilotDashboard(repo: Repository, p: Principal, comp
     mailReady: mailTransport !== 'NONE' && !circuitOpen,
     mailTransport,
     effectiveDailyCap: effectiveCap,
+    assessmentDailyCap,
+    ...(autonomyReadiness ? { autonomyReadiness } : {}),
     sentToday,
     bounceRatePct,
     circuitOpen,

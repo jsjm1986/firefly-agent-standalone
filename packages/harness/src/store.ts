@@ -79,13 +79,13 @@ export class MemoryHarnessStore implements HarnessStore {
       if (filter?.tenantId !== undefined && thread.tenantId !== filter.tenantId) continue;
       const evs = this.events.get(thread.id) ?? [];
       let messageCount = 0;
-      let firstUserMessage: string | undefined;
+      let lastUserMessage: string | undefined;
       let compactedCount = 0;
       for (const ev of evs) {
         if (ev.type === 'user_message' || ev.type === 'steer') {
           messageCount += 1;
           const content = typeof ev.payload['content'] === 'string' ? ev.payload['content'].trim() : '';
-          if (!firstUserMessage && content) firstUserMessage = content.slice(0, 80);
+          if (content) lastUserMessage = content.slice(0, 80);
         } else if (ev.type === 'context_checkpoint') {
           compactedCount += 1;
         }
@@ -93,7 +93,7 @@ export class MemoryHarnessStore implements HarnessStore {
       all.push({
         ...thread,
         messageCount,
-        ...(firstUserMessage ? { lastUserMessage: firstUserMessage } : {}),
+        ...(lastUserMessage ? { lastUserMessage } : {}),
         ...(compactedCount > 0 ? { compactedCount } : {}),
       });
     }

@@ -92,7 +92,7 @@ export type PostMessageResult = {
   messageId: string;
 };
 
-export type AgentEventListener = (event: AgentEvent) => void;
+export type AgentEventListener = (event: AgentEvent, seq?: number) => void;
 
 const TERMINAL_STATUSES: ReadonlySet<AgentRun['status']> = new Set(['completed', 'failed', 'cancelled']);
 
@@ -298,32 +298,77 @@ export class AgentRuntime<C = unknown> {
     return next;
   }
 
-  /** 取消线程当前 run（协作式：循环在下一个检查点停止）。 */
+  /** 取消线程当前 run（串行锁保护：自动释放待审批项并闭合未回答 tool_call，避免下一轮死锁或幽灵重跑）。 */
   async cancel(threadId: string): Promise<void> {
-    const thread = await this.requireThread(threadId);
-    const active = await this.store.getActiveRun(threadId);
-    if (!active) {
-      throw conflict('当前没有正在运行的任务');
-    }
-    const now = this.nowIso();
-    await this.store.updateRun(active.id, {
-      status: 'cancelled',
-      error: '用户取消了本次运行',
-      finishedAt: now,
-      updatedAt: now,
-    });
-    await this.appendAndEmit(
-      null,
-      'run_status',
-      {
-        runId: active.id,
+    return this.withThreadLock(threadId, async () => {
+      const thread = await this.requireThread(threadId);
+      const active = await this.store.getActiveRun(threadId);
+      if (!active) {
+        throw conflict('当前没有正在运行的任务');
+      }
+      const now = this.nowIso();
+      await this.store.updateRun(active.id, {
         status: 'cancelled',
-        detail: '用户取消了本次运行',
-      },
-      threadId,
-    );
-    const pending = (await this.store.getRun(active.id))?.pendingTool;
-    if (pending) await this.cancelDeferredTool?.(thread, pending.ref).catch(() => undefined);
+        error: '用户取消了本次运行',
+        pendingApprovalId: undefined,
+        pendingTool: undefined,
+        finishedAt: now,
+        updatedAt: now,
+      });
+
+      // 1. 立即结束本线程所有关联本 run 的待审批项，防止下一轮误命中旧审批或 UI 残留可点击按钮
+      const pendingApprovals = await this.store.findPendingApprovals(threadId);
+      for (const approval of pendingApprovals) {
+        if (approval.runId !== active.id) continue;
+        await this.store.updateApproval(approval.id, {
+          status: 'resolved',
+          decision: 'rejected',
+          reason: '用户已取消本次运行',
+          resolvedAt: now,
+        });
+        await this.appendAndEmit(
+          null,
+          'approval_resolution',
+          {
+            approvalId: approval.id,
+            runId: active.id,
+            decision: 'rejected',
+            reason: '用户已取消本次运行',
+          },
+          threadId,
+        );
+      }
+
+      // 2. 为尚未回填 tool_result 的未闭合 tool_call 补写取消回执，确保下一轮消息配对合法且不会重跑已取消工具
+      const events = await this.store.listEvents(threadId);
+      const openTurn = findOpenTurn(reconstructMessagesWithCheckpoint(events).messages);
+      if (openTurn) {
+        for (const call of openTurn.unanswered) {
+          await this.recordToolResult(threadId, active.id, call, {
+            ok: false,
+            content: toolResultContent({
+              ok: false,
+              error: '用户已取消本次运行，该工具调用未继续执行。',
+            }),
+            summary: '已取消',
+          });
+        }
+      }
+
+      await this.appendAndEmit(
+        null,
+        'run_status',
+        {
+          runId: active.id,
+          status: 'cancelled',
+          detail: '用户取消了本次运行',
+        },
+        threadId,
+      );
+      if (active.pendingTool) {
+        await this.cancelDeferredTool?.(thread, active.pendingTool.ref).catch(() => undefined);
+      }
+    });
   }
 
   /**
@@ -1076,17 +1121,17 @@ export class AgentRuntime<C = unknown> {
     });
     const agentEvent = translateEvent(event);
     if (agentEvent) {
-      this.emit(threadId, agentEvent);
+      this.emit(threadId, agentEvent, event.seq);
     }
     return event;
   }
 
-  private emit(threadId: string, event: AgentEvent): void {
+  private emit(threadId: string, event: AgentEvent, seq?: number): void {
     const set = this.listeners.get(threadId);
     if (!set) return;
     for (const listener of set) {
       try {
-        listener(event);
+        (listener as (ev: AgentEvent, seq?: number) => void)(event, seq);
       } catch {
         // 订阅者异常不影响主流程
       }
@@ -1295,12 +1340,12 @@ export function reconstructMessages(events: ThreadEvent[]): ChatMessage[] {
         break;
       }
       case 'system_announce': {
-        // 后台主动汇报只在回合边界进入对话上下文，保证不破坏 OpenAI tool_call 配对，同时让用户紧接着的指代能被准确理解。
+        // 后台主动汇报只在回合边界进入对话上下文，保证不破坏 OpenAI tool_call 配对；
+        // 注意不要先 flush bufferedUsers，避免未应答的用户 steer 被后台汇报压在下方导致漏续跑。
         if (atBoundary()) {
           const title = typeof event.payload['title'] === 'string' ? event.payload['title'].trim() : '';
           const summary = typeof event.payload['summary'] === 'string' ? event.payload['summary'].trim() : '';
           if (title || summary) {
-            flushAtBoundary();
             messages.push({
               role: 'assistant',
               content: `[后台主动汇报] ${title}${title && summary ? '：' : ''}${summary}`,
@@ -1541,7 +1586,7 @@ function approvalsIndex(events: ThreadEvent[]): Map<string, string> {
 // 事件 → SSE 协议翻译（契约 5.2）
 // ----------------------------------------------------------------------
 
-function translateEvent(event: ThreadEvent): AgentEvent | null {
+export function translateEvent(event: ThreadEvent): AgentEvent | null {
   const p = event.payload;
   switch (event.type) {
     case 'user_message':

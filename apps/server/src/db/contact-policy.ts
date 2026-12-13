@@ -5,11 +5,21 @@ import type { Repository } from './types.js';
 const kind = 'CONTACT_PREFERENCE';
 // 同时覆盖历史导入及新来信。数据库先筛选候选，只有客户本人写的明确请求才会触发。
 export const optOutMarkers =
-  '退订|联系|来信|邮件|unsubscribe|contact|remove|stop|enviar|envie|cancelar|baja|désabonn|abmeld|schreiben|descadastr|hủy đăng ký';
+  '退订|停止|联系|来信|邮件|unsubscribe|contact|remove|stop|enviar|envie|cancelar|baja|désabonn|abmeld|schreiben|descadastr|hủy đăng ký';
 export function requestsNoContact(text: string) {
-  const own = text.split(/^(?:>+|On .+wrote:|From:|发件人[:：]|Em .+escreveu:|-+ *Original Message|--\s*$)/im, 1)[0]!.trim();
+  const own = text
+    .split(
+      /^(?:>+|On .+wrote:|Em .+escreveu:|Am .+schrieb:|Le .+a écrit\s*:|From:|De:|发件人[:：]|原始邮件[:：]?|-+ *Original Message|-+ *原始邮件|---+\s*$|___+\s*$|--\s*$)/im,
+      1,
+    )[0]!
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*>/.test(line))
+    .join('\n')
+    .trim();
   return (
-    /^(?:请)?(?:退订|unsubscribe(?: me)?|stop|cancelar|descadastrar|dar de baja|abmelden|hủy đăng ký)[.。!！\s]*$/iu.test(own) ||
+    /^(?:请)?[「"'“”«]?(?:退订|停止|unsubscribe(?: me)?|stop|cancelar|descadastrar|dar de baja|baja|abmelden|hủy đăng ký)[」"'“”».。!！\s]*$/iu.test(
+      own,
+    ) ||
     /(?:请勿|请不要|不要|别|停止)(?:再|继续)?(?:联系(?:我|我们)?|给(?:我|我们)?发(?:送)?邮件|发送邮件|来信)|(?:请帮我|我要|请)退订/u.test(
       own,
     ) ||

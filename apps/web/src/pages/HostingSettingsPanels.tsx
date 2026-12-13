@@ -8,13 +8,17 @@
 import { App } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import type {
-  AutopilotPolicy,
-  NotificationChannelConfig,
-  NotificationProvider,
-  SmtpDnsReport,
-  SmtpMailboxView,
-  SmtpSenderPoolView,
+import {
+  BUYER_SOURCE_TIER_LABELS,
+  type AutopilotMode,
+  type AutopilotPolicy,
+  type FullAutoReadiness,
+  type IntelligenceDataSourceStatus,
+  type NotificationChannelConfig,
+  type NotificationProvider,
+  type SmtpDnsReport,
+  type SmtpMailboxView,
+  type SmtpSenderPoolView,
 } from '@firefly/shared';
 import { apiRequest } from '../api/client';
 import { asArray, asString, isRecord, pick } from '../utils/parse';
@@ -26,14 +30,21 @@ import { AssessmentLinkageNote } from '../components/AssessmentLinkageNote';
 export function AutopilotPolicyTab({ companyId, isAdmin }: { companyId: string; isAdmin: boolean }) {
   const { message } = App.useApp();
   const [policy, setPolicy] = useState<AutopilotPolicy | null>(null);
+  const [readiness, setReadiness] = useState<FullAutoReadiness | null>(null);
   const [loadError, setLoadError] = useState('');
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
     setLoadError('');
     try {
-      const res = await apiRequest<{ policy: AutopilotPolicy }>(`/companies/${encodeURIComponent(companyId)}/autopilot/policy`);
-      setPolicy(res.policy);
+      const [policyRes, readinessRes] = await Promise.all([
+        apiRequest<{ policy: AutopilotPolicy }>(`/companies/${encodeURIComponent(companyId)}/autopilot/policy`),
+        apiRequest<{ readiness: FullAutoReadiness }>(`/companies/${encodeURIComponent(companyId)}/autonomy-readiness`).catch(() => ({
+          readiness: null,
+        })),
+      ]);
+      setPolicy(policyRes.policy);
+      setReadiness(readinessRes.readiness);
     } catch (err) {
       const msg = err instanceof Error ? err.message : '读取托管策略失败';
       setLoadError(msg);
@@ -45,9 +56,22 @@ export function AutopilotPolicyTab({ companyId, isAdmin }: { companyId: string; 
     void load();
   }, [load]);
 
+  const selectMode = (nextMode: AutopilotMode) => {
+    if (!policy || !isAdmin || busy) return;
+    if (nextMode === 'FULL_AUTOPILOT' && readiness && !readiness.eligibleForFullAuto) {
+      message.warning(readiness.headline);
+      return;
+    }
+    setPolicy({ ...policy, mode: nextMode });
+  };
+
   const save = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!policy || busy) return;
+    if (policy.mode === 'FULL_AUTOPILOT' && readiness && !readiness.eligibleForFullAuto) {
+      message.warning(readiness.headline);
+      return;
+    }
     setBusy(true);
     try {
       const res = await apiRequest<{ policy: AutopilotPolicy }>(`/companies/${encodeURIComponent(companyId)}/autopilot/policy`, {
@@ -56,6 +80,10 @@ export function AutopilotPolicyTab({ companyId, isAdmin }: { companyId: string; 
       });
       setPolicy(res.policy);
       message.success(res.policy.enabled ? '托管策略已保存并启用自动巡检' : '托管策略已保存');
+      const nextReadiness = await apiRequest<{ readiness: FullAutoReadiness }>(
+        `/companies/${encodeURIComponent(companyId)}/autonomy-readiness`,
+      ).catch(() => null);
+      if (nextReadiness) setReadiness(nextReadiness.readiness);
     } catch (err) {
       message.error(err instanceof Error ? err.message : '保存托管策略失败');
     } finally {
@@ -109,18 +137,128 @@ export function AutopilotPolicyTab({ companyId, isAdmin }: { companyId: string; 
           </label>
         </div>
 
+        <div className="hs-mode-cards" role="radiogroup" aria-label="托管模式选择">
+          <button
+            type="button"
+            role="radio"
+            aria-checked={policy.mode === 'SUPERVISED_BATCH'}
+            className={`hs-mode-card${policy.mode === 'SUPERVISED_BATCH' ? ' selected' : ''}`}
+            disabled={!isAdmin || busy}
+            onClick={() => selectMode('SUPERVISED_BATCH')}
+          >
+            <div className="hs-mode-card-head">
+              <strong>半自动 · 人工批示（稳健）</strong>
+              <span className={policy.mode === 'SUPERVISED_BATCH' ? 'ap-tag ap-tag-ok' : 'ap-tag'}>
+                {policy.mode === 'SUPERVISED_BATCH' ? '当前已选' : '随时可切'}
+              </span>
+            </div>
+            <p>
+              {readiness?.modeComparison.semiAutoSummary ??
+                'AI 后台自动找买家、补邮箱、收信分诊并拟好开发信与报价草稿，汇总到「今日批示包」等你一键确认后发出。'}
+            </p>
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={policy.mode === 'FULL_AUTOPILOT'}
+            className={`hs-mode-card${policy.mode === 'FULL_AUTOPILOT' ? ' selected' : ''}${readiness && !readiness.eligibleForFullAuto ? ' locked' : ''}`}
+            disabled={!isAdmin || busy}
+            onClick={() => selectMode('FULL_AUTOPILOT')}
+          >
+            <div className="hs-mode-card-head">
+              <strong>全自动托管（达标解锁）</strong>
+              <span
+                className={
+                  policy.mode === 'FULL_AUTOPILOT' ? 'ap-tag ap-tag-ok' : readiness?.eligibleForFullAuto ? 'ap-tag ap-tag-ok' : 'ap-tag'
+                }
+              >
+                {policy.mode === 'FULL_AUTOPILOT'
+                  ? '当前已选'
+                  : readiness?.eligibleForFullAuto
+                    ? `已就绪 ${readiness.score}%`
+                    : `待解锁 · ${readiness?.score ?? 0}%`}
+              </span>
+            </div>
+            <p>
+              {readiness?.modeComparison.fullAutoSummary ??
+                '资料齐备后，AI 按买家当地工作时段自动发出常规开发信与多步跟进；高意向询盘、正式报价与 VIP 客户始终由您拍板。'}
+            </p>
+          </button>
+        </div>
+
+        {readiness ? (
+          <div className="hs-readiness-box">
+            <div className="hs-readiness-head">
+              <strong>全自动就绪度体检（{readiness.score}%）</strong>
+              <span>{readiness.headline}</span>
+            </div>
+            <ul className="ap-check-grid">
+              {readiness.checks.map((item) => (
+                <li key={item.key} className="ap-check-item">
+                  <span
+                    className={`ap-dot ${item.passed ? 'ap-dot-on' : item.requiredForFullAuto ? 'ap-dot-warn' : ''}`}
+                    aria-hidden="true"
+                  />
+                  <div className="ap-check-body">
+                    <div className="ap-check-title">
+                      <strong>{item.label}</strong>
+                      <span className="ap-tag">{item.passed ? '已就绪' : item.requiredForFullAuto ? '全自动必需' : '建议补齐'}</span>
+                    </div>
+                    <p>{item.summary}</p>
+                  </div>
+                  {!item.passed ? (
+                    <Link className="rg-btn rg-btn-sm" to={item.fixRoute}>
+                      {item.fixLabel}
+                    </Link>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+            {readiness.conflicts.length > 0 ? (
+              <div className="ap-conflict-block">
+                <div className="ap-conflict-head">
+                  <strong>跨档案口径冲突（{readiness.conflicts.length} 项）</strong>
+                  <span>处理高危冲突后即可解锁全自动，避免 AI 引用到互相矛盾的口径。</span>
+                </div>
+                <ul className="ap-conflict-list">
+                  {readiness.conflicts.map((conflict) => (
+                    <li key={conflict.id} className={`ap-conflict-row severity-${conflict.severity.toLowerCase()}`}>
+                      <div className="ap-conflict-body">
+                        <div className="ap-conflict-title">
+                          <span className={conflict.severity === 'HIGH' ? 'ap-tag ap-tag-redline' : 'ap-tag'}>
+                            {conflict.severity === 'HIGH' ? '高危阻断' : '口径提示'}
+                          </span>
+                          <strong>{conflict.title}</strong>
+                        </div>
+                        <p>{conflict.detail}</p>
+                      </div>
+                      <Link className="rg-btn rg-btn-sm" to={conflict.fixRoute}>
+                        去核对
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+            <div className="ap-guardrail-strip">
+              <strong>永远由人拍板的 3 条底线：</strong>
+              <ul>
+                {readiness.modeComparison.alwaysHumanGuardrails.map((item, idx) => (
+                  <li key={idx}>{item}</li>
+                ))}
+              </ul>
+            </div>
+            {readiness.capacityCap && readiness.capacityCap < policy.dailySendCap ? (
+              <p className="hs-cap-note">
+                当前外贸能力评估产能护栏已生效：每日实际发信量会自动限速在 <strong>{readiness.capacityCap} 封/天</strong>
+                （低于上方设定的 {policy.dailySendCap} 封/天），如需调整请前往{' '}
+                <Link to={`/assessment?company=${encodeURIComponent(companyId)}`}>外贸能力评估</Link>。
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+
         <div className="hs-form-grid">
-          <label className="hs-field">
-            <span>托管自治等级</span>
-            <select
-              value={policy.mode}
-              disabled={!isAdmin || busy}
-              onChange={(e) => setPolicy({ ...policy, mode: e.target.value as AutopilotPolicy['mode'] })}
-            >
-              <option value="SUPERVISED_BATCH">稳健批示（推荐：每日一键批量放行）</option>
-              <option value="FULL_AUTOPILOT">全自动外发（达标自动发，仅询盘与异常拦截）</option>
-            </select>
-          </label>
           <label className="hs-field">
             <span>巡检间隔（分钟）</span>
             <input
@@ -234,7 +372,95 @@ export function AutopilotPolicyTab({ companyId, isAdmin }: { companyId: string; 
               <small>客户明确询盘、要求报价或商务谈判时，始终拦截并交由您亲自拍板。</small>
             </span>
           </label>
+          <label className="hs-check-row">
+            <input
+              type="checkbox"
+              checked={policy.autoRefreshCustomerIntel ?? true}
+              disabled={!isAdmin || busy}
+              onChange={(e) => setPolicy({ ...policy, autoRefreshCustomerIntel: e.target.checked })}
+            />
+            <span>
+              按分层周期自动刷新潜在客户权威情报档案（T1 法人/招采 + T2 官网/邮局体检 + T4 公开新闻）
+              <small>新客入池与首封外发前自动快检；检出企业注销、域名无 MX 或新招标动态时主动预警并拦截风险直发。</small>
+            </span>
+          </label>
         </div>
+
+        {(policy.autoRefreshCustomerIntel ?? true) ? (
+          <div className="hs-form-grid" style={{ marginTop: 10 }}>
+            <label className="hs-field">
+              <span>VIP / 跟进中客户保鲜周期（天）</span>
+              <input
+                type="number"
+                min={1}
+                max={30}
+                value={policy.intelCadenceDays?.vip ?? 7}
+                disabled={!isAdmin || busy}
+                onChange={(e) =>
+                  setPolicy({
+                    ...policy,
+                    intelCadenceDays: {
+                      vip: Math.max(1, Number(e.target.value) || 7),
+                      active: policy.intelCadenceDays?.active ?? 14,
+                      dormant: policy.intelCadenceDays?.dormant ?? 30,
+                    },
+                  })
+                }
+              />
+            </label>
+            <label className="hs-field">
+              <span>待开发客户保鲜周期（天）</span>
+              <input
+                type="number"
+                min={1}
+                max={60}
+                value={policy.intelCadenceDays?.active ?? 14}
+                disabled={!isAdmin || busy}
+                onChange={(e) =>
+                  setPolicy({
+                    ...policy,
+                    intelCadenceDays: {
+                      vip: policy.intelCadenceDays?.vip ?? 7,
+                      active: Math.max(1, Number(e.target.value) || 14),
+                      dormant: policy.intelCadenceDays?.dormant ?? 30,
+                    },
+                  })
+                }
+              />
+            </label>
+            <label className="hs-field">
+              <span>休眠客户保鲜周期（天）</span>
+              <input
+                type="number"
+                min={7}
+                max={180}
+                value={policy.intelCadenceDays?.dormant ?? 30}
+                disabled={!isAdmin || busy}
+                onChange={(e) =>
+                  setPolicy({
+                    ...policy,
+                    intelCadenceDays: {
+                      vip: policy.intelCadenceDays?.vip ?? 7,
+                      active: policy.intelCadenceDays?.active ?? 14,
+                      dormant: Math.max(7, Number(e.target.value) || 30),
+                    },
+                  })
+                }
+              />
+            </label>
+            <label className="hs-field">
+              <span>每日自动刷新上限（家）</span>
+              <input
+                type="number"
+                min={0}
+                max={50}
+                value={policy.dailyIntelRefreshCap ?? 10}
+                disabled={!isAdmin || busy}
+                onChange={(e) => setPolicy({ ...policy, dailyIntelRefreshCap: Math.max(0, Number(e.target.value) || 0) })}
+              />
+            </label>
+          </div>
+        ) : null}
       </section>
 
       <section className="hs-block">
@@ -315,7 +541,7 @@ export function AutopilotPolicyTab({ companyId, isAdmin }: { companyId: string; 
           </label>
         </div>
         {isAdmin ? (
-          <div className="hs-footer">
+          <div className="hs-footer hs-footer-sticky">
             <button type="submit" className="rg-btn rg-btn-primary" disabled={busy}>
               {busy ? '正在保存…' : '保存托管策略'}
             </button>
@@ -509,78 +735,80 @@ export function QuickProfileConfirmTab({ companyId, canReview }: { companyId: st
         ) : claims.length === 0 ? (
           <p className="settings-note">尚未提取企业事实。请先在对话中上传产品目录、规格书或公司简介 ZIP 包。</p>
         ) : (
-          <table className="hs-table">
-            <thead>
-              <tr>
-                <th style={{ width: 42 }}>选</th>
-                <th>产品 / 类别</th>
-                <th>事实内容与原文摘录</th>
-                <th>状态</th>
-                <th style={{ width: 200 }}>海外英文检索词（选填）</th>
-              </tr>
-            </thead>
-            <tbody>
-              {claims.slice(0, 60).map((c) => {
-                const isPending = ['DRAFT', 'PENDING'].includes(c.status);
-                return (
-                  <tr key={c.id}>
-                    <td>
-                      {isPending && canReview ? (
-                        <input
-                          type="checkbox"
-                          checked={selectedIds.has(c.id)}
-                          onChange={(e) => {
-                            const next = new Set(selectedIds);
-                            if (e.target.checked) next.add(c.id);
-                            else next.delete(c.id);
-                            setSelectedIds(next);
-                          }}
-                        />
-                      ) : null}
-                    </td>
-                    <td>
-                      <strong>{c.product || '企业通用'}</strong>
-                      <div style={{ fontSize: 11.5, color: 'var(--muted)' }}>
-                        {claimCategoryZh(c.category)}
-                        {c.sensitive ? ' · 仅限内部' : ''}
-                      </div>
-                    </td>
-                    <td>
-                      <div>{c.claimText}</div>
-                      {c.excerpt ? (
-                        <div style={{ fontSize: 11.5, color: 'var(--muted)', marginTop: 2 }}>{c.excerpt.slice(0, 120)}</div>
-                      ) : null}
-                    </td>
-                    <td>
-                      <span
-                        className={
-                          c.status === 'APPROVED' ? 'ap-tag ap-tag-ok' : c.status === 'REJECTED' ? 'ap-tag ap-tag-redline' : 'ap-tag'
-                        }
-                      >
-                        {c.status === 'APPROVED' ? '已核准' : c.status === 'REJECTED' ? '已驳回' : '待复核'}
-                      </span>
-                    </td>
-                    <td>
-                      {canReview && !c.sensitive && (c.status === 'APPROVED' || selectedIds.has(c.id)) ? (
-                        <input
-                          className="hs-inline-input"
-                          placeholder="如 tempered glass insulator"
-                          value={terms[c.id] ?? ''}
-                          onChange={(e) => setTerms({ ...terms, [c.id]: e.target.value })}
-                        />
-                      ) : (
-                        <span style={{ color: 'var(--muted)', fontSize: 12 }}>—</span>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+          <div className="hs-table-wrap">
+            <table className="hs-table">
+              <thead>
+                <tr>
+                  <th style={{ width: 42 }}>选</th>
+                  <th>产品 / 类别</th>
+                  <th>事实内容与原文摘录</th>
+                  <th>状态</th>
+                  <th style={{ width: 200 }}>海外英文检索词（选填）</th>
+                </tr>
+              </thead>
+              <tbody>
+                {claims.slice(0, 60).map((c) => {
+                  const isPending = ['DRAFT', 'PENDING'].includes(c.status);
+                  return (
+                    <tr key={c.id}>
+                      <td>
+                        {isPending && canReview ? (
+                          <input
+                            type="checkbox"
+                            checked={selectedIds.has(c.id)}
+                            onChange={(e) => {
+                              const next = new Set(selectedIds);
+                              if (e.target.checked) next.add(c.id);
+                              else next.delete(c.id);
+                              setSelectedIds(next);
+                            }}
+                          />
+                        ) : null}
+                      </td>
+                      <td>
+                        <strong>{c.product || '企业通用'}</strong>
+                        <div style={{ fontSize: 11.5, color: 'var(--muted)' }}>
+                          {claimCategoryZh(c.category)}
+                          {c.sensitive ? ' · 仅限内部' : ''}
+                        </div>
+                      </td>
+                      <td>
+                        <div>{c.claimText}</div>
+                        {c.excerpt ? (
+                          <div style={{ fontSize: 11.5, color: 'var(--muted)', marginTop: 2 }}>{c.excerpt.slice(0, 120)}</div>
+                        ) : null}
+                      </td>
+                      <td>
+                        <span
+                          className={
+                            c.status === 'APPROVED' ? 'ap-tag ap-tag-ok' : c.status === 'REJECTED' ? 'ap-tag ap-tag-redline' : 'ap-tag'
+                          }
+                        >
+                          {c.status === 'APPROVED' ? '已核准' : c.status === 'REJECTED' ? '已驳回' : '待复核'}
+                        </span>
+                      </td>
+                      <td>
+                        {canReview && !c.sensitive && (c.status === 'APPROVED' || selectedIds.has(c.id)) ? (
+                          <input
+                            className="hs-inline-input"
+                            placeholder="如 tempered glass insulator"
+                            value={terms[c.id] ?? ''}
+                            onChange={(e) => setTerms({ ...terms, [c.id]: e.target.value })}
+                          />
+                        ) : (
+                          <span style={{ color: 'var(--muted)', fontSize: 12 }}>—</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         )}
 
         {canReview && (selectedIds.size > 0 || Object.values(terms).some((v) => v.trim())) ? (
-          <div className="hs-footer">
+          <div className="hs-footer hs-footer-sticky">
             <button type="button" className="ap-seal-btn" disabled={busy} onClick={() => void submitQuickConfirm()}>
               {busy ? '正在确认…' : `一键确认企业档案（批核 ${selectedIds.size} 条）`}
             </button>
@@ -1330,14 +1558,21 @@ const PROVIDER_PLACEHOLDERS: Record<NotificationProvider, string> = {
 export function NotificationsAndDataTab({ companyId, isAdmin }: { companyId: string; isAdmin: boolean }) {
   const { message } = App.useApp();
   const [config, setConfig] = useState<NotificationChannelConfig | null>(null);
+  const [intelSources, setIntelSources] = useState<IntelligenceDataSourceStatus[]>([]);
   const [loadError, setLoadError] = useState('');
   const [busy, setBusy] = useState<'save' | 'test' | null>(null);
 
   const loadConfig = useCallback(async () => {
     setLoadError('');
     try {
-      const res = await apiRequest<{ config: NotificationChannelConfig }>(`/companies/${encodeURIComponent(companyId)}/notifications`);
-      setConfig(res.config);
+      const [notifRes, srcRes] = await Promise.all([
+        apiRequest<{ config: NotificationChannelConfig }>(`/companies/${encodeURIComponent(companyId)}/notifications`),
+        apiRequest<{ sources: IntelligenceDataSourceStatus[] }>(`/companies/${encodeURIComponent(companyId)}/intelligence/sources`).catch(
+          () => ({ sources: [] }),
+        ),
+      ]);
+      setConfig(notifRes.config);
+      setIntelSources(srcRes.sources ?? []);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : '读取推送通知配置失败');
     }
@@ -1512,6 +1747,58 @@ export function NotificationsAndDataTab({ companyId, isAdmin }: { companyId: str
           ) : null}
         </form>
       </section>
+
+      {intelSources.length > 0 ? (
+        <section className="hs-block">
+          <div className="hs-block-head">
+            <div>
+              <h2>潜在客户权威数据源矩阵（T1–T4）</h2>
+              <p>
+                内置 {intelSources.filter((s) => !s.requiresKey).length} 项免 Key 全球权威官方与一手数据源开箱即用；另有{' '}
+                {intelSources.filter((s) => s.requiresKey).length} 项可插拔商业/专业官方数据源，配置对应环境变量后自动生效。
+              </p>
+            </div>
+          </div>
+          <div className="aid-table-wrap">
+            <table className="aid-table">
+              <thead>
+                <tr>
+                  <th>权威等级</th>
+                  <th>数据源名称</th>
+                  <th>覆盖范围与核验能力</th>
+                  <th>当前状态</th>
+                </tr>
+              </thead>
+              <tbody>
+                {intelSources.map((src) => (
+                  <tr key={src.key}>
+                    <td>
+                      <span
+                        className={`aid-badge ${src.tier === 'T1_OFFICIAL' ? 'aid-badge-indigo' : src.tier === 'T2_FIRST_PARTY' ? 'aid-badge-ok' : ''}`}
+                      >
+                        {BUYER_SOURCE_TIER_LABELS[src.tier]}
+                      </span>
+                    </td>
+                    <td>
+                      <strong>{src.name}</strong>
+                      {src.requiresKey && !src.configured ? <div className="hs-sub-cell">需由系统管理员在服务端接入授权密钥</div> : null}
+                    </td>
+                    <td>
+                      <div>{src.coverage}</div>
+                      <div className="hs-sub-cell">{src.description}</div>
+                    </td>
+                    <td>
+                      <span className={`aid-badge ${src.configured ? 'aid-badge-ok' : ''}`}>
+                        {src.configured ? (src.requiresKey ? '已接入 · 生效中' : '已启用 · 免 Key') : '可插槽扩展'}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : null}
     </div>
   );
 }

@@ -233,6 +233,7 @@ export type Claim = {
   claimText: string;
   confidence: number;
   sensitive: boolean;
+  locked?: boolean;
   status: string;
   createdAt: string;
   evidenceSourceId?: string;
@@ -242,6 +243,15 @@ export type Claim = {
   evidenceOrdinal?: number;
   expiresOn?: string;
   inheritedFrom?: string;
+};
+
+export type UpdateClaimInput = {
+  claimText?: string;
+  category?: string;
+  product?: string | null;
+  sensitive?: boolean;
+  locked?: boolean;
+  status?: 'APPROVED' | 'REJECTED' | 'DRAFT';
 };
 
 export type CreateClaimInput = {
@@ -569,7 +579,11 @@ export type IntakeRowInput = {
   role?: string;
   email?: string;
   source?: string;
+  sourceType?: 'OWN' | 'DISCOVERY';
   note?: string;
+  linkedProducts?: string[];
+  aiDemandReason?: string;
+  aiOutreachAngle?: string;
   ownerUserId?: string;
 };
 
@@ -1328,6 +1342,7 @@ export interface Repository {
   listCompanyClaims(principal: Principal, companyId: string): Promise<Claim[]>;
   listClaims(principal: Principal, profileVersionId: string): Promise<Claim[]>;
   decideClaim(principal: Principal, claimId: string, decision: string, comment?: string, companyId?: string): Promise<Claim | null>;
+  updateClaim(principal: Principal, companyId: string, claimId: string, patch: UpdateClaimInput): Promise<Claim | null>;
 
   // ---- 市场分析 ----
   createMarketAnalysis(

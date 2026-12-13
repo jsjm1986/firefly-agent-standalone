@@ -46,7 +46,7 @@ export function buildDocumentHtml(doc: TradeDocument, version: QuoteVersionSnaps
   return [
     '<!doctype html><meta charset="utf-8">',
     `<title>${esc(DOC_TYPE_EN[type] ?? type)}</title>`,
-    '<style>body{font:16px/1.6 system-ui,sans-serif;max-width:840px;margin:60px auto;padding:20px;color:#1b2925}h1{color:#245d50}td,th{padding:9px;text-align:left;border-bottom:1px solid #ddd}table{width:100%}</style>',
+    '<style>body{font:16px/1.6 system-ui,sans-serif;max-width:840px;margin:60px auto;padding:20px;color:#1d1e22}h1{color:#2f3e8f}td,th{padding:9px;text-align:left;border-bottom:1px solid #ddd}table{width:100%}</style>',
     `<small>${q.simulation ? 'EXERCISE · ' : ''}DRAFT</small>`,
     `<h1>${esc(DOC_TYPE_EN[type] ?? type)}</h1>`,
     list('Document', doc.id),

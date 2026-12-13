@@ -16,15 +16,24 @@ export function sameFactSlot(a: CreateClaimInput, b: CreateClaimInput): boolean 
 export function inheritedReview(prior: Claim[], claim: CreateClaimInput): Claim | undefined {
   const key = textKey(claim);
   const previous = prior.find((item) => textKey(item) === key);
-  return previous &&
+  if (
+    previous &&
     ['APPROVED', 'REJECTED'].includes(previous.status) &&
     previous.evidenceSourceId === claim.evidenceSourceId &&
     previous.evidenceExcerpt === claim.evidenceExcerpt &&
     previous.expiresOn === claim.expiresOn &&
     slotKey(previous) === slotKey(claim) &&
     previous.sensitive === claim.sensitive
-    ? previous
-    : undefined;
+  ) {
+    return previous;
+  }
+  // 人工锁定的事实优先按同槽位（factKey）继承，防止重跑画像因模型换词而丢失核准或锁定
+  const slot = slotKey(claim);
+  if (slot) {
+    const lockedMatch = prior.find((item) => item.locked && slotKey(item) === slot);
+    if (lockedMatch) return lockedMatch;
+  }
+  return undefined;
 }
 
 /** 输入按画像版本从新到旧排序。草稿保留既有可用事实，确认后的同一事实可被更新或撤回。 */
@@ -88,13 +97,25 @@ export async function loadBusinessClaims(
 }
 
 function linkedProducts(customer: Customer): string[] {
+  const out: string[] = [];
   const origins = customer.profile['researchOrigins'];
-  if (!Array.isArray(origins)) return [];
-  return origins.flatMap((entry) =>
-    entry && typeof entry === 'object' && typeof entry.product === 'string' && entry.product.trim()
-      ? [normalizedFactText(entry.product)]
-      : [],
-  );
+  if (Array.isArray(origins)) {
+    for (const entry of origins) {
+      if (entry && typeof entry === 'object' && typeof (entry as Record<string, unknown>)['product'] === 'string') {
+        const prod = String((entry as Record<string, unknown>)['product']).trim();
+        if (prod) out.push(normalizedFactText(prod));
+      }
+    }
+  }
+  for (const key of ['linkedProducts', 'aiLinkedProducts'] as const) {
+    const list = customer.profile[key];
+    if (Array.isArray(list)) {
+      for (const item of list) {
+        if (typeof item === 'string' && item.trim()) out.push(normalizedFactText(item));
+      }
+    }
+  }
+  return [...new Set(out)];
 }
 
 export function claimsForCustomer(claims: Claim[], customer: Customer, requestedProduct?: string): Claim[] {

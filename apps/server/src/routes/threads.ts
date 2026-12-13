@@ -16,8 +16,8 @@ import { assertCurrentClaimBasis, changedBusinessBasis, factsFingerprint, loadBu
 import { randomUUID, createHash } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { AppError, validateUiBlock, type AgentEvent, type UiBlock } from '@firefly/shared';
-import type { AgentRuntime, HarnessStore, Thread, ThreadCategory, ThreadKind } from '@firefly/harness';
+import { AppError, validateUiBlock, type AgentEvent, type Principal, type UiBlock } from '@firefly/shared';
+import { translateEvent, type AgentRuntime, type HarnessStore, type Thread, type ThreadCategory, type ThreadKind } from '@firefly/harness';
 import { assertDraftMutable, assertFollowUpCompletable, consumeQuota, type ModelGateway } from '@firefly/domain';
 import type { Repository, OutreachDraft, ReplyDraft } from '../db/types.js';
 import { pageReference } from '../workflows/page-reference.js';
@@ -80,7 +80,7 @@ export type UiActionBody = {
   payload: Record<string, unknown>;
 };
 export type BlockUpdate = { block: UiBlock; replaceBlockId?: string };
-export type HandlerResult = { message: string; updates?: BlockUpdate[]; data?: unknown };
+export type HandlerResult = { message: string; updates?: BlockUpdate[]; data?: unknown; followUpMessage?: string };
 export type HandlerInput = {
   body: UiActionBody;
   principal: { tenantId: string; userId: string; email: string; role: 'OWNER' | 'ADMIN' | 'OPERATOR' | 'REVIEWER' | 'VIEWER' };
@@ -640,6 +640,157 @@ function handlers(ctx: ThreadRoutesContext): Record<string, UiHandler> {
       };
     },
 
+    // 通用动态 AI2UI 交互回流闭环：允许任意跨行业 SchemaForm / ActionBar / ComparisonMatrix / EditableTable
+    // 将用户确认的结构化数据落盘留痕后，直接驱动 Agent 继续执行后续业务流程。
+    'agent-form-submit': async (input) => {
+      const raw = input.body.payload ?? {};
+      const title = (str(raw['formTitle']) || str(raw['topic']) || '结构化信息确认').slice(0, 80);
+      const nextInstruction = str(raw['nextInstruction']).slice(0, 300);
+      const fieldLabels =
+        typeof raw['fieldLabels'] === 'object' && raw['fieldLabels'] !== null && !Array.isArray(raw['fieldLabels'])
+          ? (raw['fieldLabels'] as Record<string, unknown>)
+          : {};
+      const metaKeys = new Set(['formTitle', 'fieldLabels', 'topic', 'nextInstruction', 'companyId', 'customerId', 'threadId', 'draftId']);
+      const entries: Array<{ key: string; label: string; value: string }> = [];
+      for (const [k, v] of Object.entries(raw)) {
+        if (metaKeys.has(k) || v === undefined || v === null) continue;
+        const formatted = Array.isArray(v)
+          ? v
+              .map((item) => String(item))
+              .filter(Boolean)
+              .join('、')
+          : typeof v === 'boolean'
+            ? v
+              ? '是'
+              : '否'
+            : typeof v === 'object'
+              ? JSON.stringify(v)
+              : String(v).trim();
+        if (!formatted) continue;
+        const label = typeof fieldLabels[k] === 'string' && fieldLabels[k].trim() ? fieldLabels[k].trim() : k;
+        entries.push({ key: k, label: label.slice(0, 48), value: formatted.slice(0, 500) });
+        if (entries.length >= 20) break;
+      }
+      if (entries.length === 0) {
+        throw new AppError(400, 'EMPTY_FORM_SUBMISSION', '请至少填写一项有效内容后再提交');
+      }
+      await ctx.repository.appendAudit(input.principal, {
+        action: 'UI_ACTION_AGENT_FORM_SUBMITTED',
+        entityType: 'thread',
+        entityId: input.thread?.id ?? input.body.threadId ?? null,
+        after: { title, fieldCount: entries.length, fields: Object.fromEntries(entries.map((e) => [e.key, e.value])) },
+      });
+      const receiptBlock = uiBlock(
+        'KeyValueGrid',
+        {
+          title: `已提交 · ${title}`,
+          columns: entries.length >= 4 ? 2 : 1,
+          items: entries.slice(0, 12).map((e) => ({ label: e.label, value: e.value })),
+        },
+        '展示用户已确认提交的结构化表单回执',
+      );
+      const lines = [
+        `我已完成「${title}」表单确认，提交内容如下：`,
+        ...entries.map((e) => `- ${e.label}：${e.value}`),
+        nextInstruction ? `请按以下目标继续：${nextInstruction}` : '请基于以上已确认信息继续推进下一步工作。',
+      ];
+      return {
+        message: `已提交「${title}」，助手正在接续处理`,
+        updates: [{ block: receiptBlock, ...(input.body.blockId ? { replaceBlockId: input.body.blockId } : {}) }],
+        data: { title, entries },
+        followUpMessage: lines.join('\n').slice(0, 6000),
+      };
+    },
+
+    'agent-choice': async (input) => {
+      const raw = input.body.payload ?? {};
+      const choiceLabel = (str(raw['choiceLabel']) || str(raw['label']) || str(raw['choiceKey'])).slice(0, 120);
+      if (!choiceLabel) {
+        throw new AppError(400, 'INVALID_CHOICE', '缺少已选择的方案名称');
+      }
+      const topic = str(raw['topic']).slice(0, 80);
+      const choiceKey = str(raw['choiceKey']).slice(0, 64);
+      const summary = str(raw['summary']).slice(0, 300);
+      const nextInstruction = str(raw['nextInstruction']).slice(0, 400);
+      await ctx.repository.appendAudit(input.principal, {
+        action: 'UI_ACTION_AGENT_CHOICE_SELECTED',
+        entityType: 'thread',
+        entityId: input.thread?.id ?? input.body.threadId ?? null,
+        after: { topic, choiceKey, choiceLabel },
+      });
+      const receiptNotice = successNotice(
+        topic ? `已选定 · ${topic}` : '已选定方案',
+        `您已选择「${choiceLabel}」${summary ? `（${summary}）` : ''}，助手正在按此方案继续执行。`,
+      );
+      const lines = [
+        topic
+          ? `关于「${topic}」，我决定采用：「${choiceLabel}」${choiceKey ? `（${choiceKey}）` : ''}。`
+          : `我决定采用：「${choiceLabel}」。`,
+        ...(summary ? [`方案摘要：${summary}`] : []),
+        nextInstruction || '请严格按此选定方案立即推进下一步并给出结果。',
+      ];
+      return {
+        message: `已选定「${choiceLabel}」`,
+        updates: [{ block: receiptNotice }],
+        data: { topic, choiceKey, choiceLabel },
+        followUpMessage: lines.join('\n').slice(0, 4000),
+      };
+    },
+
+    'agent-table-submit': async (input) => {
+      const parsed = z
+        .object({
+          title: z.string().trim().min(1).max(100).optional(),
+          nextInstruction: z.string().trim().max(400).optional(),
+          columns: z
+            .array(z.object({ key: z.string().min(1).max(64), title: z.string().min(1).max(64) }))
+            .min(1)
+            .max(8),
+          rows: z
+            .array(z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()])))
+            .min(1)
+            .max(30),
+        })
+        .parse(input.body.payload);
+      const title = parsed.title || '结构化表格确认';
+      await ctx.repository.appendAudit(input.principal, {
+        action: 'UI_ACTION_AGENT_TABLE_SUBMITTED',
+        entityType: 'thread',
+        entityId: input.thread?.id ?? input.body.threadId ?? null,
+        after: { title, rowCount: parsed.rows.length, columnCount: parsed.columns.length },
+      });
+      const snapshotBlock = uiBlock(
+        'DataTable',
+        {
+          title: `已确认 · ${title}（${parsed.rows.length} 行）`,
+          columns: parsed.columns,
+          rows: parsed.rows,
+        },
+        '展示用户已核对确认的表格快照',
+      );
+      const rowSummaries = parsed.rows.slice(0, 20).map((row, idx) => {
+        const pairs = parsed.columns
+          .map((col) => {
+            const v = row[col.key];
+            const txt = v === null || v === undefined || v === '' ? '—' : typeof v === 'boolean' ? (v ? '是' : '否') : String(v);
+            return `${col.title}=${txt}`;
+          })
+          .join('，');
+        return `${idx + 1}. ${pairs}`;
+      });
+      const lines = [
+        `我已核对并提交「${title}」（共 ${parsed.rows.length} 行）：`,
+        ...rowSummaries,
+        parsed.nextInstruction || '请严格按我确认后的表格数据继续处理下一步。',
+      ];
+      return {
+        message: `已提交「${title}」（${parsed.rows.length} 行），助手正在接续处理`,
+        updates: [{ block: snapshotBlock, ...(input.body.blockId ? { replaceBlockId: input.body.blockId } : {}) }],
+        data: { title, rowCount: parsed.rows.length, rows: parsed.rows },
+        followUpMessage: lines.join('\n').slice(0, 7500),
+      };
+    },
+
     'mark-executed': async (input) => {
       const data = await recordExternalDelivery(
         ctx.repository,
@@ -808,11 +959,23 @@ export async function registerThreadRoutes(app: FastifyInstance, ctx: ThreadRout
     }
   };
 
+  const ROLE_RANK: Record<string, number> = { OWNER: 4, ADMIN: 3, OPERATOR: 2, REVIEWER: 1, VIEWER: 0 };
+  const assertThreadWriteAuthority = async (caller: Principal, thread: Thread): Promise<void> => {
+    if (thread.userId === caller.userId) return;
+    const members = await ctx.repository.listTenantMembers(caller);
+    const owner = members.find((m) => m.id === thread.userId);
+    const callerRank = ROLE_RANK[caller.role] ?? 0;
+    const ownerRank = owner ? (ROLE_RANK[owner.role] ?? 4) : 4;
+    if (callerRank < ownerRank) {
+      throw new AppError(403, 'FORBIDDEN', '当前成员权限低于该会话发起人，请新建自己的会话继续操作');
+    }
+  };
+
   app.get('/api/v1/threads', { preHandler: authenticate }, async (request) => ({
     threads: await ctx.runtime.listThreads({ tenantId: request.user.tenantId }),
   }));
 
-  app.post('/api/v1/threads', { preHandler: authenticate }, async (request, reply) => {
+  app.post('/api/v1/threads', { preHandler: requireRole(...writeRoles) }, async (request, reply) => {
     const body = z
       .object({
         title: z.string().trim().min(1).max(120).optional(),
@@ -832,7 +995,10 @@ export async function registerThreadRoutes(app: FastifyInstance, ctx: ThreadRout
 
     if (body.reuse) {
       const existing = await ctx.runtime.listThreads({ tenantId: request.user.tenantId });
-      const activeSameScope = existing.filter((t) => t.status === 'active' && (company ? t.companyId === company.id : !t.companyId));
+      // 只复用当前登录成员本人名下的活跃会话，避免低权限成员复用高权限成员的会话导致越权执行
+      const activeSameScope = existing.filter(
+        (t) => t.status === 'active' && t.userId === request.user.userId && (company ? t.companyId === company.id : !t.companyId),
+      );
 
       if (inferredKind === 'page_assist') {
         const candidates = activeSameScope.filter(
@@ -1013,18 +1179,20 @@ export async function registerThreadRoutes(app: FastifyInstance, ctx: ThreadRout
     const body = z
       .object({ content: z.string().trim().min(1, '请输入消息内容').max(20_000), page: pageReferenceSchema.optional() })
       .parse(request.body);
-    await bindDefaultCompany(ctx, request.user, threadId);
     const currentThread = await requireThread(ctx, threadId, request.user.tenantId);
-    const reference = body.page ? await pageReference(ctx.repository, request.user, currentThread.companyId, body.page) : undefined;
+    await assertThreadWriteAuthority(request.user, currentThread);
+    await bindDefaultCompany(ctx, request.user, threadId);
+    const refreshedThread = (await ctx.runtime.getThread(threadId)) ?? currentThread;
+    const reference = body.page ? await pageReference(ctx.repository, request.user, refreshedThread.companyId, body.page) : undefined;
     const result = await ctx.runtime.postMessage(threadId, body.content, reference);
     if (ctx.harnessStore) {
       const category = inferThreadCategory(body.content);
       const patch: Partial<Pick<Thread, 'title' | 'category'>> = {};
-      if (currentThread.kind !== 'page_assist') {
-        if (isGenericTitle(currentThread.title)) {
-          patch.title = currentThread.kind === 'main' ? '外贸主对话' : deriveAutoTitle(body.content);
+      if (refreshedThread.kind !== 'page_assist') {
+        if (isGenericTitle(refreshedThread.title)) {
+          patch.title = refreshedThread.kind === 'main' ? '外贸主对话' : deriveAutoTitle(body.content);
         }
-        if (category !== 'general' || !currentThread.category) {
+        if (category !== 'general' || !refreshedThread.category) {
           patch.category = category;
         }
       }
@@ -1038,13 +1206,16 @@ export async function registerThreadRoutes(app: FastifyInstance, ctx: ThreadRout
   app.post('/api/v1/threads/:threadId/steer', { preHandler: requireRole(...writeRoles) }, async (request) => {
     const { threadId } = z.object({ threadId: z.string().uuid() }).parse(request.params);
     const body = z.object({ content: z.string().trim().min(1).max(20_000) }).parse(request.body);
+    const thread = await requireThread(ctx, threadId, request.user.tenantId);
+    await assertThreadWriteAuthority(request.user, thread);
     await bindDefaultCompany(ctx, request.user, threadId);
     return ctx.runtime.steer(threadId, body.content);
   });
 
   app.post('/api/v1/threads/:threadId/cancel', { preHandler: requireRole(...writeRoles) }, async (request) => {
     const { threadId } = z.object({ threadId: z.string().uuid() }).parse(request.params);
-    await requireThread(ctx, threadId, request.user.tenantId);
+    const thread = await requireThread(ctx, threadId, request.user.tenantId);
+    await assertThreadWriteAuthority(request.user, thread);
     await ctx.runtime.cancel(threadId);
     await ctx.repository.appendAudit(request.user, { action: 'thread.cancelled', entityType: 'thread', entityId: threadId });
     return { ok: true, message: '当前运行已取消' };
@@ -1053,14 +1224,17 @@ export async function registerThreadRoutes(app: FastifyInstance, ctx: ThreadRout
   app.post('/api/v1/threads/:threadId/archive', { preHandler: requireRole(...writeRoles) }, async (request) => {
     const { threadId } = z.object({ threadId: z.string().uuid() }).parse(request.params);
     const thread = await requireThread(ctx, threadId, request.user.tenantId);
+    await assertThreadWriteAuthority(request.user, thread);
     if (!ctx.harnessStore) throw new Error('会话存储未配置');
+    // 归档前主动中止正在运行的任务并释放待审批项，防止孤儿 run 在后台继续跑或残留挂起状态
+    await ctx.runtime.cancel(thread.id).catch(() => undefined);
     if (thread.companyId) await reconcileQuestions(ctx.repository, request.user, thread.companyId, ctx.workflowRunner, thread.id);
     await ctx.harnessStore.updateThread(thread.id, { status: 'archived', updatedAt: new Date().toISOString() });
     await ctx.repository.appendAudit(request.user, { action: 'thread.archived', entityType: 'thread', entityId: thread.id });
     return { ok: true, message: '会话已归档' };
   });
 
-  app.post('/api/v1/approvals/:approvalId/decision', { preHandler: requireRole(...writeRoles) }, async (request) => {
+  app.post('/api/v1/approvals/:approvalId/decision', { preHandler: requireRole(...reviewRoles) }, async (request) => {
     const params = z.object({ approvalId: z.string().uuid() }).parse(request.params);
     const body = z
       .object({
@@ -1073,8 +1247,12 @@ export async function registerThreadRoutes(app: FastifyInstance, ctx: ThreadRout
     if (!approval) throw new AppError(404, 'APPROVAL_NOT_FOUND', '审批不存在');
     const thread = await requireThread(ctx, approval.threadId, request.user.tenantId);
     if (thread.status !== 'active') throw new AppError(409, 'THREAD_ARCHIVED', '会话已归档，无法继续执行');
-    if (approval.tool === 'claim_decide' && !['OWNER', 'ADMIN', 'REVIEWER'].includes(request.user.role))
-      throw new AppError(403, 'FORBIDDEN', '当前角色无权复核企业事实');
+    if (approval.tool === 'claim_decide') {
+      if (!['OWNER', 'ADMIN', 'REVIEWER'].includes(request.user.role)) throw new AppError(403, 'FORBIDDEN', '当前角色无权复核企业事实');
+    } else {
+      if (!writeRoles.includes(request.user.role)) throw new AppError(403, 'FORBIDDEN', '当前角色无权审批该写操作');
+      await assertThreadWriteAuthority(request.user, thread);
+    }
     if (
       ['relationship_care_change', 'buyer_plan_change', 'procurement_watch_change', 'procurement_reference_add'].includes(approval.tool) &&
       (thread.userId !== request.user.userId || body.edits)
@@ -1127,17 +1305,35 @@ export async function registerThreadRoutes(app: FastifyInstance, ctx: ThreadRout
     const result = await handler({ body, principal: request.user, thread });
     // 内嵌复核卡由父任务重新读取，保留线程归属检查，避免向时间线重复追加整张卡。
     if (!(body.inlineReview && claimReviewActions.has(body.action))) await persistAndEmitUpdates(body.threadId, result.updates);
+    let followUpRun: { runId?: string; steered?: boolean } | undefined;
+    let finalMessage = result.message;
+    if (result.followUpMessage) {
+      if (!thread || thread.status !== 'active') {
+        finalMessage = `${finalMessage}（当前未关联活跃对话，未自动触发助手继续执行）`;
+      } else {
+        try {
+          const posted = await ctx.runtime.postMessage(thread.id, result.followUpMessage);
+          followUpRun = { runId: posted.run.id, steered: posted.steered };
+          if (posted.steered && ['waiting_approval', 'waiting_tool'].includes(posted.run.status)) {
+            finalMessage = `${finalMessage}（已记录您的提交，当前有待审批或后台任务，完成后将自动接续处理）`;
+          }
+        } catch {
+          // 线程正在结束或模型暂不可用时不影响回执落盘
+        }
+      }
+    }
     const first = result.updates?.[0];
     return {
       ok: true,
-      message: result.message,
+      message: finalMessage,
       ...(result.data !== undefined ? { data: result.data } : {}),
       ...(result.updates ? { updates: result.updates } : {}),
+      ...(followUpRun ? { followUpRun } : {}),
       ...(first ? { block: first.block, ...(first.replaceBlockId ? { replaceBlockId: first.replaceBlockId } : {}) } : {}),
     };
   });
 
-  // SSE：v1 推送 append-only thread event；事件序号即 Last-Event-ID 游标。
+  // SSE：v1 推送规范 AgentEvent；以事件 seq 为 Last-Event-ID 游标，先订阅再回放以消除窗口竞态。
   app.get('/api/v1/threads/:threadId/stream', { preHandler: authenticate }, async (request, reply) => {
     const { threadId } = z.object({ threadId: z.string().uuid() }).parse(request.params);
     await requireThread(ctx, threadId, request.user.tenantId);
@@ -1148,30 +1344,82 @@ export async function registerThreadRoutes(app: FastifyInstance, ctx: ThreadRout
       'x-accel-buffering': 'no',
     });
     const send = (event: string, data: unknown, id?: number | string) => {
+      if (reply.raw.destroyed || reply.raw.writableEnded) return;
       if (id !== undefined) reply.raw.write(`id: ${id}\n`);
       reply.raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     };
-    const existing = await ctx.runtime.listEvents(threadId);
-    const lastEventId = Number(request.headers['last-event-id'] ?? 0);
-    for (const event of existing.filter((item) => item.seq > lastEventId)) send(event.type, event, event.seq);
-    send('ready', { threadId, replayed: existing.length });
-    const unsubscribe = ctx.runtime.subscribe(threadId, (event) => send(event.type, event));
-    const unsubscribeWorkflow = ctx.workflowUiBinder?.subscribe(threadId, (event) => send(event.type, event)) ?? (() => undefined);
+
+    const rawLastHeader = request.headers['last-event-id'];
+    const rawLastQuery = (request.query as Record<string, unknown> | undefined)?.['lastEventId'];
+    const parsedLast = Number(rawLastHeader ?? rawLastQuery ?? 0);
+    const lastEventId = Number.isFinite(parsedLast) && parsedLast > 0 ? Math.floor(parsedLast) : 0;
+
+    let replaying = true;
+    let maxSentSeq = lastEventId;
+    const liveBuffer: Array<{ event: string; data: unknown; seq?: number }> = [];
+    const emitOrBuffer = (event: string, data: unknown, seq?: number) => {
+      if (replaying) {
+        liveBuffer.push({ event, data, ...(seq !== undefined ? { seq } : {}) });
+        return;
+      }
+      if (seq !== undefined) {
+        if (seq <= maxSentSeq) return;
+        maxSentSeq = seq;
+      }
+      send(event, data, seq);
+    };
+
+    const unsubscribe = ctx.runtime.subscribe(threadId, (event, seq) => emitOrBuffer(event.type, event, seq));
+    const unsubscribeWorkflow = ctx.workflowUiBinder?.subscribe(threadId, (event) => emitOrBuffer(event.type, event)) ?? (() => undefined);
     let actionSet = actionListeners.get(threadId);
     if (!actionSet) {
       actionSet = new Set();
       actionListeners.set(threadId, actionSet);
     }
-    const actionListener = (event: AgentEvent) => send(event.type, event);
+    const actionListener = (event: AgentEvent) => emitOrBuffer(event.type, event);
     actionSet.add(actionListener);
-    const heartbeat = setInterval(() => reply.raw.write(`: heartbeat ${Date.now()}\n\n`), 15_000);
-    request.raw.on('close', () => {
+
+    let closed = false;
+    const heartbeat = setInterval(() => {
+      if (reply.raw.destroyed || reply.raw.writableEnded) return;
+      reply.raw.write(`: heartbeat ${Date.now()}\n\n`);
+    }, 15_000);
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
       clearInterval(heartbeat);
       unsubscribe();
       unsubscribeWorkflow();
       actionSet.delete(actionListener);
-      reply.raw.end();
-    });
+      if (actionSet.size === 0) actionListeners.delete(threadId);
+      if (!reply.raw.writableEnded) reply.raw.end();
+    };
+    request.raw.on('close', cleanup);
+
+    try {
+      const existing = await ctx.runtime.listEvents(threadId);
+      if (!closed) {
+        let replayedCount = 0;
+        for (const item of existing) {
+          if (item.seq <= lastEventId) continue;
+          const agentEvent = translateEvent(item);
+          if (agentEvent) {
+            send(agentEvent.type, agentEvent, item.seq);
+            replayedCount += 1;
+          }
+          if (item.seq > maxSentSeq) maxSentSeq = item.seq;
+        }
+        replaying = false;
+        for (const buffered of liveBuffer.splice(0)) {
+          if (buffered.seq !== undefined && buffered.seq <= maxSentSeq) continue;
+          if (buffered.seq !== undefined) maxSentSeq = buffered.seq;
+          send(buffered.event, buffered.data, buffered.seq);
+        }
+        send('ready', { threadId, replayed: replayedCount, lastSeq: maxSentSeq });
+      }
+    } catch {
+      cleanup();
+    }
     return reply;
   });
 }

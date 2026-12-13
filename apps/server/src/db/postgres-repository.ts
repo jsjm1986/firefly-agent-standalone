@@ -944,32 +944,68 @@ export class PostgresRepository implements Repository {
         ],
       );
       const claims: Claim[] = [];
+      const seenLockedIds = new Set<string>();
       for (const claim of input.claims) {
         const review = inheritedReview(prior, claim);
+        if (review?.locked) seenLockedIds.add(review.id);
         const claimResult = await client.query(
-          `INSERT INTO claims (id,tenant_id,company_id,profile_version_id,source_id,category,claim_text,confidence,status,sensitive,
+          `INSERT INTO claims (id,tenant_id,company_id,profile_version_id,source_id,category,claim_text,confidence,status,sensitive,locked,
             product,fact_key,evidence_excerpt,evidence_ordinal,expires_on,inherited_from)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING *`,
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING *`,
           [
             randomUUID(),
             principal.tenantId,
             input.companyId,
             profileId,
-            claim.evidenceSourceId ?? null,
-            claim.category,
-            claim.claimText,
+            review?.locked ? (review.evidenceSourceId ?? claim.evidenceSourceId ?? null) : (claim.evidenceSourceId ?? null),
+            review?.locked ? review.category : claim.category,
+            review?.locked ? review.claimText : claim.claimText,
             claim.confidence,
             review?.status ?? 'DRAFT',
-            claim.sensitive,
-            claim.product ?? null,
-            claim.factKey ?? null,
-            claim.evidenceExcerpt ?? null,
+            review?.locked ? review.sensitive : claim.sensitive,
+            Boolean(review?.locked),
+            review?.locked ? (review.product ?? null) : (claim.product ?? null),
+            claim.factKey ?? review?.factKey ?? null,
+            review?.locked ? (review.evidenceExcerpt ?? claim.evidenceExcerpt ?? null) : (claim.evidenceExcerpt ?? null),
             claim.evidenceOrdinal ?? null,
             claim.expiresOn ?? null,
             review?.id ?? null,
           ],
         );
         claims.push(mapClaim(claimResult.rows[0]!));
+      }
+      // 保留旧版本中被人工锁定且已核准但本次模型遗漏的事实，确保重跑画像绝不丢锁定事实
+      const lockedCarryOver = prior.filter((item) => item.locked && item.status === 'APPROVED' && !seenLockedIds.has(item.id));
+      const carriedKeys = new Set<string>();
+      for (const prev of lockedCarryOver) {
+        const dedupeKey = `${prev.category}|${prev.product ?? ''}|${prev.claimText}`;
+        if (carriedKeys.has(dedupeKey)) continue;
+        carriedKeys.add(dedupeKey);
+        const carryRes = await client.query(
+          `INSERT INTO claims (id,tenant_id,company_id,profile_version_id,source_id,category,claim_text,confidence,status,sensitive,locked,
+            product,fact_key,evidence_excerpt,evidence_ordinal,expires_on,inherited_from)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING *`,
+          [
+            randomUUID(),
+            principal.tenantId,
+            input.companyId,
+            profileId,
+            prev.evidenceSourceId ?? null,
+            prev.category,
+            prev.claimText,
+            prev.confidence,
+            prev.status,
+            prev.sensitive,
+            true,
+            prev.product ?? null,
+            prev.factKey ?? null,
+            prev.evidenceExcerpt ?? null,
+            prev.evidenceOrdinal ?? null,
+            prev.expiresOn ?? null,
+            prev.id,
+          ],
+        );
+        claims.push(mapClaim(carryRes.rows[0]!));
       }
       return { profile: mapProfile(profileResult.rows[0]!), claims };
     });
@@ -1053,6 +1089,47 @@ export class PostgresRepository implements Repository {
         principal.userId,
       ]);
       return mapClaim(result.rows[0]);
+    });
+  }
+
+  async updateClaim(
+    principal: Principal,
+    companyId: string,
+    claimId: string,
+    patch: import('./types.js').UpdateClaimInput,
+  ): Promise<Claim | null> {
+    return this.tenantTx(principal.tenantId, async (client) => {
+      const current = await client.query('SELECT * FROM claims WHERE tenant_id=$1 AND company_id=$2 AND id=$3', [
+        principal.tenantId,
+        companyId,
+        claimId,
+      ]);
+      if (!current.rows[0]) return null;
+      const existing = mapClaim(current.rows[0]);
+      if (existing.status === 'SUPERSEDED') throw new AppError(409, 'CLAIM_SUPERSEDED', '该事实已由后续批准的版本替代');
+      const nextText = patch.claimText !== undefined ? patch.claimText.trim() : existing.claimText;
+      const nextCategory = patch.category !== undefined ? patch.category.trim() : existing.category;
+      const nextProduct = patch.product !== undefined ? patch.product?.trim() || null : (existing.product ?? null);
+      const nextSensitive = patch.sensitive !== undefined ? patch.sensitive : existing.sensitive;
+      const nextLocked = patch.locked !== undefined ? patch.locked : Boolean(existing.locked);
+      const nextStatus = patch.status !== undefined ? patch.status : existing.status;
+      const res = await client.query(
+        `UPDATE claims SET claim_text=$4, category=$5, product=$6, sensitive=$7, locked=$8, status=$9
+         WHERE tenant_id=$1 AND company_id=$2 AND id=$3 RETURNING *`,
+        [principal.tenantId, companyId, claimId, nextText, nextCategory, nextProduct, nextSensitive, nextLocked, nextStatus],
+      );
+      if (!res.rows[0]) return null;
+      if (patch.status && patch.status !== existing.status && ['APPROVED', 'REJECTED'].includes(patch.status)) {
+        await client.query('INSERT INTO claim_approvals (id,tenant_id,claim_id,decision,comment,decided_by) VALUES ($1,$2,$3,$4,$5,$6)', [
+          randomUUID(),
+          principal.tenantId,
+          claimId,
+          patch.status,
+          '人工在线修订',
+          principal.userId,
+        ]);
+      }
+      return mapClaim(res.rows[0]);
     });
   }
 
@@ -1700,10 +1777,11 @@ export class PostgresRepository implements Repository {
               ],
             );
           else
-            await c.query(
-              "UPDATE customer_records SET profile_json=jsonb_set(profile_json,'{intakeReferences}',$3::jsonb,true),updated_at=now() WHERE tenant_id=$1 AND id=$2",
-              [principal.tenantId, x.id, JSON.stringify(x.profile.intakeReferences ?? [])],
-            );
+            await c.query('UPDATE customer_records SET profile_json=$3::jsonb,updated_at=now() WHERE tenant_id=$1 AND id=$2', [
+              principal.tenantId,
+              x.id,
+              JSON.stringify(x.profile),
+            ]);
           for (const v of x.contacts)
             if (!contactIds.has(v.id))
               await c.query(
@@ -2538,7 +2616,7 @@ export class PostgresRepository implements Repository {
       const before = mapOpportunity(current.rows[0]);
       const next = { ...before, ...patch };
       const r = await c.query(
-        `UPDATE opportunities SET status=$3,stage=$4,demand_summary=$5,customer_next_step=$6,seller_next_step=$7,next_step_at=$8,demand_confirmed=$9,customer_willing_next_step=$10,quantity_or_timeline_confirmed=$11,technical_fit_verified=$12,decision_chain=$13,missing_conditions=$14,risk_summary=$15,lost_reason=$16,updated_at=now()
+        `UPDATE opportunities SET status=$3,stage=$4,demand_summary=$5,customer_next_step=$6,seller_next_step=$7,next_step_at=$8,demand_confirmed=$9,customer_willing_next_step=$10,quantity_or_timeline_confirmed=$11,technical_fit_verified=$12,decision_chain=$13,missing_conditions=$14,risk_summary=$15,lost_reason=$16,owner_user_id=$17,updated_at=now()
          WHERE tenant_id=$1 AND id=$2 RETURNING *`,
         [
           principal.tenantId,
@@ -2557,6 +2635,7 @@ export class PostgresRepository implements Repository {
           JSON.stringify(next.missingConditions),
           next.riskSummary,
           next.lostReason,
+          next.ownerUserId,
         ],
       );
       return mapOpportunity(r.rows[0]!);

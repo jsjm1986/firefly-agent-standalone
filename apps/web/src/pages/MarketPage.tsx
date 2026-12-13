@@ -30,6 +30,10 @@ import { geoPlace, scopeNameZh } from '../utils/geography';
 import { formatFullTime } from '../utils/time';
 import { PageShell } from './PageShell';
 import { AssessmentLinkageNote } from '../components/AssessmentLinkageNote';
+import { GlobalMarketPortfolioBar } from '../components/GlobalMarketPortfolioBar';
+import { GlobalProspectExplorer } from '../components/GlobalProspectExplorer';
+import { MarketAiPlaybookPanel } from './MarketAiPlaybookPanel';
+import type { GlobalMarketPortfolio } from '@firefly/shared';
 
 type SortKey = 'score' | 'amount' | 'change' | 'chinaShare' | 'buyers';
 
@@ -130,7 +134,7 @@ function CountryDetail({ row, report }: { row: MarketCountryRow; report: MarketR
                     {buyer.requirement ? <p>{buyer.requirement}</p> : null}
                     {safeHttpLink(buyer.url) ? (
                       <a href={safeHttpLink(buyer.url)} target="_blank" rel="noreferrer noopener">
-                        核对来源 ↗
+                        核对来源
                       </a>
                     ) : null}
                   </li>
@@ -155,7 +159,7 @@ function CountryDetail({ row, report }: { row: MarketCountryRow; report: MarketR
                     ) : null}
                     {safeHttpLink(route.url) ? (
                       <a href={safeHttpLink(route.url)} target="_blank" rel="noreferrer noopener">
-                        查看原文 ↗
+                        查看原文
                       </a>
                     ) : null}
                     {route.checked ? <small>核对于 {route.checked}</small> : null}
@@ -198,7 +202,7 @@ function CountryDetail({ row, report }: { row: MarketCountryRow; report: MarketR
                   <li key={item.id}>
                     {safeHttpLink(item.sourceUrl) ? (
                       <a href={safeHttpLink(item.sourceUrl)} target="_blank" rel="noreferrer noopener">
-                        {item.sourceTitle || item.sourceUrl} ↗
+                        {item.sourceTitle || item.sourceUrl}
                       </a>
                     ) : (
                       <strong>{item.sourceTitle || '未命名来源'}</strong>
@@ -240,6 +244,22 @@ export function MarketPage() {
   const [report, setReport] = useState<MarketReport | null>(null);
   const [detailState, setDetailState] = useState<'idle' | 'loading' | 'ready' | 'empty'>('idle');
   const [sort, setSort] = useState<SortKey>('score');
+  const [explorerFocus, setExplorerFocus] = useState<{ countryCode?: string; productName?: string }>({});
+  const [portfolio, setPortfolio] = useState<GlobalMarketPortfolio | null>(null);
+  const [portfolioVersion, setPortfolioVersion] = useState(0);
+  const [portfolioBarRefreshKey, setPortfolioBarRefreshKey] = useState(0);
+  const prevPortfolioSigRef = useRef<string>('');
+  const viewParam = params.get('view');
+  const activeView: 'report' | 'explorer' | 'playbook' = viewParam === 'explorer' || viewParam === 'playbook' ? viewParam : 'report';
+  const switchMarketView = useCallback(
+    (next: 'report' | 'explorer' | 'playbook') => {
+      const sp = new URLSearchParams(params);
+      if (next === 'report') sp.delete('view');
+      else sp.set('view', next);
+      setParams(sp, { replace: true });
+    },
+    [params, setParams],
+  );
   const [expanded, setExpanded] = useState('');
   const [compareList, setCompareList] = useState<string[]>([]);
   const [compareOpen, setCompareOpen] = useState(false);
@@ -384,7 +404,7 @@ export function MarketPage() {
           : undefined
       }
       title="全球市场"
-      subtitle="先比较各国的需求和采购依据。勾选想开发的市场并确认，再匹配买家。"
+      subtitle="面向全球 248 个海外国家与地区：可采纳 AI 优先推荐、自由增删任意目标国，或开启全球自动滚动拓展。"
       wide
       actions={
         <div className="quote-page-actions">
@@ -422,8 +442,121 @@ export function MarketPage() {
       ) : null}
 
       {boot === 'ready' && base ? <AssessmentLinkageNote companyId={base.companyId} target="marketHint" /> : null}
+      {boot === 'ready' && base ? (
+        <GlobalMarketPortfolioBar
+          companyId={base.companyId}
+          canWrite={!['VIEWER', 'REVIEWER'].includes(role)}
+          productName={explorerFocus.productName ?? (typeof report?.scope?.['product'] === 'string' ? report.scope['product'] : undefined)}
+          focusedCountryCode={explorerFocus.countryCode}
+          refreshKey={portfolioBarRefreshKey}
+          onSelectCountry={(cc) => {
+            setExplorerFocus((prev) => ({ ...prev, countryCode: cc }));
+            switchMarketView('explorer');
+          }}
+          onPortfolioChanged={(nextPortfolio) => {
+            const sig = `${nextPortfolio.version}:${nextPortfolio.updatedAt}`;
+            const prevSig = prevPortfolioSigRef.current;
+            prevPortfolioSigRef.current = sig;
+            setPortfolio(nextPortfolio);
+            if (prevSig && prevSig !== sig) {
+              setPortfolioVersion((v) => v + 1);
+            }
+          }}
+        />
+      ) : null}
+      {boot === 'ready' && base ? (
+        <nav className="mk-view-tabs" role="tablist" aria-label="全球市场工作区切换">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeView === 'report'}
+            className={`mk-view-tab${activeView === 'report' ? ' active' : ''}`}
+            onClick={() => switchMarketView('report')}
+          >
+            国别研究与选市场
+            {rows.length > 0 ? <small>{rows.length} 国</small> : null}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeView === 'explorer'}
+            className={`mk-view-tab${activeView === 'explorer' ? ' active' : ''}`}
+            onClick={() => switchMarketView('explorer')}
+          >
+            全球三维潜客勘探池
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeView === 'playbook'}
+            className={`mk-view-tab${activeView === 'playbook' ? ' active' : ''}`}
+            onClick={() => switchMarketView('playbook')}
+          >
+            分国 AI 作业打法
+          </button>
+        </nav>
+      ) : null}
 
-      {boot === 'ready' && base && base.versions.length === 0 ? (
+      {boot === 'ready' && base && activeView === 'playbook' ? (
+        <MarketAiPlaybookPanel
+          companyId={base.companyId}
+          canWrite={!['VIEWER', 'REVIEWER'].includes(role)}
+          refreshTrigger={portfolioVersion}
+          onActiveChange={(active) => {
+            if (!active) return;
+            setExplorerFocus((prev) =>
+              prev.countryCode === active.countryCode && prev.productName === active.productName
+                ? prev
+                : { countryCode: active.countryCode, productName: active.productName },
+            );
+          }}
+        />
+      ) : null}
+
+      {boot === 'ready' && base && activeView === 'explorer' ? (
+        <GlobalProspectExplorer
+          companyId={base.companyId}
+          canWrite={!['VIEWER', 'REVIEWER'].includes(role)}
+          defaultCountryCode={
+            explorerFocus.countryCode ?? portfolio?.entries.find((e) => e.status === 'ACTIVE')?.countryCode ?? rows[0]?.countryCode
+          }
+          defaultProductName={
+            explorerFocus.productName ?? (typeof report?.scope?.['product'] === 'string' ? report.scope['product'] : undefined)
+          }
+          portfolioCountries={(portfolio?.entries ?? [])
+            .filter((e) => e.status === 'ACTIVE')
+            .map((e) => ({ code: e.countryCode, name: e.countryNameZh, priority: e.priority }))}
+          hideOpportunityStrip
+          onAddCountryToPortfolio={async (cc) => {
+            try {
+              const res = await apiRequest<{ portfolio: GlobalMarketPortfolio; message?: string }>(
+                `/companies/${encodeURIComponent(base.companyId)}/market-portfolio`,
+                { method: 'PUT', body: { addCountries: [cc], addSource: 'USER' } },
+              );
+              setPortfolio(res.portfolio);
+              setPortfolioVersion((v) => v + 1);
+              setPortfolioBarRefreshKey((v) => v + 1);
+              feedback.success(res.message || `已将 ${cc} 加入我的开发清单`);
+            } catch (err) {
+              feedback.error(err instanceof Error ? err.message : '加入目标市场失败，请重试');
+            }
+          }}
+          availableCountries={rows.map((r) => ({
+            code: r.countryCode,
+            name: r.countryNameZh || r.countryCode,
+          }))}
+          availableProducts={[
+            ...new Set(
+              [
+                ...(explorerFocus.productName ? [explorerFocus.productName] : []),
+                ...(typeof report?.scope?.['product'] === 'string' ? [report.scope['product']] : []),
+              ].filter(Boolean),
+            ),
+          ]}
+        />
+      ) : null}
+
+      {boot === 'ready' && base && activeView === 'report' && base.versions.length === 0 ? (
         <div className="lib-empty">
           <GlobalOutlined />
           <p>还没有市场研究报告。在对话中告诉萤火助手你的出口产品与目标区域，助手会发起市场研究并生成带证据的国别报告。</p>
@@ -441,7 +574,7 @@ export function MarketPage() {
         </div>
       ) : null}
 
-      {boot === 'ready' && base && base.versions.length > 0 ? (
+      {boot === 'ready' && base && activeView === 'report' && base.versions.length > 0 ? (
         <>
           {/* 版本切换器 */}
           <section className="mk-versions" aria-label="研究版本切换">
@@ -534,6 +667,7 @@ export function MarketPage() {
                                 },
                               });
                               setConfirmed(selectedId + compareList.join());
+                              setPortfolioBarRefreshKey((v) => v + 1);
                               feedback.success('已确认 ' + names);
                             } catch (error) {
                               feedback.error(error instanceof Error ? error.message : '请刷新报告后重试');

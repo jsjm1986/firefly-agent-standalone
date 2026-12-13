@@ -10,6 +10,7 @@ import { Alert, Button, Checkbox, Input, Modal, Select, Tag } from 'antd';
 import { useEffect, useMemo, useState } from 'react';
 import { addMemory, registerChannel, updateCustomer, type InboxCustomer, type InboxMember, type InboxMessage } from '../../api/inbox';
 import { CustomerVerification } from './CustomerVerification';
+import { BuyerAiBriefPanel } from '../../components/BuyerAiBriefPanel';
 import { formatFullTime } from '../../utils/time';
 import {
   CHANNEL_TYPE_ZH,
@@ -399,6 +400,7 @@ export function CustomerEditDialog({
 /* ---------- 右栏操作面板 ---------- */
 
 export function OpsPanel({
+  companyId,
   customer,
   members,
   ownerName,
@@ -410,6 +412,7 @@ export function OpsPanel({
   verificationRevision,
   onVerificationReady,
 }: {
+  companyId?: string;
   customer: InboxCustomer;
   members: InboxMember[];
   ownerName: string;
@@ -496,7 +499,7 @@ export function OpsPanel({
             </div>
             <details className="hs-details">
               <summary>线下补录与辅助工具</summary>
-              <div className="inbox-ops-actions" style={{ marginTop: 10 }}>
+              <div className="inbox-ops-actions inbox-ops-actions-extra">
                 <button type="button" className="rg-btn" onClick={onImport}>
                   手工录入往来
                 </button>
@@ -511,6 +514,9 @@ export function OpsPanel({
           </>
         )}
       </section>
+      {companyId ? (
+        <BuyerAiBriefPanel companyId={companyId} customerId={customer.id} canWrite={!['VIEWER', 'REVIEWER'].includes(role)} compact />
+      ) : null}
     </aside>
   );
 }

@@ -22,6 +22,7 @@ import {
 import { apiRequest } from '../api/client';
 import { formatFullTime } from '../utils/time';
 import '../styles/product-spec.css';
+import '../styles/ai-dossiers.css';
 
 function splitLinesOrComma(raw: string): string[] {
   return raw
@@ -54,6 +55,8 @@ export function ProductSpecWorkspace({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [selectedKey, setSelectedKey] = useState('');
+  const [newProductName, setNewProductName] = useState('');
+  const [addingProduct, setAddingProduct] = useState(false);
   const [compiling, setCompiling] = useState<'none' | 'one' | 'all'>('none');
   const [showPrompt, setShowPrompt] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -154,65 +157,119 @@ export function ProductSpecWorkspace({
     if (!activeSpec || !canWrite || saving) return;
     setSaving(true);
     try {
+      // 仅提交实际发生改动的区块，避免改一个错别字就把全部 7 个区块锁死（从而保留价目表实时同步）
+      const patch: Record<string, unknown> = { productName: activeSpec.productName };
+      if (draftMode !== activeSpec.offeringMode) patch.offeringMode = draftMode;
+      if (draftIndustry.trim() !== activeSpec.industryLabel) patch.industryLabel = draftIndustry.trim();
+      if (draftDefinition.trim() !== activeSpec.aiDefinition) patch.aiDefinition = draftDefinition.trim();
+
+      const nextSearchPack = {
+        englishNames: splitLinesOrComma(draftEnNames),
+        localAliases: splitLinesOrComma(draftAliases),
+        hsCodes: draftMode === 'SOFTWARE_SERVICE' ? [] : splitLinesOrComma(draftHsCodes),
+        positiveKeywords: splitLinesOrComma(draftPosKw),
+        negativeKeywords: splitLinesOrComma(draftNegKw),
+      };
+      const prevSearchPack = {
+        englishNames: activeSpec.searchPack.englishNames,
+        localAliases: activeSpec.searchPack.localAliases,
+        hsCodes: activeSpec.searchPack.hsCodes,
+        positiveKeywords: activeSpec.searchPack.positiveKeywords,
+        negativeKeywords: activeSpec.searchPack.negativeKeywords,
+      };
+      if (JSON.stringify(nextSearchPack) !== JSON.stringify(prevSearchPack)) {
+        patch.searchPack = nextSearchPack;
+      }
+
+      const nextBuyerIcp = {
+        applications: draftApps
+          .split('\n')
+          .map((s) => s.trim())
+          .filter(Boolean),
+        targetBuyerRoles: splitLinesOrComma(draftRoles),
+        buyingSignals: splitLinesOrComma(draftSignals),
+        disqualifiers: draftDisq
+          .split('\n')
+          .map((s) => s.trim())
+          .filter(Boolean),
+      };
+      if (JSON.stringify(nextBuyerIcp) !== JSON.stringify(activeSpec.buyerIcp)) {
+        patch.buyerIcp = nextBuyerIcp;
+      }
+
+      if (
+        draftPricingModel.trim() !== activeSpec.commercialBoundary.pricingModel ||
+        draftDelivery.trim() !== activeSpec.commercialBoundary.deliveryOrPackaging
+      ) {
+        patch.commercialBoundary = {
+          pricingModel: draftPricingModel.trim(),
+          deliveryOrPackaging: draftDelivery.trim(),
+        };
+      }
+
+      const nextRedlines = draftRedlines
+        .split('\n')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (JSON.stringify(nextRedlines) !== JSON.stringify(activeSpec.proofAndRedlines.redlines)) {
+        patch.proofAndRedlines = { redlines: nextRedlines };
+      }
+
       const cleanedDynamic = draftDynamicSpecs
         .filter((d) => d.label.trim() && d.value.trim())
-        .map((d) => ({
-          ...d,
-          group: d.group.trim() || '行业规格',
-          label: d.label.trim(),
-          value: d.value.trim(),
-          aiUsage: d.aiUsage.length ? d.aiUsage : (['TECH_REPLY'] as AiSpecUsage[]),
-          locked: true,
-        }));
+        .map((d) => {
+          const orig = activeSpec.dynamicSpecs.find((o) => o.id === d.id);
+          const changed =
+            !orig ||
+            orig.group !== d.group.trim() ||
+            orig.label !== d.label.trim() ||
+            orig.value !== d.value.trim() ||
+            JSON.stringify(orig.aiUsage) !== JSON.stringify(d.aiUsage) ||
+            orig.verifiable !== d.verifiable;
+          return {
+            ...d,
+            group: d.group.trim() || '行业规格',
+            label: d.label.trim(),
+            value: d.value.trim(),
+            aiUsage: d.aiUsage.length ? d.aiUsage : (['TECH_REPLY'] as AiSpecUsage[]),
+            locked: changed ? true : Boolean(d.locked),
+          };
+        });
+      if (JSON.stringify(cleanedDynamic) !== JSON.stringify(activeSpec.dynamicSpecs)) {
+        patch.dynamicSpecs = cleanedDynamic;
+      }
+
+      if (Object.keys(patch).length <= 1) {
+        setEditing(false);
+        setSaving(false);
+        return;
+      }
+
       const res = await apiRequest<{ specs: ProductAiSpec[]; message?: string }>(
         `/companies/${encodeURIComponent(companyId)}/product-specs`,
-        {
-          method: 'PUT',
-          body: {
-            productName: activeSpec.productName,
-            offeringMode: draftMode,
-            industryLabel: draftIndustry.trim(),
-            aiDefinition: draftDefinition.trim(),
-            searchPack: {
-              englishNames: splitLinesOrComma(draftEnNames),
-              localAliases: splitLinesOrComma(draftAliases),
-              hsCodes: draftMode === 'SOFTWARE_SERVICE' ? [] : splitLinesOrComma(draftHsCodes),
-              positiveKeywords: splitLinesOrComma(draftPosKw),
-              negativeKeywords: splitLinesOrComma(draftNegKw),
-            },
-            buyerIcp: {
-              applications: draftApps
-                .split('\n')
-                .map((s) => s.trim())
-                .filter(Boolean),
-              targetBuyerRoles: splitLinesOrComma(draftRoles),
-              buyingSignals: splitLinesOrComma(draftSignals),
-              disqualifiers: draftDisq
-                .split('\n')
-                .map((s) => s.trim())
-                .filter(Boolean),
-            },
-            commercialBoundary: {
-              pricingModel: draftPricingModel.trim(),
-              deliveryOrPackaging: draftDelivery.trim(),
-            },
-            proofAndRedlines: {
-              redlines: draftRedlines
-                .split('\n')
-                .map((s) => s.trim())
-                .filter(Boolean),
-            },
-            dynamicSpecs: cleanedDynamic,
-          },
-        },
+        { method: 'PUT', body: patch },
       );
       setSpecs(res.specs ?? []);
       setEditing(false);
-      message.success(res.message || '已保存并锁定修订项');
+      message.success(res.message || '已保存并锁定本次改动区块');
     } catch (cause) {
       message.error(cause instanceof Error ? cause.message : '保存失败');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleUnlockField = async (field: string) => {
+    if (!activeSpec || !canWrite) return;
+    try {
+      const res = await apiRequest<{ specs: ProductAiSpec[] }>(`/companies/${encodeURIComponent(companyId)}/product-specs`, {
+        method: 'PUT',
+        body: { productName: activeSpec.productName, unlockFields: [field] },
+      });
+      setSpecs(res.specs ?? []);
+      message.success(`已解除「${field}」锁定，恢复随 AI 编译与价目表自动同步`);
+    } catch (cause) {
+      message.error(cause instanceof Error ? cause.message : '解锁失败');
     }
   };
 
@@ -237,13 +294,43 @@ export function ProductSpecWorkspace({
     );
   }
 
+  const handleCreateCustomProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = newProductName.trim();
+    if (!name || !canWrite || compiling !== 'none') return;
+    await handleCompile(name);
+    setNewProductName('');
+    setAddingProduct(false);
+  };
+
   if (!specs.length || !activeSpec) {
     return (
       <div className="lib-empty">
-        <p>尚未从企业资料库识别出主营产品。上传产品目录、规格书或企业简介后，系统会自动编译给 AI 消费的行业专属产品说明书。</p>
-        <button type="button" className="rg-btn rg-btn-primary rg-btn-sm" onClick={onNeedUpload}>
-          上传第一份产品资料
-        </button>
+        <p>
+          尚未从企业资料库识别出主营产品。上传产品目录、规格书或企业简介后，系统会自动编译给 AI
+          消费的行业专属产品说明书，也可手动新增一条产品线。
+        </p>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'center', alignItems: 'center' }}>
+          {canWrite ? (
+            <button type="button" className="rg-btn rg-btn-primary rg-btn-sm" onClick={onNeedUpload}>
+              上传第一份产品资料
+            </button>
+          ) : null}
+          {canWrite ? (
+            <form onSubmit={(e) => void handleCreateCustomProduct(e)} style={{ display: 'inline-flex', gap: 6 }}>
+              <input
+                type="text"
+                className="pe-product-input"
+                placeholder="手动输入产品名（如：手持激光清洗机）"
+                value={newProductName}
+                onChange={(e) => setNewProductName(e.target.value)}
+              />
+              <button type="submit" className="rg-btn rg-btn-sm" disabled={!newProductName.trim() || compiling !== 'none'}>
+                {compiling !== 'none' ? '编译中…' : '新增并编译'}
+              </button>
+            </form>
+          ) : null}
+        </div>
       </div>
     );
   }
@@ -257,11 +344,33 @@ export function ProductSpecWorkspace({
         <div className="ps-rail-head">
           <strong>产品线（{specs.length}）</strong>
           {canWrite ? (
-            <button type="button" className="rg-btn rg-btn-sm" disabled={compiling !== 'none'} onClick={() => void handleCompile()}>
-              {compiling === 'all' ? '编译中…' : '编译全部'}
-            </button>
+            <div style={{ display: 'inline-flex', gap: 4 }}>
+              <button type="button" className="rg-btn rg-btn-sm" onClick={() => setAddingProduct((v) => !v)}>
+                {addingProduct ? '取消' : '+ 新增'}
+              </button>
+              <button type="button" className="rg-btn rg-btn-sm" disabled={compiling !== 'none'} onClick={() => void handleCompile()}>
+                {compiling === 'all' ? '编译中…' : '编译全部'}
+              </button>
+            </div>
           ) : null}
         </div>
+        {addingProduct && canWrite ? (
+          <form
+            onSubmit={(e) => void handleCreateCustomProduct(e)}
+            style={{ display: 'grid', gap: 6, padding: '8px 10px', borderBottom: '1px solid var(--line-soft)' }}
+          >
+            <input
+              type="text"
+              style={{ width: '100%', padding: '5px 8px', fontSize: 12.5, border: '1px solid var(--line)', borderRadius: 2 }}
+              placeholder="输入新产品名称…"
+              value={newProductName}
+              onChange={(e) => setNewProductName(e.target.value)}
+            />
+            <button type="submit" className="rg-btn rg-btn-sm rg-btn-primary" disabled={!newProductName.trim() || compiling !== 'none'}>
+              {compiling !== 'none' ? 'AI 编译中…' : '生成 AI 产品说明书'}
+            </button>
+          </form>
+        ) : null}
         <ul className="ps-rail-list">
           {specs.map((spec) => {
             const isActive = spec.productKey === activeSpec.productKey;
@@ -366,6 +475,20 @@ export function ProductSpecWorkspace({
                 <li key={item}>{item}</li>
               ))}
             </ul>
+          ) : null}
+          {activeSpec.userEditedFields.length > 0 ? (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+              {activeSpec.userEditedFields.map((field) => (
+                <span key={field} className="aid-badge aid-badge-indigo">
+                  已人工锁定：{field}
+                  {canWrite ? (
+                    <button type="button" className="aid-unlock-btn" onClick={() => void handleUnlockField(field)}>
+                      解锁
+                    </button>
+                  ) : null}
+                </span>
+              ))}
+            </div>
           ) : null}
         </div>
 
@@ -591,7 +714,7 @@ export function ProductSpecWorkspace({
               ))}
             </div>
 
-            <div className="hs-footer">
+            <div className="hs-footer ps-sticky-footer">
               <button type="submit" className="rg-btn rg-btn-primary rg-btn-sm" disabled={saving}>
                 {saving ? '正在保存…' : '保存并锁定修订'}
               </button>

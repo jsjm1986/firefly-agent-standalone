@@ -148,6 +148,7 @@ export function mapClaim(row: PgRow): Claim {
     claimText: str(row.claim_text),
     confidence: Number(row.confidence),
     sensitive: Boolean(row.sensitive),
+    ...(row.locked !== undefined ? { locked: Boolean(row.locked) } : {}),
     status: str(row.status),
     createdAt: iso(row.created_at),
     ...(row.source_id ? { evidenceSourceId: str(row.source_id) } : {}),

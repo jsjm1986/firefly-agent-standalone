@@ -42,6 +42,10 @@ import {
   saveCompanyMemoryItem,
 } from '../workflows/company-memory.js';
 import { compileAllProductAiSpecs, compileProductAiSpec, listProductAiSpecs, updateProductAiSpec } from '../workflows/product-ai-spec.js';
+import { getCompanyAiProfile, updateCompanyAiProfile } from '../workflows/company-ai-profile.js';
+import { listMarketAiPlaybooks, updateMarketAiPlaybook } from '../workflows/market-ai-playbook.js';
+import { getBuyerAiBrief, updateBuyerAiBrief } from '../workflows/buyer-ai-brief.js';
+import { getAssessmentAiDirectives, updateAssessmentAiDirectives } from '../workflows/assessment-ai-directives.js';
 import type { ChatProvider, HarnessStore } from '@firefly/harness';
 import { buyerPlans, planRequest, prepareBuyerPlan, changeBuyerPlan } from '../workflows/buyer-plan.js';
 import { businessGuide } from '../workflows/business-guide.js';
@@ -80,11 +84,21 @@ import type { ToolDefinition, ToolInvocation, ToolResult, UiBlock, Principal, Su
 import {
   AI_SPEC_USAGE_LABELS,
   AppError,
+  BUYER_AUTONOMY_TIER_LABELS,
+  BUYER_FIT_VERDICT_LABELS,
+  BUYER_FRESHNESS_LABELS,
+  BUYER_SOURCE_TIER_LABELS,
+  MARKET_PRIORITY_TIER_LABELS,
   PRODUCT_OFFERING_MODE_LABELS,
   SICHUAN_INDUSTRY_CODES,
+  assessmentAiDirectivesPatchSchema,
+  buyerAiBriefPatchSchema,
+  companyAiProfilePatchSchema,
+  marketAiPlaybookPatchSchema,
   priceCatalogItemSchema,
   productAiSpecPatchSchema,
   tradeAssessmentSupplementSchema,
+  validateUiBlock,
   type TradeCapabilityAssessment,
 } from '@firefly/shared';
 import type { DiscoveryLeadMatch, MarketEvidence, Repository, ResearchOrigin, LeadCompany } from '../db/types.js';
@@ -99,11 +113,40 @@ import {
 } from '../workflows/buyer-matching.js';
 import { materialsUrl, startCompanyMaterials, websiteMaterialsInput } from '../workflows/source-intake.js';
 import type { ModelGateway } from '@firefly/domain';
-import { assertOpportunityUpdateGates, consumeQuota, directory, isAnboSpace } from '@firefly/domain';
+import {
+  assertOpportunityUpdateGates,
+  buildGlobalDiscoveryPlan,
+  consumeQuota,
+  directory,
+  harvestGlobalBuyerSeeds,
+  isAnboSpace,
+  type GlobalDiscoveryPlanInput,
+} from '@firefly/domain';
+import { buildMarketSearchAiContext } from '../workflows/ai-execution-context.js';
+import {
+  batchFrontierProspectAction,
+  getMarketDiscoveryFrontier,
+  listCompanyDiscoveryFrontiers,
+  runMarketFrontierExploreRound,
+} from '../workflows/discovery-frontier.js';
+import { recommendCrossIndustryMarketsWithAi } from '../workflows/ai-demand-discovery.js';
+import { getGlobalMarketPortfolio, listPortfolioCountryStats, updateGlobalMarketPortfolio } from '../workflows/global-market-portfolio.js';
 import { companyOption, companySelectionSchema as companyInput, resolveCompanyScope } from './company-scope.js';
 import { createWorkspaceQuote } from '../routes/quotations.js';
 import { emailPreviewSchema, type sendReviewedCompanyEmail } from '../routes/email-connections.js';
 import { createTradeOrder, listTradeOrders, tradeOrderInput, tradeOrderUpdate, updateTradeOrder } from '../routes/trade-orders.js';
+import { evaluateFullAutoReadiness } from '../workflows/autonomy-readiness.js';
+import {
+  scheduleBuyerBriefsAutoCompile,
+  scheduleMarketPlaybooksAutoCompile,
+  scheduleProductSpecsAutoCompile,
+} from '../workflows/dossier-automation.js';
+import {
+  getBuyerIntelligence,
+  refreshBuyerIntelligence,
+  refreshStaleCustomersBatch,
+  scheduleBuyerIntelligenceRefresh,
+} from '../workflows/buyer-intelligence.js';
 import type { ServerEnv } from '../env.js';
 import { outreachBatchBlocks, pendingBuyerMatchBlocks, type WorkflowCompletionUiBinder } from './workflow-completion.js';
 import {
@@ -738,6 +781,15 @@ async function selectTargetMarkets(ctx: ServerToolContext, input: TargetMarketSe
     buyerSegments: input.buyerSegments,
     requiredSignals: input.requiredSignals,
   });
+  if (state === 'ACTIVE' && codes.length) {
+    scheduleMarketPlaybooksAutoCompile(
+      { repository: ctx.repository, ...(ctx.chatProvider ? { chatProvider: ctx.chatProvider } : {}) },
+      ctx.principal,
+      companyId,
+      String(report.scope['product'] ?? '主营产品'),
+      codes,
+    );
+  }
   if (forceActive) {
     await ctx.repository.appendAudit(ctx.principal, {
       action: 'TARGET_MARKETS_SELECTED',
@@ -2333,6 +2385,31 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
       async (input, ctx) => {
         const companyId = await companyIdOf(ctx, input);
         const result = await collectScopedLeads(ctx.repository, ctx.principal, companyId, input.leadIds, input.jobId);
+        if (result.customers.length) {
+          const importedIds = result.customers.map((c) => c.id);
+          scheduleBuyerBriefsAutoCompile(
+            { repository: ctx.repository, ...(ctx.chatProvider ? { chatProvider: ctx.chatProvider } : {}) },
+            ctx.principal,
+            companyId,
+            importedIds,
+          );
+          if (ctx.autopilotDeps) {
+            scheduleBuyerIntelligenceRefresh(
+              {
+                repository: ctx.repository,
+                env: ctx.autopilotDeps.env,
+                ...(ctx.autopilotDeps.fetchFn ? { fetchFn: ctx.autopilotDeps.fetchFn } : {}),
+                ...(ctx.autopilotDeps.dnsResolver ? { dnsResolver: ctx.autopilotDeps.dnsResolver } : {}),
+                ...(ctx.autopilotDeps.websiteReader ? { websiteReader: ctx.autopilotDeps.websiteReader } : {}),
+                ...(ctx.autopilotDeps.enrichmentClient ? { enrichmentClient: ctx.autopilotDeps.enrichmentClient } : {}),
+                ...(ctx.autopilotDeps.announce ? { announce: ctx.autopilotDeps.announce } : {}),
+              },
+              ctx.principal,
+              companyId,
+              importedIds,
+            );
+          }
+        }
         await ctx.repository.appendAudit(ctx.principal, {
           action: 'TOOL_LEAD_IMPORT',
           entityType: 'company',
@@ -2497,6 +2574,13 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
           after: { status: decided.status, reason: input.reason ?? null },
         });
         await reconcileQuestions(ctx.repository, ctx.principal, decided.companyId, ctx.workflowRunner);
+        if (decided.status === 'APPROVED') {
+          scheduleProductSpecsAutoCompile(
+            { repository: ctx.repository, ...(ctx.chatProvider ? { chatProvider: ctx.chatProvider } : {}) },
+            ctx.principal,
+            decided.companyId,
+          );
+        }
         const updatedClaims = await ctx.repository.listClaims(ctx.principal, input.profileVersionId);
         const sources = await ctx.repository.listSources(ctx.principal, decided.companyId);
         const block = await claimReviewListBlock(ctx.repository, ctx.principal, decided.companyId, updatedClaims, sources);
@@ -2836,9 +2920,14 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
           occurredAt: input.occurredAt ?? new Date().toISOString(),
         } as never);
         if (input.direction === 'INBOUND' && customer.status !== 'DISQUALIFIED') {
+          const isAutoNextAction =
+            !customer.nextAction?.trim() ||
+            /^(?:处理客户最新回复并形成下一步|等待客户回复|核对客户回复并准备下一步动作|待首次触达|待跟进)$/.test(
+              customer.nextAction.trim(),
+            );
           await ctx.repository.updateCustomer(ctx.principal, input.customerId, {
             ...(customer.status === 'READY_FOR_OUTREACH' ? { status: 'ACTIVE' } : {}),
-            nextAction: '核对客户回复并准备下一步动作',
+            ...(isAutoNextAction ? { nextAction: '核对客户回复并准备下一步动作' } : {}),
           } as never);
         }
         await ctx.repository.appendAudit(ctx.principal, {
@@ -3235,7 +3324,8 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
       });
       let items: unknown[] = [];
       if (typeof ctx.modelGateway.suggestMemory === 'function') {
-        items = arr(obj(await ctx.modelGateway.suggestMemory({ customer, conversation, messages } as never))['items']);
+        const rawSuggestions = await ctx.modelGateway.suggestMemory({ customer, conversation, messages } as never);
+        items = Array.isArray(rawSuggestions) ? rawSuggestions : arr(obj(rawSuggestions)['items']);
       } else {
         items = messages
           .slice(-2)
@@ -3546,6 +3636,12 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
           const companyId = await companyIdOf(ctx, input);
           const { companyId: _cid, companyName: _cname, ...patch } = input;
           const cleanedPatch = Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined));
+          const autonomyReadiness = await evaluateFullAutoReadiness(ctx.repository, ctx.principal, companyId);
+          let blockedFullAuto = false;
+          if (cleanedPatch['mode'] === 'FULL_AUTOPILOT' && !autonomyReadiness.eligibleForFullAuto) {
+            blockedFullAuto = true;
+            cleanedPatch['mode'] = 'SUPERVISED_BATCH';
+          }
           const policy = await saveAutopilotPolicy(ctx.repository, ctx.principal, companyId, cleanedPatch);
           let workflowRunId: string | null = null;
           if (policy.enabled && ctx.workflowRunner.persistent) {
@@ -3557,28 +3653,38 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
             workflowRunId = started.runId;
           }
           const readiness = await checkAutopilotReadiness(ctx.repository, ctx.principal, companyId);
-          const modeLabel = policy.mode === 'FULL_AUTOPILOT' ? '全自动外发' : '稳健批示（每日一键放行）';
+          const modeLabel = policy.mode === 'FULL_AUTOPILOT' ? '全自动托管' : '半自动 · 人工批示放行';
           const ui: UiBlock[] = [
             uiBlock(
               'MetricRow',
               {
                 metrics: [
                   { label: '托管状态', value: policy.enabled ? '已开启' : '已暂停' },
-                  { label: '执行模式', value: policy.mode === 'FULL_AUTOPILOT' ? '全自动外发' : '稳健批示' },
+                  { label: '执行模式', value: policy.mode === 'FULL_AUTOPILOT' ? '全自动托管' : '半自动批示' },
+                  { label: '全自动就绪', value: `${autonomyReadiness.score}%` },
                   { label: '每日上限', value: `${policy.dailySendCap} 封` },
-                  { label: '巡检节奏', value: `每 ${policy.cycleIntervalMinutes} 分钟` },
                 ],
               },
               '展示更新后的托管配置',
             ),
-            successNotice(
-              policy.enabled ? '外贸自动托管已生效' : '外贸自动托管已暂停',
-              policy.enabled
-                ? `系统将按「${modeLabel}」自动帮您收信、核验入库买家并推进跟进；正式询盘与报价始终留给您拍板。`
-                : '已停止后台定时自动巡检，随时可以通过对话重新开启。',
-            ),
+            blockedFullAuto
+              ? uiBlock(
+                  'Notice',
+                  {
+                    level: 'warning',
+                    title: '暂未解锁全自动，已为您保持「半自动 · 人工批示」',
+                    content: `${autonomyReadiness.headline}（补齐并定调后随时可在顶部一键切换为全自动托管。）`,
+                  },
+                  '说明全自动拦截原因与半自动保底',
+                )
+              : successNotice(
+                  policy.enabled ? '外贸自动托管已生效' : '外贸自动托管已暂停',
+                  policy.enabled
+                    ? `系统将按「${modeLabel}」自动帮您收信、核验入库买家并推进跟进；正式询盘、报价与 VIP 客户始终留给您拍板。`
+                    : '已停止后台定时自动巡检，随时可以通过对话或顶部开关重新开启。',
+                ),
           ];
-          if (policy.enabled && readiness.missingSteps.length > 0) {
+          if (policy.enabled && !blockedFullAuto && readiness.missingSteps.length > 0) {
             ui.push(
               uiBlock(
                 'Notice',
@@ -3592,12 +3698,14 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
             );
           }
           return {
-            output: { policy, workflowRunId, readiness },
-            summary: policy.enabled
-              ? readiness.missingSteps.length > 0
-                ? `已开启外贸自动托管（${modeLabel}，每日发信上限 ${policy.dailySendCap} 封），但尚有 ${readiness.missingSteps.length} 项前置准备待补齐：${readiness.missingSteps.join('；')}`
-                : `已开启外贸自动托管（${modeLabel}，每日发信上限 ${policy.dailySendCap} 封）`
-              : '已暂停外贸自动托管巡检',
+            output: { policy, workflowRunId, readiness, autonomyReadiness, blockedFullAuto },
+            summary: blockedFullAuto
+              ? `当前资料/高危冲突尚未满足全自动门槛，已为您保持「半自动 · 人工批示」。${autonomyReadiness.headline}`
+              : policy.enabled
+                ? readiness.missingSteps.length > 0
+                  ? `已开启外贸自动托管（${modeLabel}，每日发信上限 ${policy.dailySendCap} 封），但尚有 ${readiness.missingSteps.length} 项前置准备待补齐：${readiness.missingSteps.join('；')}`
+                  : `已开启外贸自动托管（${modeLabel}，每日发信上限 ${policy.dailySendCap} 封）`
+                : '已暂停外贸自动托管巡检',
             ui,
           };
         },
@@ -3755,6 +3863,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
               claimId: claim.id,
               product: claim.product ?? '',
               category: claim.category,
+              text: entry.term,
               term: entry.term,
               authorizedBy: ctx.principal.userId,
               authorizedAt: new Date().toISOString(),
@@ -3764,6 +3873,13 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
           await reconcileQuestions(ctx.repository, ctx.principal, companyId, ctx.workflowRunner);
           const state = await researchState(ctx.repository, ctx.principal, companyId);
           const profileReady = state.progress.profileReady;
+          if (profileReady) {
+            scheduleProductSpecsAutoCompile(
+              { repository: ctx.repository, ...(ctx.chatProvider ? { chatProvider: ctx.chatProvider } : {}) },
+              ctx.principal,
+              companyId,
+            );
+          }
           const staleMarkets = state.progress.markets.filter((m) => !m.current).length;
           await ctx.repository.appendAudit(ctx.principal, {
             action: 'PROFILE_QUICK_CONFIRMED',
@@ -4614,6 +4730,1398 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
               `当前版本 V${updated.version}，AI 就绪度 ${updated.readiness.score}/100；你修订的区块已自动锁定，后续重新编译也不会覆盖。`,
             ),
           ],
+        };
+      },
+    },
+
+    /* ---------- 全链路 AI-First 作业档案对话工具 ---------- */
+
+    {
+      name: 'company_profile_contract_get',
+      description: '读取企业画像 AI 作业契约（定位、核准优势、目标与不做买方、对外沟通边界、严禁承诺红线与 AI 读取原文）。',
+      inputSchema: companyInput,
+      riskLevel: 'read',
+      approval: 'never',
+      execute: async (ctx, rawInput) => {
+        const companyId = await companyIdOf(ctx, rawInput as Record<string, unknown>);
+        const { contract } = await getCompanyAiProfile(ctx.repository, ctx.principal, companyId);
+        return {
+          output: { contract },
+          summary: `企业画像 AI 作业契约 V${contract.version}（已锁定 ${contract.userEditedFields.length} 项）`,
+          ui: [
+            uiBlock(
+              'KeyValueGrid',
+              {
+                title: '企业画像 AI 作业契约',
+                items: [
+                  { label: 'AI 定位', value: contract.aiIdentity },
+                  { label: '出口能力', value: contract.exportCapabilitySummary },
+                  { label: '优先买方', value: contract.preferredBuyerSegments.join('、') || '待补' },
+                  { label: '明确不做', value: contract.excludedBuyerSegments.join('、') || '暂无' },
+                  { label: '禁说红线', value: contract.forbiddenClaims.slice(0, 3).join('；') || '暂无' },
+                ],
+              },
+              'detail',
+            ),
+          ],
+        };
+      },
+    },
+
+    {
+      name: 'company_profile_contract_update',
+      description: '通过对话直接修订并锁定企业画像 AI 作业契约（如增加不做买方、对外沟通边界或严禁承诺红线），重跑画像不覆盖。',
+      inputSchema: companyInput.merge(companyAiProfilePatchSchema),
+      riskLevel: 'write',
+      approval: 'never',
+      execute: async (ctx, rawInput) => {
+        if (!['OWNER', 'ADMIN', 'OPERATOR'].includes(ctx.principal.role)) {
+          throw new AppError(403, 'FORBIDDEN', '仅企业负责人、管理员或运营人员可修订企业画像契约');
+        }
+        const { companyId: rawCid, companyName: rawName, ...patch } = rawInput as Record<string, unknown>;
+        const companyId = await companyIdOf(ctx, { companyId: rawCid, companyName: rawName });
+        const updated = await updateCompanyAiProfile(ctx.repository, ctx.principal, companyId, companyAiProfilePatchSchema.parse(patch));
+        return {
+          output: { contract: updated },
+          summary: `已更新并锁定企业画像 AI 作业契约（V${updated.version}）`,
+          ui: [successNotice('企业画像 AI 契约已保存锁定', `当前 V${updated.version}，已锁定 ${updated.userEditedFields.length} 个区块。`)],
+        };
+      },
+    },
+
+    {
+      name: 'market_playbook_get',
+      description: '读取全球市场分国 AI 作业打法（优先级权重、触达语种/通道顺序、当地关键词与排除词、合规门槛、商务护栏与红线）。',
+      inputSchema: companyInput.extend({
+        countryCode: z.string().trim().min(2).max(8).optional(),
+        productName: z.string().trim().max(160).optional(),
+      }),
+      riskLevel: 'read',
+      approval: 'never',
+      execute: async (ctx, rawInput) => {
+        const input = rawInput as Record<string, unknown>;
+        const companyId = await companyIdOf(ctx, input);
+        const { playbooks } = await listMarketAiPlaybooks(ctx.repository, ctx.principal, companyId);
+        const cc = typeof input['countryCode'] === 'string' ? input['countryCode'].trim().toUpperCase() : '';
+        const prod = typeof input['productName'] === 'string' ? normalizedFactText(input['productName']) : '';
+        const filtered = playbooks.filter((p) => (!cc || p.countryCode === cc) && (!prod || normalizedFactText(p.productName) === prod));
+        return {
+          output: { playbooks: filtered },
+          summary: `读取到 ${filtered.length} 份分国 AI 作业打法`,
+          ui: filtered.length
+            ? [
+                uiBlock(
+                  'DataTable',
+                  {
+                    title: '全球市场分国 AI 作业打法',
+                    columns: [
+                      { key: 'market', label: '国家 / 产品' },
+                      { key: 'tier', label: '优先级' },
+                      { key: 'lang', label: '语种与通道' },
+                      { key: 'strategy', label: '切入打法' },
+                    ],
+                    rows: filtered.slice(0, 10).map((p) => ({
+                      market: `${p.countryName}(${p.countryCode}) · ${p.productName}`,
+                      tier: `${MARKET_PRIORITY_TIER_LABELS[p.priorityTier]} (${p.priorityWeight})`,
+                      lang: `${p.outreachLanguage} · ${p.channelOrder.slice(0, 2).join('→')}`,
+                      strategy: p.entryStrategy.slice(0, 80),
+                    })),
+                  },
+                  'list',
+                ),
+              ]
+            : [emptyNotice('暂无分国 AI 作业打法', '请先运行一次全球市场分析或直接告诉我要设置哪个国家的开发打法。')],
+        };
+      },
+    },
+
+    {
+      name: 'market_playbook_update',
+      description:
+        '通过对话直接修订并锁定某个目标国家的 AI 作业打法（语种、通道顺序、优先级权重、当地关键词与排除词、合规门槛、商务护栏与禁说红线）。',
+      inputSchema: companyInput.merge(marketAiPlaybookPatchSchema),
+      riskLevel: 'write',
+      approval: 'never',
+      execute: async (ctx, rawInput) => {
+        if (!['OWNER', 'ADMIN', 'OPERATOR'].includes(ctx.principal.role)) {
+          throw new AppError(403, 'FORBIDDEN', '仅企业负责人、管理员或运营人员可修订市场 AI 作业打法');
+        }
+        const { companyId: rawCid, companyName: rawName, ...patch } = rawInput as Record<string, unknown>;
+        const companyId = await companyIdOf(ctx, { companyId: rawCid, companyName: rawName });
+        const updated = await updateMarketAiPlaybook(ctx.repository, ctx.principal, companyId, marketAiPlaybookPatchSchema.parse(patch));
+        return {
+          output: { playbook: updated },
+          summary: `已更新并锁定「${updated.countryName} · ${updated.productName}」AI 作业打法`,
+          ui: [
+            successNotice(
+              `已锁定 ${updated.countryName}(${updated.countryCode}) AI 作业打法`,
+              `${MARKET_PRIORITY_TIER_LABELS[updated.priorityTier]}（权重 ${updated.priorityWeight}）· ${updated.outreachLanguage} · ${updated.channelOrder.slice(0, 2).join('→')}；重跑市场报告后保留锁定。`,
+            ),
+          ],
+        };
+      },
+    },
+
+    {
+      name: 'buyer_brief_get',
+      description:
+        '读取指定潜在客户的单客 AI 作业档案（匹配判定、绑定产品、破冰切入点、语种通道、VIP 托管权限、单客毛利/条款覆盖、人工批注与红线）。',
+      inputSchema: companyInput.extend({ customerId: z.string().uuid() }),
+      riskLevel: 'read',
+      approval: 'never',
+      execute: async (ctx, rawInput) => {
+        const input = rawInput as { companyId?: string; companyName?: string; customerId: string };
+        const companyId = await companyIdOf(ctx, input);
+        const brief = await getBuyerAiBrief(ctx.repository, ctx.principal, companyId, input.customerId);
+        return {
+          output: { brief },
+          summary: `已读取「${brief.legalName}」单客 AI 作业档案（${BUYER_FIT_VERDICT_LABELS[brief.fitVerdict]}）`,
+          ui: [
+            uiBlock(
+              'KeyValueGrid',
+              {
+                title: `单客 AI 作业档案 · ${brief.legalName}`,
+                items: [
+                  {
+                    label: '匹配与托管',
+                    value: `${BUYER_FIT_VERDICT_LABELS[brief.fitVerdict]} · ${BUYER_AUTONOMY_TIER_LABELS[brief.autonomyTier]}`,
+                  },
+                  { label: '绑定产品', value: brief.linkedProducts.join('、') || '未绑定' },
+                  { label: '语种与通道', value: `${brief.preferredLanguage} · ${brief.preferredChannel}` },
+                  { label: '切入点', value: brief.outreachAngle },
+                  { label: '人工批注', value: brief.humanReviewNotes || '无' },
+                  { label: '单客红线', value: brief.riskRedlines.slice(0, 3).join('；') || '无' },
+                ],
+              },
+              'detail',
+            ),
+          ],
+        };
+      },
+    },
+
+    {
+      name: 'buyer_brief_update',
+      description:
+        '通过对话直接修订并锁定某位客户的单客 AI 作业档案（绑定产品线、VIP 强制人工批示/暂停自动序列、沟通语种、破冰角度、单客毛利/条款覆盖、人工指令与红线）。',
+      inputSchema: companyInput.extend({ customerId: z.string().uuid() }).merge(buyerAiBriefPatchSchema),
+      riskLevel: 'write',
+      approval: 'never',
+      execute: async (ctx, rawInput) => {
+        if (!['OWNER', 'ADMIN', 'OPERATOR'].includes(ctx.principal.role)) {
+          throw new AppError(403, 'FORBIDDEN', '仅企业负责人、管理员或运营人员可修订单客 AI 作业档案');
+        }
+        const { companyId: rawCid, companyName: rawName, customerId, ...patch } = rawInput as Record<string, unknown>;
+        const companyId = await companyIdOf(ctx, { companyId: rawCid, companyName: rawName });
+        const updated = await updateBuyerAiBrief(
+          ctx.repository,
+          ctx.principal,
+          companyId,
+          String(customerId),
+          buyerAiBriefPatchSchema.parse(patch),
+        );
+        return {
+          output: { brief: updated },
+          summary: `已更新并锁定「${updated.legalName}」单客 AI 作业档案（V${updated.version}）`,
+          ui: [
+            successNotice(
+              `已锁定「${updated.legalName}」单客 AI 档案`,
+              `托管权限：${BUYER_AUTONOMY_TIER_LABELS[updated.autonomyTier]}；后续开发信、自动跟进、询盘回复与报价试算立即生效。`,
+            ),
+          ],
+        };
+      },
+    },
+
+    {
+      name: 'assessment_directives_get',
+      description: '读取企业外贸能力评估 AI 执行护栏（合规闸门、强制人工批示、市场导向、付款风控底线与建议日发信上限）。',
+      inputSchema: companyInput,
+      riskLevel: 'read',
+      approval: 'never',
+      execute: async (ctx, rawInput) => {
+        const companyId = await companyIdOf(ctx, rawInput as Record<string, unknown>);
+        const directives = await getAssessmentAiDirectives(ctx.repository, ctx.principal, companyId);
+        return {
+          output: { directives },
+          summary: `外贸评估 AI 执行护栏（合规强制批示：${directives.complianceGate.enforceApprovalMode ? '开启' : '未触发'}，建议日发上限 ${directives.capacityThrottle.recommendedDailySendCap} 封）`,
+          ui: [
+            uiBlock(
+              'KeyValueGrid',
+              {
+                title: '外贸能力评估 AI 执行护栏',
+                items: [
+                  { label: '合规发信闸门', value: directives.complianceGate.enforceApprovalMode ? '强制人工批示再发' : '按托管策略运行' },
+                  { label: '合规指令', value: directives.complianceGate.note },
+                  { label: '付款风控底线', value: directives.commercialGuardrails.paymentFloor },
+                  { label: '优先区域', value: directives.marketSteering.priorityRegions.join('、') || '暂无' },
+                  {
+                    label: '产能日发建议',
+                    value: `${directives.capacityThrottle.recommendedDailySendCap} 封/日 · ${directives.capacityThrottle.capacityNote}`,
+                  },
+                ],
+              },
+              'detail',
+            ),
+          ],
+        };
+      },
+    },
+
+    {
+      name: 'assessment_directives_update',
+      description: '通过对话直接修订并锁定外贸评估 AI 执行护栏（开启/关闭合规强制批示、付款底线、认证提示与产能节流上限）。',
+      inputSchema: companyInput.merge(assessmentAiDirectivesPatchSchema),
+      riskLevel: 'write',
+      approval: 'never',
+      execute: async (ctx, rawInput) => {
+        if (!['OWNER', 'ADMIN', 'OPERATOR'].includes(ctx.principal.role)) {
+          throw new AppError(403, 'FORBIDDEN', '仅企业负责人、管理员或运营人员可修订外贸评估执行护栏');
+        }
+        const { companyId: rawCid, companyName: rawName, ...patch } = rawInput as Record<string, unknown>;
+        const companyId = await companyIdOf(ctx, { companyId: rawCid, companyName: rawName });
+        const updated = await updateAssessmentAiDirectives(
+          ctx.repository,
+          ctx.principal,
+          companyId,
+          assessmentAiDirectivesPatchSchema.parse(patch),
+        );
+        return {
+          output: { directives: updated },
+          summary: '已更新并锁定外贸能力评估 AI 执行护栏',
+          ui: [successNotice('外贸评估 AI 执行护栏已保存锁定', updated.complianceGate.note)],
+        };
+      },
+    },
+
+    {
+      name: 'customer_intelligence_get',
+      description: '查看指定潜在客户的多源权威情报档案（T1 全球法人 LEI/工商/招采、T2 官网与域名邮局体检、近期项目动态及新鲜度状态）。',
+      inputSchema: companyInput.extend({
+        customerId: id.optional().describe('客户 ID（与 customerName 二选一）'),
+        customerName: z.string().trim().min(1).max(160).optional().describe('客户名称关键词'),
+      }),
+      riskLevel: 'read',
+      approval: 'never',
+      execute: async (ctx, rawInput) => {
+        const parsed = rawInput as { companyId?: string; companyName?: string; customerId?: string; customerName?: string };
+        const companyId = await companyIdOf(ctx, parsed);
+        let customerId = parsed.customerId;
+        if (!customerId && parsed.customerName) {
+          const all = await ctx.repository.listCustomers(ctx.principal, companyId);
+          const kw = parsed.customerName.toLowerCase();
+          customerId = all.find((c) => c.legalName.toLowerCase().includes(kw))?.id;
+        }
+        if (!customerId) throw new AppError(404, 'CUSTOMER_NOT_FOUND', '未找到匹配客户，请提供客户 ID 或准确名称');
+        const dossier = await getBuyerIntelligence(ctx.repository, ctx.principal, companyId, customerId);
+        return {
+          output: { dossier },
+          summary: `${dossier.legalName} 权威情报：${dossier.authorityScore}/100（${BUYER_FRESHNESS_LABELS[dossier.freshnessStatus]}，${dossier.highestTier ? BUYER_SOURCE_TIER_LABELS[dossier.highestTier] : '尚未核验'}）`,
+          ui: [
+            uiBlock(
+              'KeyValueGrid',
+              {
+                title: `${dossier.legalName} · 多源权威情报档案`,
+                items: [
+                  {
+                    label: '权威评分与保鲜状态',
+                    value: `${dossier.authorityScore}/100 · ${BUYER_FRESHNESS_LABELS[dossier.freshnessStatus]}（每 ${dossier.refreshCadenceDays} 天自动复核）`,
+                  },
+                  {
+                    label: 'T1 法定主体核验',
+                    value: dossier.entity.lei
+                      ? `LEI ${dossier.entity.lei}（${dossier.entity.entityStatus}）${dossier.entity.ultimateParent ? ` · 控股集团 ${dossier.entity.ultimateParent}` : ''}`
+                      : dossier.entity.registrationId
+                        ? `注册号 ${dossier.entity.registrationId}（${dossier.entity.entityStatus}）`
+                        : '暂未匹配到 T1 法人注册号，建议执行实时刷新',
+                  },
+                  {
+                    label: 'T2 域名与邮局健康',
+                    value: dossier.domainHealth
+                      ? `${dossier.domainHealth.domain} · ${dossier.domainHealth.mailProvider || '无 MX 记录'}${dossier.domainHealth.domainAgeYears != null ? ` · 域龄 ${dossier.domainHealth.domainAgeYears} 年` : ''}`
+                      : '尚未体检官网域名',
+                  },
+                  {
+                    label: '招采与动态线索',
+                    value: `招采/项目 ${dossier.procurementSignals.length} 条 · 供应商入口 ${dossier.supplierPortals.length} 个 · 新闻动态 ${dossier.recentNews.length} 条`,
+                  },
+                  ...(dossier.riskAlerts.length ? [{ label: '权威风险预警', value: dossier.riskAlerts.join('；') }] : []),
+                ],
+              },
+              '展示单客多源权威情报快照',
+            ),
+          ],
+        };
+      },
+    },
+
+    {
+      name: 'customer_intelligence_refresh',
+      description:
+        '立即为指定潜在客户（或批量过期客户）执行多源权威情报刷新（GLEIF LEI、Wikidata、SEC、政府招采反查、RDAP/DNS 邮局体检、官网关键路径深抓与公开新闻），并自动反哺 AI 作业档案。',
+      inputSchema: companyInput.extend({
+        customerId: id.optional().describe('单客刷新时传客户 ID；不传则按过期优先批量刷新'),
+        customerName: z.string().trim().min(1).max(160).optional().describe('单客刷新时可传客户名称'),
+        limit: z.number().int().min(1).max(10).default(5).describe('批量刷新上限（默认 5 家）'),
+      }),
+      riskLevel: 'write',
+      approval: 'never',
+      execute: async (ctx, rawInput) => {
+        if (!['OWNER', 'ADMIN', 'OPERATOR'].includes(ctx.principal.role)) {
+          throw new AppError(403, 'FORBIDDEN', '仅企业负责人、管理员或运营人员可执行权威情报刷新');
+        }
+        const parsed = rawInput as {
+          companyId?: string;
+          companyName?: string;
+          customerId?: string;
+          customerName?: string;
+          limit?: number;
+        };
+        const companyId = await companyIdOf(ctx, parsed);
+        if (!ctx.autopilotDeps) {
+          throw new AppError(503, 'INTEL_SERVICE_UNAVAILABLE', '权威情报探测依赖未初始化');
+        }
+        const intelDeps = {
+          repository: ctx.repository,
+          env: ctx.autopilotDeps.env,
+          ...(ctx.autopilotDeps.fetchFn ? { fetchFn: ctx.autopilotDeps.fetchFn } : {}),
+          ...(ctx.autopilotDeps.dnsResolver ? { dnsResolver: ctx.autopilotDeps.dnsResolver } : {}),
+          ...(ctx.autopilotDeps.websiteReader ? { websiteReader: ctx.autopilotDeps.websiteReader } : {}),
+          ...(ctx.autopilotDeps.enrichmentClient ? { enrichmentClient: ctx.autopilotDeps.enrichmentClient } : {}),
+          ...(ctx.autopilotDeps.announce ? { announce: ctx.autopilotDeps.announce } : {}),
+        };
+
+        let targetId = parsed.customerId;
+        if (!targetId && parsed.customerName) {
+          const all = await ctx.repository.listCustomers(ctx.principal, companyId);
+          const kw = parsed.customerName.toLowerCase();
+          targetId = all.find((c) => c.legalName.toLowerCase().includes(kw))?.id;
+          if (!targetId) throw new AppError(404, 'CUSTOMER_NOT_FOUND', `未找到名称包含「${parsed.customerName}」的客户`);
+        }
+
+        if (targetId) {
+          const res = await refreshBuyerIntelligence(intelDeps, ctx.principal, companyId, targetId, {
+            trigger: 'manual',
+            announceChanges: false,
+          });
+          const d = res.dossier;
+          return {
+            output: res,
+            summary: `已完成「${d.legalName}」多源权威情报刷新：权威分 ${d.authorityScore}/100，命中 ${d.sourceChecks.filter((s) => s.status === 'HIT').length} 个权威源，新变更 ${res.changes.length} 项`,
+            ui: [
+              uiBlock(
+                'MetricRow',
+                {
+                  metrics: [
+                    { label: '权威评分', value: `${d.authorityScore}/100` },
+                    { label: '最高来源', value: d.highestTier ? BUYER_SOURCE_TIER_LABELS[d.highestTier] : '待补充' },
+                    { label: '招采/动态', value: `${d.procurementSignals.length + d.recentNews.length} 条` },
+                    { label: '新增渠道', value: `${res.addedChannels} 条` },
+                  ],
+                },
+                '展示单客权威刷新核心指标',
+              ),
+              successNotice(
+                `已刷新「${d.legalName}」权威档案`,
+                res.changes.length
+                  ? `最新发现：${res.changes
+                      .slice(0, 3)
+                      .map((c) => c.summary)
+                      .join('；')}`
+                  : `已完成全部权威源交叉核验，下次自动保鲜日期：${d.nextRefreshAt?.slice(0, 10) ?? '自动排期'}。`,
+              ),
+            ],
+          };
+        }
+
+        const batch = await refreshStaleCustomersBatch(intelDeps, ctx.principal, companyId, {
+          onlyStale: true,
+          limit: parsed.limit ?? 5,
+          trigger: 'manual',
+        });
+        return {
+          output: batch,
+          summary:
+            batch.refreshed > 0
+              ? `已批量刷新 ${batch.refreshed} 家过期/未核验客户的权威情报档案`
+              : '当前全部潜在客户档案均处于新鲜保鲜期内，无需重复刷新',
+          ui: [
+            successNotice(
+              batch.refreshed > 0 ? `已刷新 ${batch.refreshed} 家客户权威情报` : '客户权威档案均为最新',
+              batch.results.length
+                ? batch.results.map((r) => `${r.legalName}（${r.authorityScore}分 · 变更 ${r.changeCount} 项）`).join('；')
+                : '分层自动保鲜机制正在持续运行中。',
+            ),
+          ],
+        };
+      },
+    },
+
+    {
+      name: 'global_buyer_discovery_scan',
+      description:
+        '跨行业 × 全球任意国家潜在客户发现规划与实时权威种子扫描：根据本企业业务形态（标准工业品/OEM定制/工程成套/消费品/软件服务）与目标国家自动生成当地语种找客通道和检索词，并即时从 GLEIF 全球法人库、Wikidata 实体图谱、SEC EDGAR 及当地行业新闻抓取真实存续企业种子。',
+      inputSchema: companyInput.extend({
+        countryCode: z.string().trim().min(2).max(3).describe('目标国家 2 位 ISO 代码，如 DE / US / JP / MX / SA / MY / BR'),
+        productName: z.string().trim().max(160).optional().describe('产品或服务名称（缺省自动读取企业产品说明书）'),
+        offeringMode: z
+          .enum(['STANDARD_GOODS', 'CUSTOM_OEM', 'ENGINEERING_PROJECT', 'CONSUMER_GOODS', 'SOFTWARE_SERVICE'])
+          .optional()
+          .describe('可选覆盖业务形态'),
+        industryLabel: z.string().trim().max(100).optional().describe('可选覆盖所属行业名称'),
+        runLiveSeedScan: z.boolean().default(true).describe('是否立即执行 GLEIF/Wikidata/SEC/新闻多源实时种子扫描'),
+      }),
+      riskLevel: 'read',
+      approval: 'never',
+      execute: async (ctx, rawInput) => {
+        const parsed = rawInput as {
+          companyId?: string;
+          companyName?: string;
+          countryCode: string;
+          productName?: string;
+          offeringMode?: 'STANDARD_GOODS' | 'CUSTOM_OEM' | 'ENGINEERING_PROJECT' | 'CONSUMER_GOODS' | 'SOFTWARE_SERVICE';
+          industryLabel?: string;
+          runLiveSeedScan?: boolean;
+        };
+        const companyId = await companyIdOf(ctx, parsed);
+        const company = await ctx.repository.getCompany(ctx.principal, companyId);
+        const cc = parsed.countryCode.toUpperCase();
+        const aiSearchCtx = await buildMarketSearchAiContext(ctx.repository, ctx.principal, companyId, {
+          ...(parsed.productName ? { productName: parsed.productName } : {}),
+          countryCodes: [cc],
+        });
+        const spec = aiSearchCtx.productSpec;
+        const reqProdNorm = (parsed.productName ?? '').trim().toLowerCase();
+        const reqIndNorm = (parsed.industryLabel ?? '').trim().toLowerCase();
+        const specMatchesRequest = Boolean(
+          spec &&
+            (!reqProdNorm ||
+              spec.productName.trim().toLowerCase().includes(reqProdNorm) ||
+              reqProdNorm.includes(spec.productName.trim().toLowerCase())) &&
+            (!parsed.offeringMode || spec.offeringMode === parsed.offeringMode) &&
+            (!reqIndNorm ||
+              spec.industryLabel.trim().toLowerCase().includes(reqIndNorm) ||
+              reqIndNorm.includes(spec.industryLabel.trim().toLowerCase())),
+        );
+        const planInput: GlobalDiscoveryPlanInput = {
+          productName: parsed.productName || spec?.productName || company?.displayName || '主营产品',
+          offeringMode: parsed.offeringMode ?? (specMatchesRequest ? spec?.offeringMode : undefined),
+          industryLabel: parsed.industryLabel ?? (specMatchesRequest ? spec?.industryLabel : undefined) ?? company?.industry,
+          countryCode: cc,
+          targetBuyerRoles: specMatchesRequest ? aiSearchCtx.targetBuyerRoles : [],
+          englishNames: specMatchesRequest ? (spec?.searchPack.englishNames ?? []) : [],
+          positiveKeywords: specMatchesRequest ? (spec?.searchPack.positiveKeywords ?? []) : [],
+          localKeywords: specMatchesRequest ? aiSearchCtx.localKeywords : [],
+          negativeKeywords: specMatchesRequest ? aiSearchCtx.negativeKeywords : [],
+          excludedBuyerTypes: specMatchesRequest ? aiSearchCtx.excludedBuyerTypes : [],
+          hsCodes: specMatchesRequest ? aiSearchCtx.hsCodes : [],
+          cpvCodes: specMatchesRequest ? aiSearchCtx.cpvCodes : [],
+          applications: specMatchesRequest ? (spec?.buyerIcp.applications ?? []) : [],
+        };
+
+        if (parsed.runLiveSeedScan === false) {
+          const plan = buildGlobalDiscoveryPlan(planInput);
+          return {
+            output: { plan },
+            summary: `已生成「${plan.productName} → ${plan.countryNameZh} (${plan.countryCode})」跨行业找客规划：${plan.recommendedChannels.length} 条推荐通道，当地语种 ${plan.languageName}`,
+            ui: [
+              uiBlock(
+                'DataTable',
+                {
+                  title: `${plan.countryNameZh} (${plan.countryCode}) · 推荐权威找客通道（${plan.languageName}）`,
+                  columns: [
+                    { key: 'label', title: '找客通道' },
+                    { key: 'tier', title: '权威等级' },
+                    { key: 'rationale', title: '适配原因' },
+                  ],
+                  rows: plan.recommendedChannels.map((ch) => ({
+                    label: ch.label,
+                    tier: BUYER_SOURCE_TIER_LABELS[ch.tier],
+                    rationale: ch.rationale,
+                  })),
+                },
+                '展示按行业与国家动态生成的找客通道',
+              ),
+            ],
+          };
+        }
+
+        const harvest = await harvestGlobalBuyerSeeds(planInput, {
+          ...(ctx.autopilotDeps?.fetchFn ? { fetchFn: ctx.autopilotDeps.fetchFn } : {}),
+          ...(ctx.autopilotDeps?.deepseekWebTools ? { deepseekWebTools: ctx.autopilotDeps.deepseekWebTools } : {}),
+        });
+        const { plan, seeds, newsSignals, coverage } = harvest;
+        const blocks: UiBlock[] = [
+          uiBlock(
+            'MetricRow',
+            {
+              metrics: [
+                { label: '目标市场/语种', value: `${plan.countryNameZh} · ${plan.languageName}` },
+                { label: '行业形态', value: plan.industryLabel },
+                { label: 'T1 存续种子', value: `${seeds.length} 家` },
+                { label: '行业活信号', value: `${newsSignals.length} 条` },
+              ],
+            },
+            '展示全球跨行业找客扫描汇总指标',
+          ),
+        ];
+
+        if (seeds.length) {
+          blocks.push(
+            uiBlock(
+              'DataTable',
+              {
+                title: `${plan.countryNameZh} (${plan.countryCode}) · 真实存续潜在买家种子`,
+                columns: [
+                  { key: 'legalName', title: '企业法定全称' },
+                  { key: 'identity', title: '权威编码/官网' },
+                  { key: 'source', title: '来源库' },
+                  { key: 'hint', title: '所在地/行业线索' },
+                ],
+                rows: seeds.slice(0, 10).map((s) => ({
+                  legalName: s.legalName,
+                  identity: [s.lei ? `LEI ${s.lei}` : (s.registrationId ?? ''), s.domain ?? ''].filter(Boolean).join(' · ') || '已核实',
+                  source: s.sourceName,
+                  hint: [s.city, s.industryHint].filter(Boolean).join(' · ') || s.entityStatus,
+                })),
+              },
+              '展示实时拉取的全球权威存续企业种子',
+            ),
+          );
+        }
+
+        blocks.push(
+          uiBlock(
+            'DataTable',
+            {
+              title: '多源检索覆盖回执与当地语种词组',
+              columns: [
+                { key: 'source', title: '数据源' },
+                { key: 'status', title: '状态' },
+                { key: 'detail', title: '核验明细' },
+              ],
+              rows: coverage.map((c) => ({
+                source: c.sourceName,
+                status: c.status === 'HIT' ? `命中 ${c.hitCount}` : c.status,
+                detail: c.detail,
+              })),
+            },
+            '展示跨行业全球找客多源覆盖回执',
+          ),
+        );
+
+        return {
+          output: { plan, harvest },
+          summary: `已完成「${plan.productName} → ${plan.countryNameZh} (${plan.countryCode})」全球权威扫描：命中 ${seeds.length} 家 T1 存续企业种子、${newsSignals.length} 条当地行业动态`,
+          ui: blocks,
+        };
+      },
+    },
+
+    {
+      name: 'ai_demand_recommend_markets',
+      description:
+        '零行业预设的 AI 跨行业市场与买方直推工具：直接读取本企业完整画像、现有资质、产能/价位与具体产品（不强制依赖海关 HS 统计），推演最值得切入的 3–5 个出口目标国家、每类潜在需求买方画像及首单切入打法，并呈现一键启动勘探的横向对比矩阵。',
+      inputSchema: companyInput.extend({
+        productName: z.string().trim().max(160).optional().describe('指定产品或服务名称（缺省使用企业主营产品）'),
+        offeringMode: z.enum(['STANDARD_GOODS', 'CUSTOM_OEM', 'ENGINEERING_PROJECT', 'CONSUMER_GOODS', 'SOFTWARE_SERVICE']).optional(),
+        industryLabel: z.string().trim().max(100).optional(),
+        forceRefresh: z.boolean().optional().describe('是否强制让 AI 重新推演'),
+      }),
+      riskLevel: 'read',
+      approval: 'never',
+      execute: async (ctx, rawInput) => {
+        const parsed = rawInput as {
+          companyId?: string;
+          companyName?: string;
+          productName?: string;
+          offeringMode?: 'STANDARD_GOODS' | 'CUSTOM_OEM' | 'ENGINEERING_PROJECT' | 'CONSUMER_GOODS' | 'SOFTWARE_SERVICE';
+          industryLabel?: string;
+          forceRefresh?: boolean;
+        };
+        const companyId = await companyIdOf(ctx, parsed);
+        const rec = await recommendCrossIndustryMarketsWithAi(ctx.repository, ctx.principal, companyId, ctx.chatProvider, {
+          ...(parsed.productName ? { productName: parsed.productName } : {}),
+          ...(parsed.offeringMode ? { offeringMode: parsed.offeringMode } : {}),
+          ...(parsed.industryLabel ? { industryLabel: parsed.industryLabel } : {}),
+          ...(parsed.forceRefresh ? { forceRefresh: true } : {}),
+        });
+        const diffLabel: Record<string, string> = { EASY: '门槛低·首单快', MEDIUM: '中等门槛', HARD: '高壁垒·高毛利' };
+        const topMarkets = rec.recommendedMarkets.slice(0, 5);
+        const bestFit = Math.max(...topMarkets.map((m) => m.fitScore));
+        const bestKey = topMarkets.find((m) => m.fitScore === bestFit)?.countryCode;
+        const blocks: UiBlock[] = [
+          uiBlock(
+            'ComparisonMatrix',
+            {
+              title: `AI 跨行业优先出口国与潜在买方推演 · ${rec.productName}`,
+              subtitle: rec.companySummary,
+              selectAction: 'agent-choice',
+              options: topMarkets.map((m, idx) => ({
+                key: m.countryCode,
+                title: `${m.countryNameZh}（${m.countryCode}）`,
+                badge: diffLabel[m.entryDifficulty] ?? m.entryDifficulty,
+                recommended: idx === 0,
+                summary: m.whyThisMarket,
+                actionLabel: `立即勘探${m.countryNameZh}买方`,
+                payload: {
+                  choiceKey: `explore_${m.countryCode}`,
+                  choiceLabel: `优先按 ${m.countryNameZh}（${m.countryCode}）启动 AI 潜在需求客户勘探（产品：${rec.productName}）`,
+                  countryCode: m.countryCode,
+                  productName: rec.productName,
+                },
+              })),
+              criteria: [
+                {
+                  key: 'fit',
+                  label: 'AI 综合适配分',
+                  values: Object.fromEntries(topMarkets.map((m) => [m.countryCode, `${m.fitScore} / 100`])),
+                  ...(bestKey ? { highlightOptionKey: bestKey } : {}),
+                },
+                {
+                  key: 'buyers',
+                  label: '重点潜在需求客户',
+                  values: Object.fromEntries(topMarkets.map((m) => [m.countryCode, m.idealBuyerTypes.join('、')])),
+                },
+                {
+                  key: 'strategy',
+                  label: '首单切入打法',
+                  values: Object.fromEntries(topMarkets.map((m) => [m.countryCode, m.firstOrderStrategy])),
+                },
+                {
+                  key: 'cycle',
+                  label: '预计首单周期',
+                  values: Object.fromEntries(topMarkets.map((m) => [m.countryCode, m.estimatedCycle])),
+                },
+                {
+                  key: 'compliance',
+                  label: '准入与合规提醒',
+                  values: Object.fromEntries(
+                    topMarkets.map((m) => [m.countryCode, m.complianceWatchouts.join('；') || '按常规清关与商务条款核验']),
+                  ),
+                },
+              ],
+            },
+            '展示 AI 跨行业推演的优先出口国与买方对比矩阵',
+          ),
+        ];
+        return {
+          output: rec,
+          summary: `AI 已基于企业画像与「${rec.productName}」推演出 ${topMarkets.length} 个优先目标出口国：${topMarkets.map((m) => `${m.countryNameZh}(${m.fitScore}分)`).join('、')}`,
+          ui: blocks,
+        };
+      },
+    },
+
+    {
+      name: 'frontier_explore_next',
+      description:
+        '全行业通用 AI 需求推演 + 全球三维非重复勘探工具：先由 AI 结合完整企业画像与产品自主推导该国下游潜在需求买方画像与原生检索切片（绝不限死预设行业），搜索前自动注入 -site: 硬排重，搜回候选后由 AI 批量研判自动拦截同行竞争对手与无关企业，为每家真实潜在客户写清「需求依据与切入抓手」并存入候选池。',
+      inputSchema: companyInput.extend({
+        countryCode: z.string().trim().min(2).max(3).describe('目标国家 2 位 ISO 代码，如 DE / MY / BR / US / MX / ZA / JP'),
+        productName: z.string().trim().max(160).optional().describe('产品名称（缺省使用企业主营产品）'),
+        offeringMode: z.enum(['STANDARD_GOODS', 'CUSTOM_OEM', 'ENGINEERING_PROJECT', 'CONSUMER_GOODS', 'SOFTWARE_SERVICE']).optional(),
+        industryLabel: z.string().trim().max(100).optional(),
+        sliceCount: z.number().int().min(1).max(3).default(2).describe('本轮并行勘探切片数（默认 2）'),
+        refreshBlueprint: z.boolean().optional().describe('是否强制让 AI 根据最新企业画像重新推演检索蓝图'),
+        snowballCompany: z.string().trim().max(120).optional().describe('可选：围绕某家已知优质企业做雪球裂变'),
+        snowballMode: z.enum(['SNOWBALL_BRAND', 'SNOWBALL_AWARD', 'SNOWBALL_LOOKALIKE']).optional(),
+        snowballHint: z.string().trim().max(200).optional().describe('可选：雪球裂变线索词（如对方代理的品牌名或主营方向）'),
+      }),
+      riskLevel: 'write',
+      approval: 'never',
+      execute: async (ctx, rawInput) => {
+        if (!['OWNER', 'ADMIN', 'OPERATOR'].includes(ctx.principal.role)) {
+          throw new AppError(403, 'FORBIDDEN', '仅企业负责人、管理员或运营人员可执行全球勘探');
+        }
+        const parsed = rawInput as {
+          companyId?: string;
+          companyName?: string;
+          countryCode: string;
+          productName?: string;
+          offeringMode?: 'STANDARD_GOODS' | 'CUSTOM_OEM' | 'ENGINEERING_PROJECT' | 'CONSUMER_GOODS' | 'SOFTWARE_SERVICE';
+          industryLabel?: string;
+          sliceCount?: number;
+          refreshBlueprint?: boolean;
+          snowballCompany?: string;
+          snowballMode?: 'SNOWBALL_BRAND' | 'SNOWBALL_AWARD' | 'SNOWBALL_LOOKALIKE';
+          snowballHint?: string;
+        };
+        const companyId = await companyIdOf(ctx, parsed);
+        const res = await runMarketFrontierExploreRound(
+          {
+            repository: ctx.repository,
+            env: ctx.env,
+            ...(ctx.chatProvider ? { chatProvider: ctx.chatProvider } : {}),
+            ...(ctx.autopilotDeps?.fetchFn ? { fetchFn: ctx.autopilotDeps.fetchFn } : {}),
+            ...(ctx.autopilotDeps?.dnsResolver ? { dnsResolver: ctx.autopilotDeps.dnsResolver } : {}),
+            ...(ctx.autopilotDeps?.websiteReader ? { websiteReader: ctx.autopilotDeps.websiteReader } : {}),
+            ...(ctx.autopilotDeps?.deepseekWebTools ? { deepseekWebTools: ctx.autopilotDeps.deepseekWebTools } : {}),
+          },
+          ctx.principal,
+          companyId,
+          {
+            countryCode: parsed.countryCode.toUpperCase(),
+            ...(parsed.productName ? { productName: parsed.productName } : {}),
+            ...(parsed.offeringMode ? { offeringMode: parsed.offeringMode } : {}),
+            ...(parsed.industryLabel ? { industryLabel: parsed.industryLabel } : {}),
+            sliceCount: parsed.sliceCount ?? 2,
+            ...(parsed.refreshBlueprint ? { refreshBlueprint: true } : {}),
+            ...(parsed.snowballCompany
+              ? {
+                  snowballTarget: {
+                    mode: parsed.snowballMode ?? 'SNOWBALL_LOOKALIKE',
+                    companyName: parsed.snowballCompany,
+                    ...(parsed.snowballHint ? { hint: parsed.snowballHint } : {}),
+                  },
+                }
+              : {}),
+          },
+        );
+        const doneSlices = res.frontier.slices.filter((s) => s.status !== 'PENDING').length;
+        const aiFiltered = res.filteredOut.length;
+        const blocks: UiBlock[] = [
+          uiBlock(
+            'MetricRow',
+            {
+              metrics: [
+                { label: '勘探轮次 / 进度', value: `第 ${res.roundLog.round} 轮 · ${doneSlices}/${res.frontier.slices.length}` },
+                {
+                  label: 'AI 研判净新增',
+                  value: `${res.newProspects.length} 家`,
+                  hint: `排重 ${res.roundLog.duplicateSkippedCount}${aiFiltered > 0 ? ` · AI拦截同行/无关 ${aiFiltered}` : ''}`,
+                },
+                { label: '累计唯一候选池', value: `${res.frontier.totalUniqueProspects} 家` },
+                { label: '已见域名避重', value: `${res.roundLog.negativeDomainsApplied} 域名` },
+              ],
+            },
+            '展示本轮 AI 需求研判与非重复全球勘探汇总指标',
+          ),
+        ];
+        if (res.newProspects.length) {
+          blocks.push(
+            uiBlock(
+              'DataTable',
+              {
+                title: `${res.frontier.countryNameZh} · 第 ${res.roundLog.round} 轮 AI 研判通过的潜在需求客户`,
+                columns: [
+                  { key: 'legalName', title: '企业名称' },
+                  { key: 'role', title: 'AI 买方角色' },
+                  { key: 'demandReason', title: 'AI 需求依据（为什么需要我们）' },
+                  { key: 'domain', title: '官网 / 核验状态' },
+                ],
+                rows: res.newProspects.slice(0, 12).map((p) => ({
+                  legalName: p.legalName,
+                  role: p.aiBuyerCategory || p.buyerRole || p.sliceLabel,
+                  demandReason: p.aiDemandReason || p.summary,
+                  domain: `${[p.domain ?? '', p.lei ? `法人码 ${p.lei}` : ''].filter(Boolean).join(' · ') || '待深挖'}｜匹配 ${p.matchScore}${p.mxVerified ? ' · 邮局可收信' : ''}`,
+                })),
+              },
+              '展示本轮通过 AI 需求研判的唯一潜在客户',
+            ),
+          );
+        }
+        const pendingSlices = res.frontier.slices.filter((s) => s.status === 'PENDING').length;
+        const quickActions: Array<{
+          action: string;
+          label: string;
+          style?: 'primary' | 'default' | 'danger';
+          payload?: Record<string, unknown>;
+        }> = [];
+        if (pendingSlices > 0) {
+          quickActions.push({
+            action: 'agent-choice',
+            label: `继续勘探下一批切片（余 ${pendingSlices} 个）`,
+            style: 'primary',
+            payload: {
+              choiceKey: 'frontier_next_round',
+              choiceLabel: `继续勘探 ${res.frontier.countryNameZh}（${res.frontier.countryCode}）下一批未探索切片`,
+              countryCode: res.frontier.countryCode,
+              productName: res.frontier.productName,
+            },
+          });
+        }
+        const topProspect = res.newProspects[0];
+        if (topProspect) {
+          quickActions.push({
+            action: 'agent-choice',
+            label: `围绕「${topProspect.legalName.slice(0, 18)}」做雪球裂变`,
+            style: 'default',
+            payload: {
+              choiceKey: 'frontier_snowball',
+              choiceLabel: `围绕「${topProspect.legalName}」在 ${res.frontier.countryNameZh}（${res.frontier.countryCode}）做同类与代理雪球裂变`,
+              countryCode: res.frontier.countryCode,
+              companyName: topProspect.legalName,
+            },
+          });
+        }
+        if (quickActions.length > 0) {
+          blocks.push(uiBlock('ActionBar', { actions: quickActions }, '提供下一轮非重复勘探或雪球裂变的快捷触发入口'));
+        }
+        return {
+          output: res,
+          summary: `第 ${res.roundLog.round} 轮非重复勘探完成（${res.executedSlices.map((s) => s.label).join(' + ')}）：新发现 ${res.newProspects.length} 家唯一潜在客户，累计候选池 ${res.frontier.totalUniqueProspects} 家`,
+          ui: blocks,
+        };
+      },
+    },
+
+    {
+      name: 'frontier_prospect_action',
+      description:
+        '对全球非重复勘探候选池中的潜在客户执行操作：深挖验真（核查官网/邮局/全球法人库与公开邮箱并由 AI 复核需求）、正式导入客户工作台（自动生成单客 AI 作业档案并接入自动托管开发）、排重跳过或撤销排重。支持通过候选 ID 或企业名称匹配，支持单家或批量处理。',
+      inputSchema: companyInput.extend({
+        action: z
+          .enum(['enrich', 'promote', 'dismiss', 'restore'])
+          .describe('enrich=深挖验真, promote=导入客户工作台, dismiss=排重, restore=撤销排重'),
+        frontierKey: z.string().trim().min(3).max(120).optional().describe('勘探图谱标识（可选，不传则按 countryCode 或企业名自动定位）'),
+        countryCode: z.string().trim().min(2).max(3).optional().describe('国家代码（如 DE / MY / US）'),
+        prospectIds: z.array(z.string().trim().min(3).max(64)).max(20).optional().describe('要处理的候选 ID 列表'),
+        companyNames: z.array(z.string().trim().min(1).max(120)).max(20).optional().describe('要处理的候选企业名称关键词列表'),
+      }),
+      riskLevel: 'write',
+      approval: 'never',
+      execute: async (ctx, rawInput) => {
+        if (!['OWNER', 'ADMIN', 'OPERATOR'].includes(ctx.principal.role)) {
+          throw new AppError(403, 'FORBIDDEN', '仅企业负责人、管理员或运营人员可操作候选池客户');
+        }
+        const parsed = rawInput as {
+          companyId?: string;
+          companyName?: string;
+          action: 'enrich' | 'promote' | 'dismiss' | 'restore';
+          frontierKey?: string;
+          countryCode?: string;
+          prospectIds?: string[];
+          companyNames?: string[];
+        };
+        const companyId = await companyIdOf(ctx, parsed);
+        const allFrontiers = await listCompanyDiscoveryFrontiers(ctx.repository, ctx.principal, companyId);
+        let frontierKey = parsed.frontierKey;
+        if (!frontierKey && parsed.countryCode) {
+          const cc = parsed.countryCode.toUpperCase();
+          frontierKey = allFrontiers.find((f) => f.countryCode === cc)?.frontierKey;
+        }
+        if (!frontierKey && allFrontiers.length > 0) {
+          frontierKey = allFrontiers[0]!.frontierKey;
+        }
+        if (!frontierKey) {
+          throw new AppError(404, 'FRONTIER_NOT_FOUND', '当前尚未有探索记录，请先执行一次全球找客探索');
+        }
+        const targetFrontier = allFrontiers.find((f) => f.frontierKey === frontierKey);
+        const { prospects } = await getMarketDiscoveryFrontier(
+          ctx.repository,
+          ctx.principal,
+          companyId,
+          {
+            countryCode: targetFrontier?.countryCode ?? (parsed.countryCode?.toUpperCase() || 'DE'),
+            ...(targetFrontier?.productName ? { productName: targetFrontier.productName } : {}),
+          },
+          { ensureAiBlueprint: false },
+        );
+        const targetIds = new Set<string>(parsed.prospectIds ?? []);
+        for (const nameQuery of parsed.companyNames ?? []) {
+          const needle = nameQuery.trim().toLowerCase();
+          if (!needle) continue;
+          const hit = prospects.find((p) => p.legalName.toLowerCase().includes(needle) || (p.domain ?? '').toLowerCase().includes(needle));
+          if (hit) targetIds.add(hit.id);
+        }
+        if (targetIds.size === 0) {
+          throw new AppError(404, 'PROSPECT_NOT_FOUND', '在候选池中未匹配到指定企业，请核对名称或先执行探索');
+        }
+        const res = await batchFrontierProspectAction(
+          {
+            repository: ctx.repository,
+            env: ctx.env,
+            ...(ctx.chatProvider ? { chatProvider: ctx.chatProvider } : {}),
+            ...(ctx.autopilotDeps?.fetchFn ? { fetchFn: ctx.autopilotDeps.fetchFn } : {}),
+            ...(ctx.autopilotDeps?.dnsResolver ? { dnsResolver: ctx.autopilotDeps.dnsResolver } : {}),
+            ...(ctx.autopilotDeps?.websiteReader ? { websiteReader: ctx.autopilotDeps.websiteReader } : {}),
+            ...(ctx.autopilotDeps?.deepseekWebTools ? { deepseekWebTools: ctx.autopilotDeps.deepseekWebTools } : {}),
+          },
+          ctx.principal,
+          companyId,
+          frontierKey,
+          [...targetIds],
+          parsed.action,
+        );
+        const actionLabel =
+          parsed.action === 'enrich'
+            ? '深挖验真'
+            : parsed.action === 'promote'
+              ? '正式导入客户工作台'
+              : parsed.action === 'dismiss'
+                ? '排重跳过'
+                : '撤销排重恢复候选';
+        const touched = res.prospects.filter((p) => targetIds.has(p.id));
+        const blocks: UiBlock[] = [
+          uiBlock(
+            'Notice',
+            {
+              level: res.failed > 0 && res.succeeded === 0 ? 'warning' : 'success',
+              title: `候选池${actionLabel}完成`,
+              content: `成功处理 ${res.succeeded} 家${res.failed ? `，另有 ${res.failed} 家失败` : ''}。`,
+            },
+            '展示候选池操作结果回执',
+          ),
+        ];
+        if (touched.length > 0) {
+          blocks.push(
+            uiBlock(
+              'DataTable',
+              {
+                title: `本次已${actionLabel}的企业（${touched.length} 家）`,
+                columns: [
+                  { key: 'legalName', title: '企业名称' },
+                  { key: 'status', title: '当前状态' },
+                  { key: 'detail', title: '核验 / 邮箱 / 依据' },
+                ],
+                rows: touched.slice(0, 12).map((p) => ({
+                  legalName: p.legalName,
+                  status:
+                    p.status === 'PROMOTED'
+                      ? '已入客户台'
+                      : p.status === 'ENRICHED'
+                        ? '已深挖验真'
+                        : p.status === 'DISMISSED'
+                          ? '已排重'
+                          : '待核验',
+                  detail: [
+                    p.discoveredEmails?.length ? `邮箱 ${p.discoveredEmails[0]}` : '',
+                    p.lei ? `法人码 ${p.lei}` : '',
+                    p.mxVerified ? '邮局可收信' : '',
+                    p.aiDemandReason || p.summary || '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')
+                    .slice(0, 140),
+                })),
+              },
+              '展示处理后的候选明细',
+            ),
+          );
+        }
+        return {
+          output: res,
+          summary: `候选池${actionLabel}完成：成功 ${res.succeeded} 家${res.failed ? `，失败 ${res.failed} 家` : ''}`,
+          ui: blocks,
+        };
+      },
+    },
+
+    {
+      name: 'global_market_portfolio_manage',
+      description:
+        '查看或调整企业的「全球目标市场组合」（覆盖全球 249 个国家与地区，支持任意国家名/ISO 两位代码/大洲区域名）：支持查看当前开发国家、添加任意国家或按区域批量添加（如东南亚/中东/拉美/欧洲/非洲/北美）、暂停、恢复、永久排除拉黑、移出清单、调整优先级、一键采纳 AI 推荐国家，以及开启/关闭「全球自动滚动拓展」（逐国打穿后自动按全球需求梯队拓展新国）。',
+      inputSchema: companyInput.extend({
+        action: z
+          .enum(['view', 'add', 'remove', 'pause', 'resume', 'exclude', 'unexclude', 'set_priority', 'set_mode', 'adopt_ai'])
+          .default('view')
+          .describe(
+            '操作类型：view=查看清单, add=添加国家或区域, remove=移出清单, pause=暂停, resume=恢复, exclude=永久排除拉黑, unexclude=移出排除名单, set_priority=调整优先级, set_mode=切换定向深耕/全球自动滚动模式, adopt_ai=一键采纳AI推荐国',
+          ),
+        countries: z
+          .array(z.string().trim().min(1).max(80))
+          .max(60)
+          .optional()
+          .describe('要操作的国家或区域列表（如 ["CL", "波兰", "土耳其"] 或 ["拉美", "欧洲"]），覆盖全球 249 国'),
+        priority: z.enum(['HIGH', 'MEDIUM', 'LOW']).optional().describe('add 或 set_priority 时设置的优先级'),
+        rolloutMode: z
+          .enum(['FOCUSED', 'GLOBAL_AUTO'])
+          .optional()
+          .describe('set_mode 时设置：FOCUSED=定向深耕, GLOBAL_AUTO=全球自动滚动拓展'),
+        focusRegions: z
+          .array(z.string().trim().min(1).max(40))
+          .max(12)
+          .optional()
+          .describe('全球自动滚动拓展时的区域范围；传 ["全球"] 或 [] 表示全球不限大洲'),
+        note: z.string().trim().max(200).optional().describe('可选备注'),
+      }),
+      riskLevel: 'write',
+      approval: 'never',
+      execute: async (ctx, rawInput) => {
+        const parsed = rawInput as {
+          companyId?: string;
+          companyName?: string;
+          action: 'view' | 'add' | 'remove' | 'pause' | 'resume' | 'exclude' | 'unexclude' | 'set_priority' | 'set_mode' | 'adopt_ai';
+          countries?: string[];
+          priority?: 'HIGH' | 'MEDIUM' | 'LOW';
+          rolloutMode?: 'FOCUSED' | 'GLOBAL_AUTO';
+          focusRegions?: string[];
+          note?: string;
+        };
+        const companyId = await companyIdOf(ctx, parsed);
+        const isWrite = parsed.action !== 'view';
+        if (isWrite && !['OWNER', 'ADMIN', 'OPERATOR'].includes(ctx.principal.role)) {
+          throw new AppError(403, 'FORBIDDEN', '仅企业负责人、管理员或运营人员可调整目标市场清单');
+        }
+
+        let portfolio = await getGlobalMarketPortfolio(ctx.repository, ctx.principal, companyId);
+        let changedCodes: string[] = [];
+        let unknownInputs: string[] = [];
+
+        if (isWrite) {
+          const mutation: Parameters<typeof updateGlobalMarketPortfolio>[3] = {};
+          if (parsed.action === 'adopt_ai') {
+            mutation.adoptAiRecommended = true;
+          } else if (parsed.action === 'add') {
+            if (!parsed.countries?.length) throw new AppError(400, 'VALIDATION_ERROR', '请指定要添加的国家或区域');
+            mutation.addCountries = parsed.countries;
+            if (parsed.priority) mutation.addPriority = parsed.priority;
+            if (parsed.note) mutation.addNote = parsed.note;
+          } else if (parsed.action === 'remove') {
+            if (!parsed.countries?.length) throw new AppError(400, 'VALIDATION_ERROR', '请指定要移出的国家或区域');
+            mutation.removeCountries = parsed.countries;
+          } else if (parsed.action === 'pause') {
+            if (!parsed.countries?.length) throw new AppError(400, 'VALIDATION_ERROR', '请指定要暂停的国家或区域');
+            mutation.pauseCountries = parsed.countries;
+          } else if (parsed.action === 'resume') {
+            if (!parsed.countries?.length) throw new AppError(400, 'VALIDATION_ERROR', '请指定要恢复的国家或区域');
+            mutation.resumeCountries = parsed.countries;
+          } else if (parsed.action === 'exclude') {
+            if (!parsed.countries?.length) throw new AppError(400, 'VALIDATION_ERROR', '请指定要排除的国家或区域');
+            mutation.excludeCountries = parsed.countries;
+          } else if (parsed.action === 'unexclude') {
+            if (!parsed.countries?.length) throw new AppError(400, 'VALIDATION_ERROR', '请指定要移出排除名单的国家或区域');
+            mutation.unexcludeCountries = parsed.countries;
+          } else if (parsed.action === 'set_priority') {
+            if (!parsed.countries?.length || !parsed.priority) {
+              throw new AppError(400, 'VALIDATION_ERROR', '请指定要调整优先级的国家与优先级（HIGH/MEDIUM/LOW）');
+            }
+            mutation.setPriorities = parsed.countries.map((c) => ({ country: c, priority: parsed.priority! }));
+          } else if (parsed.action === 'set_mode') {
+            if (parsed.rolloutMode) mutation.rolloutMode = parsed.rolloutMode;
+            if (parsed.focusRegions !== undefined) mutation.focusRegions = parsed.focusRegions;
+          }
+          const updated = await updateGlobalMarketPortfolio(ctx.repository, ctx.principal, companyId, mutation, {
+            ...(ctx.chatProvider ? { chatProvider: ctx.chatProvider } : {}),
+          });
+          portfolio = updated.portfolio;
+          changedCodes = updated.changedCodes;
+          unknownInputs = updated.unknownInputs;
+        }
+
+        const stats = await listPortfolioCountryStats(ctx.repository, ctx.principal, companyId);
+        const active = portfolio.entries.filter((e) => e.status === 'ACTIVE');
+        const paused = portfolio.entries.filter((e) => e.status === 'PAUSED');
+        const excluded = portfolio.entries.filter((e) => e.status === 'EXCLUDED');
+        const modeText =
+          portfolio.rolloutMode === 'GLOBAL_AUTO'
+            ? `全球自动滚动拓展（范围：${portfolio.focusRegions.length ? portfolio.focusRegions.join('、') : '全球不限大洲'}）`
+            : '定向深耕（仅开发清单内国家）';
+
+        const blocks: UiBlock[] = [
+          uiBlock(
+            'Notice',
+            {
+              level: unknownInputs.length ? 'warning' : 'success',
+              title: isWrite ? '目标市场清单已更新' : '当前全球目标市场组合',
+              content: [
+                `当前模式：${modeText}。`,
+                `主攻开发中 ${active.length} 国${paused.length ? `，暂停 ${paused.length} 国` : ''}${excluded.length ? `，永久排除 ${excluded.length} 国` : ''}。`,
+                unknownInputs.length ? `未识别词条：${unknownInputs.join('、')}。` : '',
+              ]
+                .filter(Boolean)
+                .join(''),
+            },
+            '展示全球目标市场组合状态',
+          ),
+        ];
+
+        if (portfolio.entries.length > 0) {
+          const statusLabel: Record<string, string> = { ACTIVE: '开发中', PAUSED: '已暂停', EXCLUDED: '已排除' };
+          const prioLabel: Record<string, string> = { HIGH: '高优先', MEDIUM: '常规', LOW: '观察' };
+          const sourceLabel: Record<string, string> = {
+            USER: '手动添加',
+            AI_RECOMMENDED: '采纳 AI 推荐',
+            REPORT: '报告选定',
+            GLOBAL_ROLLOUT: '全球滚动拓展',
+          };
+          blocks.push(
+            uiBlock(
+              'DataTable',
+              {
+                title: `全球目标市场明细（共 ${portfolio.entries.length} 国）`,
+                columns: [
+                  { key: 'country', title: '国家 / 区域' },
+                  { key: 'status', title: '状态' },
+                  { key: 'priority', title: '优先级' },
+                  { key: 'progress', title: '找客进展' },
+                  { key: 'source', title: '来源' },
+                ],
+                rows: portfolio.entries.slice(0, 20).map((e) => {
+                  const st = stats[e.countryCode];
+                  return {
+                    country: `${e.countryNameZh} (${e.countryCode}) · ${e.region}`,
+                    status: statusLabel[e.status] ?? e.status,
+                    priority: e.status === 'EXCLUDED' ? '—' : (prioLabel[e.priority] ?? e.priority),
+                    progress:
+                      st && st.totalRounds > 0
+                        ? `已探 ${st.totalRounds} 轮 · 候选 ${st.totalUniqueProspects} 家 · 入台 ${st.promotedCount} 家`
+                        : '尚未开始勘探',
+                    source: sourceLabel[e.source] ?? e.source,
+                  };
+                }),
+              },
+              '展示全球目标市场明细表',
+            ),
+          );
+        }
+
+        return {
+          output: { portfolio, changedCodes, unknownInputs, stats },
+          summary: `${isWrite ? '已更新' : '当前'}目标市场组合：${modeText}，开发中 ${active.length} 国${
+            active.length
+              ? `（${active
+                  .slice(0, 6)
+                  .map((e) => e.countryNameZh)
+                  .join('、')}）`
+              : ''
+          }${excluded.length ? `，已排除 ${excluded.map((e) => e.countryNameZh).join('、')}` : ''}`,
+          ui: blocks,
+        };
+      },
+    },
+
+    {
+      name: 'present_interactive_ui',
+      description: [
+        '按当前行业、产品与市场特征，即时组合受控白名单内的通用结构化交互卡片（单次 1–3 块，勿超过 3 块，一次调用即可输出多张卡，切勿重复调用追加同一批卡片）。仅在专用业务工具无法覆盖复杂对比、可视化图表、行内批量填表或动态表单时调用。各核心组件精确 props 契约：',
+        '- ComparisonMatrix: { title, subtitle?, selectAction?: "agent-choice", options: [{ key, title, badge?, recommended?, summary?, actionLabel?, payload? }](2–5项), criteria: [{ key, label, hint?, values: Record<optionKey, string|number|boolean|null>, highlightOptionKey? }] }',
+        '- ChartBlock: { title, subtitle?, chartType: "bar"|"horizontal_bar"|"line"|"radar", unit?, primaryLegend?, secondaryLegend?, maxValue?, series: [{ label, value, secondaryValue?, hint?, highlight? }](2–12项) }',
+        '- EditableTable: { title, subtitle?, allowAddRow?, submitAction?: "agent-table-submit", submitLabel?, contextPayload?, columns: [{ key, title, editable?, type?: "text"|"number"|"select"|"checkbox", options?: [{ value, label }], placeholder? }], rows: [Record<colKey, string|number|boolean|null>] }',
+        '- SchemaForm: { title?, description?, submitAction?: "agent-form-submit", submitLabel?, contextPayload?, fields: [{ name, label, type: "text"|"textarea"|"number"|"select"|"multiselect"|"date"|"switch", required?, options?: [{ value, label }], placeholder?, defaultValue?, help? }] }',
+        '- ActionBar: { actions: [{ action?: "agent-choice", label, style?: "primary"|"default"|"danger", payload? }] }',
+        '- DataTable: { title?, columns: [{ key, title }], rows: [Record<colKey, scalar>], emptyText? }；KeyValueGrid: { title?, columns?, items: [{ label, value, hint? }] }；MetricRow: { metrics: [{ label, value, trend?, hint? }] }；ProgressSteps: { steps: [{ key, label, status, detail? }] }；Notice: { level: "info"|"success"|"warning"|"error", title?, content }。',
+      ].join('\n'),
+      inputSchema: z.object({
+        summary: z.string().trim().min(1).max(200).optional().describe('一句话概括卡片展示目的'),
+        blocks: z
+          .array(
+            z.object({
+              component: z
+                .enum([
+                  'ComparisonMatrix',
+                  'ChartBlock',
+                  'EditableTable',
+                  'SchemaForm',
+                  'ActionBar',
+                  'DataTable',
+                  'KeyValueGrid',
+                  'MetricRow',
+                  'ProgressSteps',
+                  'Notice',
+                ])
+                .describe('受控白名单内的通用组件名'),
+              props: z.record(z.string(), z.unknown()).describe('严格对齐描述中对应组件的 props 对象'),
+              purpose: z.string().trim().max(120).optional().describe('展示目的简述'),
+            }),
+          )
+          .min(1)
+          .max(3)
+          .describe('1–3 个白名单通用 UI 卡片块（一次传齐本轮需要的 1–3 张卡片）'),
+      }),
+      riskLevel: 'read',
+      approval: 'never',
+      execute: async (_ctx, rawInput) => {
+        const parsed = rawInput as {
+          summary?: string;
+          blocks: Array<{
+            component:
+              | 'ComparisonMatrix'
+              | 'ChartBlock'
+              | 'EditableTable'
+              | 'SchemaForm'
+              | 'ActionBar'
+              | 'DataTable'
+              | 'KeyValueGrid'
+              | 'MetricRow'
+              | 'ProgressSteps'
+              | 'Notice';
+            props: Record<string, unknown>;
+            purpose?: string;
+          }>;
+        };
+
+        const isRec = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+        const normalizeOptions = (rawOpts: unknown): Array<{ value: string; label: string }> | undefined => {
+          if (!Array.isArray(rawOpts)) return undefined;
+          return rawOpts
+            .map((o) => {
+              if (typeof o === 'string' || typeof o === 'number' || typeof o === 'boolean') {
+                const s = String(o);
+                return { value: s, label: s };
+              }
+              if (isRec(o)) {
+                const value = String(o.value ?? o.key ?? o.label ?? '');
+                const label = String(o.label ?? o.title ?? o.value ?? '');
+                if (value) return { value, label: label || value };
+              }
+              return null;
+            })
+            .filter((x): x is { value: string; label: string } => x !== null);
+        };
+
+        const validatedBlocks: UiBlock[] = parsed.blocks.map((item, idx) => {
+          const props: Record<string, unknown> = { ...item.props };
+
+          // 兼容无害字段同义词并在严格 validateUiBlock 之前补齐安全默认动作名
+          if (item.component === 'ComparisonMatrix') {
+            if (!Array.isArray(props.options) && Array.isArray(props.columns)) {
+              props.options = props.columns;
+              delete props.columns;
+            }
+            if (!Array.isArray(props.criteria) && Array.isArray(props.rows)) {
+              props.criteria = props.rows;
+              delete props.rows;
+            }
+            if (Array.isArray(props.options)) {
+              props.options = props.options.map((opt, oi) => {
+                if (!isRec(opt)) return opt;
+                const next: Record<string, unknown> = { ...opt };
+                if (typeof next.key !== 'string' || !next.key) next.key = String(next.id ?? `opt_${oi + 1}`);
+                if (typeof next.title !== 'string' || !next.title) {
+                  if (typeof next.label === 'string' && next.label) next.title = next.label;
+                  else if (typeof next.name === 'string' && next.name) next.title = next.name;
+                }
+                if (next.summary === undefined && typeof next.description === 'string') {
+                  next.summary = next.description;
+                }
+                return next;
+              });
+            }
+            if (Array.isArray(props.criteria)) {
+              props.criteria = props.criteria.map((c, ci) => {
+                if (!isRec(c)) return c;
+                const next: Record<string, unknown> = { ...c };
+                if (typeof next.key !== 'string' || !next.key) next.key = String(next.id ?? `dim_${ci + 1}`);
+                if (typeof next.label !== 'string' || !next.label) {
+                  if (typeof next.title === 'string' && next.title) next.label = next.title;
+                  else if (typeof next.name === 'string' && next.name) next.label = next.name;
+                }
+                return next;
+              });
+            }
+            if (typeof props.selectAction === 'string' && props.selectAction.trim().length === 0) {
+              delete props.selectAction;
+            } else if (props.selectAction === undefined && Array.isArray(props.options)) {
+              const hasOptionAction = props.options.some((o) => isRec(o) && ('actionLabel' in o || 'payload' in o || 'recommended' in o));
+              if (hasOptionAction) props.selectAction = 'agent-choice';
+            }
+          } else if (item.component === 'ChartBlock') {
+            if (!props.chartType && typeof props.type === 'string') {
+              const t = props.type.toLowerCase();
+              props.chartType = t === 'hbar' || t === 'horizontal' ? 'horizontal_bar' : t;
+              delete props.type;
+            }
+            if (!Array.isArray(props.series)) {
+              if (Array.isArray(props.data)) {
+                props.series = props.data;
+                delete props.data;
+              } else if (Array.isArray(props.points)) {
+                props.series = props.points;
+                delete props.points;
+              }
+            }
+            if (Array.isArray(props.series)) {
+              props.series = props.series.map((pt) => {
+                if (!isRec(pt)) return pt;
+                const next: Record<string, unknown> = { ...pt };
+                if (typeof next.label !== 'string' || !next.label) {
+                  const candidate = next.name ?? next.dimension ?? next.category ?? next.axis;
+                  if (typeof candidate === 'string' && candidate) next.label = candidate;
+                }
+                if (typeof next.value !== 'number') {
+                  const rawNum = next.value ?? next.score ?? next.y;
+                  const parsedNum = typeof rawNum === 'string' ? Number(rawNum) : rawNum;
+                  if (typeof parsedNum === 'number' && Number.isFinite(parsedNum)) next.value = parsedNum;
+                }
+                if (next.secondaryValue !== undefined && typeof next.secondaryValue !== 'number') {
+                  const parsedSec = Number(next.secondaryValue);
+                  if (Number.isFinite(parsedSec)) next.secondaryValue = parsedSec;
+                }
+                return next;
+              });
+            }
+          } else if (item.component === 'EditableTable') {
+            if (Array.isArray(props.columns)) {
+              props.columns = props.columns.map((col, ci) => {
+                if (!isRec(col)) return col;
+                const next: Record<string, unknown> = { ...col };
+                if (typeof next.key !== 'string' || !next.key) next.key = String(next.name ?? `col_${ci + 1}`);
+                if (typeof next.title !== 'string' || !next.title) {
+                  if (typeof next.label === 'string' && next.label) next.title = next.label;
+                  else if (typeof next.name === 'string' && next.name) next.title = next.name;
+                }
+                if (next.options !== undefined) {
+                  const normalized = normalizeOptions(next.options);
+                  if (normalized) next.options = normalized;
+                }
+                return next;
+              });
+            }
+            if (typeof props.submitAction !== 'string' || props.submitAction.trim().length === 0) {
+              props.submitAction = 'agent-table-submit';
+            }
+          } else if (item.component === 'SchemaForm') {
+            if (Array.isArray(props.fields)) {
+              props.fields = props.fields.map((field, fi) => {
+                if (!isRec(field)) return field;
+                const next: Record<string, unknown> = { ...field };
+                if (typeof next.name !== 'string' || !next.name) next.name = String(next.key ?? `field_${fi + 1}`);
+                if (typeof next.label !== 'string' || !next.label) {
+                  if (typeof next.title === 'string' && next.title) next.label = next.title;
+                }
+                if (next.options !== undefined) {
+                  const normalized = normalizeOptions(next.options);
+                  if (normalized) next.options = normalized;
+                }
+                return next;
+              });
+            }
+            if (typeof props.submitAction !== 'string' || props.submitAction.trim().length === 0) {
+              props.submitAction = 'agent-form-submit';
+            }
+          } else if (item.component === 'DataTable' && Array.isArray(props.columns)) {
+            props.columns = props.columns.map((col, ci) => {
+              if (!isRec(col)) return col;
+              const next: Record<string, unknown> = { ...col };
+              if (typeof next.key !== 'string' || !next.key) next.key = String(next.name ?? `col_${ci + 1}`);
+              if (typeof next.title !== 'string' || !next.title) {
+                if (typeof next.label === 'string' && next.label) next.title = next.label;
+              }
+              return next;
+            });
+          } else if (item.component === 'ActionBar' && Array.isArray(props.actions)) {
+            props.actions = props.actions.map((act) => {
+              if (!isRec(act)) return act;
+              const actionName = typeof act.action === 'string' && act.action.trim().length > 0 ? act.action.trim() : 'agent-choice';
+              const existingPayload = isRec(act.payload) ? act.payload : {};
+              return {
+                ...act,
+                action: actionName,
+                ...(actionName === 'agent-choice' && !existingPayload.choiceLabel && typeof act.label === 'string'
+                  ? { payload: { ...existingPayload, choiceLabel: act.label } }
+                  : {}),
+              };
+            });
+          }
+
+          const block = uiBlock(item.component, props, item.purpose ?? parsed.summary ?? '展示跨行业动态结构化卡片');
+          const check = validateUiBlock(block);
+          if (!check.ok) {
+            throw new AppError(400, 'INVALID_UI_BLOCK', `第 ${idx + 1} 个卡片校验失败：${check.error}`);
+          }
+          return block;
+        });
+
+        const componentNames = validatedBlocks.map((b) => b.component).join('、');
+        return {
+          output: {
+            renderedCount: validatedBlocks.length,
+            components: validatedBlocks.map((b) => b.component),
+          },
+          summary: parsed.summary ?? `已呈现 ${validatedBlocks.length} 张结构化交互卡片（${componentNames}）`,
+          ui: validatedBlocks,
         };
       },
     },

@@ -146,23 +146,24 @@ export class OpenAISourceContentExtractor implements SourceContentExtractor {
         signal: AbortSignal.timeout(120_000),
       });
     } catch (error) {
-      throw providerTransportError('OpenAI', '音视频转写', error);
+      throw providerTransportError(this.providerLabel, '音视频转写', error);
     }
     if (!response.ok) {
       throw providerHttpError({
-        provider: 'OpenAI',
+        provider: this.providerLabel,
         operation: '音视频转写',
         status: response.status,
         responseBody: await response.text(),
       });
     }
     const payload = (await response.json()) as { text?: unknown };
-    if (typeof payload.text !== 'string') throw providerOutputError('OpenAI', '音视频转写', '未返回文本');
+    if (typeof payload.text !== 'string') throw providerOutputError(this.providerLabel, '音视频转写', '未返回文本');
+    const tag = this.providerLabel.toLowerCase();
     const warning =
       input.mimeType.startsWith('video/') || ['.mp4', '.mpeg', '.webm'].includes(extension)
         ? '视频当前提取语音内容；画面中的关键产品、铭牌或工艺信息请同时上传截图，避免遗漏视觉证据'
-        : '音频已由 OpenAI 转写；专有名词、型号和数字仍需人工复核';
-    return normalizeRemoteText(payload.text, 'openai-media-transcription', [warning]);
+        : `音频已由 ${this.providerLabel} 转写；专有名词、型号和数字仍需人工复核`;
+    return normalizeRemoteText(payload.text, `${tag}-media-transcription`, [warning]);
   }
 
   async responses(content: unknown[], operation: string): Promise<string> {
@@ -204,6 +205,14 @@ export class FallbackSourceContentExtractor implements SourceContentExtractor {
       onFallback?: (info: { filename: string; reason: string }) => void;
     } = {},
   ) {}
+
+  /** 与主对话/结构化模型网关共享冷却窗口：一旦任一通道检测到 OpenAI 额度耗尽，资料视觉解析同步直接切 DeepSeek。 */
+  markQuotaExhausted(untilMs?: number): void {
+    const now = this.options.now ?? (() => Date.now());
+    const cooldownMs = this.options.cooldownMs ?? 10 * 60_000;
+    const target = untilMs && Number.isFinite(untilMs) ? untilMs : now() + cooldownMs;
+    if (target > this.fallbackUntilMs) this.fallbackUntilMs = target;
+  }
 
   async extract(input: ExtractInput): Promise<ExtractResult> {
     const extension = extname(input.filename).toLowerCase();

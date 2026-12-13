@@ -6,9 +6,9 @@
 import type { PageReference } from '@firefly/shared';
 import { PageAssistant } from '../conversation/PageAssistant';
 import { ArrowLeftOutlined } from '@ant-design/icons';
-import type { ReactNode } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { conversationUrl, useWorkspace } from '../WorkspaceScope';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 
 export function PageShell({
   title,
@@ -17,6 +17,7 @@ export function PageShell({
   actions,
   page,
   wide,
+  fixedViewport,
 }: {
   title: string;
   subtitle?: string;
@@ -24,19 +25,40 @@ export function PageShell({
   actions?: ReactNode;
   page?: PageReference | undefined;
   wide?: boolean;
+  fixedViewport?: boolean;
 }) {
   const { companies } = useWorkspace();
-  const id = new URLSearchParams(location.search).get('company');
+  const { search } = useLocation();
+  const id = new URLSearchParams(search).get('company');
   const current = id ? companies.find((c) => c.id === id) : companies.length === 1 ? companies[0] : undefined;
+  const headerRef = useRef<HTMLElement | null>(null);
+  const [headerHeight, setHeaderHeight] = useState(112);
+
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el) return;
+    const sync = () => {
+      const h = Math.round(el.getBoundingClientRect().height);
+      if (h > 40) setHeaderHeight(h);
+    };
+    sync();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const shellStyle = { '--page-header-h': `${headerHeight}px` } as CSSProperties;
+
   return (
-    <div className={`page-shell${wide ? ' page-shell-wide' : ''}`}>
-      <header className="page-header">
+    <div className={`page-shell${wide ? ' page-shell-wide' : ''}${fixedViewport ? ' page-shell-fixed' : ''}`} style={shellStyle}>
+      <header ref={headerRef} className="page-header">
         <div className="page-header-inner">
           <Link to={conversationUrl(current?.id)} className="page-back">
             <ArrowLeftOutlined /> 返回对话
           </Link>
           <div className="page-title-row">
-            <div>
+            <div className="page-title-copy">
               <h1>
                 {current?.name && <small>{current.name} · </small>}
                 {title}

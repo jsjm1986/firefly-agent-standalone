@@ -8,6 +8,7 @@
  */
 import { ApiOutlined, ReloadOutlined } from '@ant-design/icons';
 import { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { apiRequest } from '../api/client';
 import { companyIdOfWorkspace } from '../api/workspace';
 import type { IntegrationEntry } from '../contracts/types';
@@ -57,6 +58,7 @@ const STATUS_CLASS: Record<string, string> = {
 export function IntegrationsPage() {
   const [entries, setEntries] = useState<IntegrationEntry[]>([]);
   const [showPlanned, setShowPlanned] = useState(false);
+  const [zohoOpen, setZohoOpen] = useState(false);
   const [companyId, setCompanyId] = useState('');
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [errorText, setErrorText] = useState('');
@@ -107,7 +109,27 @@ export function IntegrationsPage() {
         </button>
       }
     >
-      {companyId ? <EmailConnectionPanel companyId={companyId} /> : null}
+      {companyId ? (
+        <section className="hs-block int-zoho-summary" aria-label="Zoho 企业邮箱 OAuth 配置">
+          <div className="int-zoho-bar">
+            <div>
+              <strong>Zoho 企业邮箱 OAuth 专项连接</strong>
+              <p className="int-purpose">
+                如使用腾讯、阿里、网易、Microsoft 365 或 Gmail，请直接在「托管设置 → 发信邮箱」配置；使用 Zoho Mail 可在此展开配置。
+              </p>
+            </div>
+            <div className="hs-actions">
+              <button type="button" className="rg-btn rg-btn-sm" onClick={() => setZohoOpen((v) => !v)}>
+                {zohoOpen ? '收起 Zoho 配置' : '展开 Zoho 配置'}
+              </button>
+              <Link className="rg-btn rg-btn-sm" to={`/email-settings?company=${encodeURIComponent(companyId)}`}>
+                独立页打开
+              </Link>
+            </div>
+          </div>
+          {zohoOpen ? <EmailConnectionPanel companyId={companyId} /> : null}
+        </section>
+      ) : null}
 
       {state === 'loading' ? (
         <div className="context-skeleton page-skeleton">

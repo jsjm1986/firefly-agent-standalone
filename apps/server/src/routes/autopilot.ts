@@ -49,6 +49,8 @@ import {
   upsertSmtpSenderPoolItem,
 } from '../mail/smtp-imap.js';
 import { dispatchNotification, getNotificationConfig, saveNotificationConfig } from '../workflows/notifier.js';
+import { evaluateFullAutoReadiness } from '../workflows/autonomy-readiness.js';
+import { scheduleProductSpecsAutoCompile } from '../workflows/dossier-automation.js';
 import { businessDate, businessZone } from './trade-orders.js';
 import type { WorkflowRunner } from '../workflows/runner.js';
 
@@ -104,6 +106,41 @@ export async function registerAutopilotRoutes(app: FastifyInstance, context: Aut
     }
     const readiness = await checkAutopilotReadiness(repo, request.user, companyId);
     return { policy, workflowRunId, readiness };
+  });
+
+  /** 一键切换「半自动 · 人工批示」与「全自动托管」，切全自动时强校验 5 项硬门槛与跨档案高危冲突。 */
+  app.post('/api/v1/companies/:companyId/autopilot/mode', { preHandler: admin }, async (request) => {
+    const { companyId } = companyParams.parse(request.params);
+    await requireCompany(request.user, companyId);
+    const body = z
+      .object({
+        mode: z.enum(['SUPERVISED_BATCH', 'FULL_AUTOPILOT']),
+        enabled: z.boolean().optional(),
+      })
+      .parse(request.body ?? {});
+    const autonomyReadiness = await evaluateFullAutoReadiness(repo, request.user, companyId);
+    if (body.mode === 'FULL_AUTOPILOT' && !autonomyReadiness.eligibleForFullAuto) {
+      throw new AppError(409, 'FULL_AUTO_NOT_READY', autonomyReadiness.headline, { autonomyReadiness });
+    }
+    const policy = await saveAutopilotPolicy(repo, request.user, companyId, {
+      mode: body.mode,
+      ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
+    });
+    let workflowRunId: string | null = null;
+    if (policy.enabled && workflowRunner.persistent) {
+      const started = await workflowRunner.startWorkflow(
+        AUTOPILOT_WORKFLOW,
+        { companyId, userId: request.user.userId, activation: policy.activation, round: 0 },
+        { tenantId: request.user.tenantId, idempotencyKey: `autopilot:${companyId}:${policy.activation}` },
+      );
+      workflowRunId = started.runId;
+    }
+    const dashboard = await getAutopilotDashboard(repo, request.user, companyId);
+    const message =
+      body.mode === 'FULL_AUTOPILOT'
+        ? '已切换为「全自动托管」：常规开发信与跟进将按买家工作时段自动发出；高意向询盘、正式报价与 VIP 客户仍保留人工拍板。'
+        : '已切换为「半自动 · 人工批示」：AI 后台自动找买家、收信分诊并拟好草稿，汇总到今日批示包等你一键确认后发出。';
+    return { ok: true, policy, dashboard, autonomyReadiness, workflowRunId, message };
   });
 
   app.get('/api/v1/companies/:companyId/autopilot/approvals/:approvalId', { preHandler: authenticate }, async (request) => {
@@ -169,6 +206,7 @@ export async function registerAutopilotRoutes(app: FastifyInstance, context: Aut
         claimId: claim.id,
         product: claim.product ?? '',
         category: claim.category,
+        text: entry.term,
         term: entry.term,
         authorizedBy: request.user.userId,
         authorizedAt: new Date().toISOString(),
@@ -179,6 +217,13 @@ export async function registerAutopilotRoutes(app: FastifyInstance, context: Aut
     await reconcileQuestions(repo, request.user, companyId, workflowRunner);
     const state = await researchState(repo, request.user, companyId);
     const profileReady = state.progress.profileReady;
+    if (profileReady) {
+      scheduleProductSpecsAutoCompile(
+        { repository: repo, ...(context.compactionProvider ? { chatProvider: context.compactionProvider } : {}) },
+        request.user,
+        companyId,
+      );
+    }
     const staleMarkets = state.progress.markets.filter((m) => !m.current).length;
     const missingGuidance = !profileReady
       ? '尚未同时确认「主营产品」与「应用场景/用途」，请补充产品用途后再选定目标市场。'
@@ -291,6 +336,8 @@ export async function registerAutopilotRoutes(app: FastifyInstance, context: Aut
       .object({
         subject: z.string().trim().min(1).max(240).optional(),
         note: z.string().trim().max(3000).optional(),
+        body: z.string().trim().min(1).max(8000).optional(),
+        targetLanguage: z.string().trim().min(2).max(40).optional(),
         toEmail: z.string().trim().email().optional(),
       })
       .parse(request.body ?? {});
@@ -322,7 +369,7 @@ export async function registerAutopilotRoutes(app: FastifyInstance, context: Aut
       throw new AppError(409, 'EMAIL_CHANNEL_UNVERIFIED', '该客户尚无已核验邮箱，请先在客户档案登记并确认收件邮箱');
     }
 
-    await assertContact(repo, request.user, { companyId, customerId, channelId: emailChannel.id }, 'reply');
+    await assertContact(repo, request.user, { companyId, customerId, channelId: emailChannel.id }, 'quotation');
 
     const smtp = await loadStoredSmtpMailbox(repo, request.user, companyId);
     const zoho = await repo.getEmailConnection(request.user, companyId).catch(() => null);
@@ -347,25 +394,27 @@ export async function registerAutopilotRoutes(app: FastifyInstance, context: Aut
       .join('\n');
 
     const subject = body.subject || `Official Quotation V${version.revision} (${term} ${currency} ${total}) - ${company.displayName}`;
-    const emailBody = [
-      `Dear ${customer.legalName} Team,`,
-      '',
-      body.note ? body.note : `Please find below our formal quotation (Revision V${version.revision}) for your review:`,
-      '',
-      `Trade Term: ${term}`,
-      `Total Amount: ${currency} ${total}`,
-      validUntil ? `Valid Until: ${validUntil}` : '',
-      conditions['leadTime'] ? `Lead Time: ${String(conditions['leadTime'])}` : '',
-      conditions['payment'] ? `Payment Terms: ${String(conditions['payment'])}` : '',
-      goodsLines ? `\nItems:\n${goodsLines}` : '',
-      '',
-      'Please let us know if you need any technical datasheet, sample arrangement, or proforma invoice.',
-      '',
-      `Best regards,`,
-      company.displayName,
-    ]
-      .filter((line) => line !== '')
-      .join('\n');
+    const emailBody =
+      body.body ||
+      [
+        `Dear ${customer.legalName} Team,`,
+        '',
+        body.note ? body.note : `Please find below our formal quotation (Revision V${version.revision}) for your review:`,
+        '',
+        `Trade Term: ${term}`,
+        `Total Amount: ${currency} ${total}`,
+        validUntil ? `Valid Until: ${validUntil}` : '',
+        conditions['leadTime'] ? `Lead Time: ${String(conditions['leadTime'])}` : '',
+        conditions['payment'] ? `Payment Terms: ${String(conditions['payment'])}` : '',
+        goodsLines ? `\nItems:\n${goodsLines}` : '',
+        '',
+        'Please let us know if you need any technical datasheet, sample arrangement, or proforma invoice.',
+        '',
+        `Best regards,`,
+        company.displayName,
+      ]
+        .filter((line) => line !== '')
+        .join('\n');
 
     const chineseSummary = `已向 ${customer.legalName} 发送正式报价单 V${version.revision}（${term} ${currency} ${total}）`;
     const conversation = await repo.ensureConversation(request.user, companyId, customerId);
@@ -445,7 +494,7 @@ export async function registerAutopilotRoutes(app: FastifyInstance, context: Aut
       basisMessageId: priorMsgs.at(-1)?.id ?? null,
       modelProvider: 'quotation',
       modelName: 'deterministic',
-      modelMode: 'deterministic',
+      modelMode: 'live',
       parentDraftId: null,
     });
     await repo.transitionReplyDraft(request.user, draft.id, 'DRAFT', 'REVIEWED');

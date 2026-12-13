@@ -27,27 +27,61 @@ export interface ScreenshotParseResult {
   messages: ScreenshotMessage[];
 }
 
+export interface ScreenshotParserEndpoint {
+  apiKey: string | undefined;
+  baseUrl: string;
+  model: string;
+}
+
 export class ConversationScreenshotParser {
   apiKey: string | undefined;
   baseUrl: string;
   model: string;
+  private readonly fallback: ScreenshotParserEndpoint | undefined;
 
-  constructor(apiKey: string | undefined, baseUrl: string, model: string) {
+  constructor(apiKey: string | undefined, baseUrl: string, model: string, fallback?: ScreenshotParserEndpoint) {
     this.apiKey = apiKey;
     this.baseUrl = baseUrl;
     this.model = model;
+    this.fallback = fallback?.apiKey ? fallback : undefined;
   }
 
-  async parse({ mimeType, data }: ScreenshotParseInput): Promise<ScreenshotParseResult> {
-    if (!this.apiKey) throw new AppError(503, 'VISION_MODEL_NOT_CONFIGURED', '截图识别模型尚未配置');
+  async parse(input: ScreenshotParseInput): Promise<ScreenshotParseResult> {
+    if (!this.apiKey && !this.fallback?.apiKey) {
+      throw new AppError(503, 'VISION_MODEL_NOT_CONFIGURED', '截图识别模型尚未配置');
+    }
+    if (!this.apiKey && this.fallback?.apiKey) {
+      return this.parseWithEndpoint(this.fallback, input);
+    }
+    try {
+      return await this.parseWithEndpoint({ apiKey: this.apiKey, baseUrl: this.baseUrl, model: this.model }, input);
+    } catch (error) {
+      const status =
+        error instanceof AppError && typeof (error.details as Record<string, unknown> | undefined)?.['status'] === 'number'
+          ? Number((error.details as Record<string, unknown>)['status'])
+          : 0;
+      const quotaOrUnavailable =
+        status === 402 || status === 429 || status >= 500 || (error instanceof AppError && error.code === 'VISION_MODEL_UNAVAILABLE');
+      if (this.fallback?.apiKey && quotaOrUnavailable) {
+        return this.parseWithEndpoint(this.fallback, input);
+      }
+      throw error;
+    }
+  }
+
+  private async parseWithEndpoint(
+    endpoint: ScreenshotParserEndpoint,
+    { mimeType, data }: ScreenshotParseInput,
+  ): Promise<ScreenshotParseResult> {
+    if (!endpoint.apiKey) throw new AppError(503, 'VISION_MODEL_NOT_CONFIGURED', '截图识别模型尚未配置');
     const imageUrl = `data:${mimeType};base64,${data.toString('base64')}`;
     let response: Response;
     try {
-      response = await fetch(`${this.baseUrl.replace(/\/$/, '')}/responses`, {
+      response = await fetch(`${endpoint.baseUrl.replace(/\/$/, '')}/responses`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${this.apiKey}`, 'Content-Type': 'application/json' },
+        headers: { Authorization: `Bearer ${endpoint.apiKey}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          model: this.model,
+          model: endpoint.model,
           store: false,
           max_output_tokens: 2_000,
           input: [

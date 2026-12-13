@@ -70,7 +70,9 @@ export function ContextPanel({
       : undefined;
 
   const profileReady = Boolean(brief?.products.some((p) => p.ready));
-  const hasSelectedMarkets = Boolean(brief?.markets.some((m) => m.selected));
+  const portfolioActiveCount = brief?.marketPortfolio?.activeCount ?? 0;
+  const portfolioGlobalAuto = brief?.marketPortfolio?.rolloutMode === 'GLOBAL_AUTO';
+  const hasSelectedMarkets = Boolean(brief?.markets.some((m) => m.selected) || portfolioActiveCount > 0 || portfolioGlobalAuto);
   const hasOnlyStaleMarkets =
     Boolean(brief?.markets.length) && !hasSelectedMarkets && Boolean(brief?.markets.every((m) => Boolean(m.reason)));
   const autopilotEnabled = Boolean(autopilot?.policy.enabled);
@@ -344,9 +346,29 @@ export function ContextPanel({
           <section className="context-section">
             <div className="context-section-head">
               <h4>目标国家</h4>
-              <Link to={link('/market')}>市场报告</Link>
+              <Link to={link('/market', { view: 'explorer' })}>管理全球国家</Link>
             </div>
-            {!brief.markets.length && <p>画像确认后，直接在对话说“帮我选最适合卖的国家”。</p>}
+            {brief.marketPortfolio && (brief.marketPortfolio.activeCount > 0 || brief.marketPortfolio.rolloutMode === 'GLOBAL_AUTO') ? (
+              <div className="brief-line brief-market-line">
+                <Link to={link('/market', { view: 'explorer' })}>
+                  {brief.marketPortfolio.rolloutMode === 'GLOBAL_AUTO'
+                    ? `全球自动滚动拓展 · 当前 ${brief.marketPortfolio.activeCount} 国`
+                    : `已选定主攻市场 · ${brief.marketPortfolio.activeCount} 国`}
+                </Link>
+                <p>
+                  {brief.marketPortfolio.activeCountries.length
+                    ? brief.marketPortfolio.activeCountries
+                        .slice(0, 6)
+                        .map((c) => `${c.name}${c.priority === 'HIGH' ? '（高优）' : ''}`)
+                        .join('、') + (brief.marketPortfolio.activeCount > 6 ? ` 等 ${brief.marketPortfolio.activeCount} 国` : '')
+                    : brief.marketPortfolio.focusRegions.length
+                      ? `滚动范围：${brief.marketPortfolio.focusRegions.join('、')}`
+                      : '面向全球 248 国自动拓展'}
+                </p>
+              </div>
+            ) : !brief.markets.length ? (
+              <p>支持全球 248 国自由自选、一键采纳 AI 推荐或开启全球自动滚动拓展。</p>
+            ) : null}
             {marketRows.map((m) => (
               <div key={m.reportId + m.code} className="brief-line brief-market-line">
                 <Link to={link('/market', { report: m.reportId })}>{[m.product, m.country].filter(Boolean).join(' · ')}</Link>

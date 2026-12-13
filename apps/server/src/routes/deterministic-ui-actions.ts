@@ -193,10 +193,17 @@ async function importMessages(ctx: ThreadRoutesContext, input: HandlerInput): Pr
   const finalMessages = await ctx.repository.listConversationMessages(input.principal, conversation.id);
   const latest = finalMessages.at(-1);
   if (customer.status !== 'DISQUALIFIED' && latest && batchTouched.has(latest.id) && imported.length) {
+    const isAutoNextAction =
+      !customer.nextAction?.trim() ||
+      /^(?:处理客户最新回复并形成下一步|等待客户回复|核对客户回复并准备下一步动作|待首次触达|待跟进)$/.test(customer.nextAction.trim());
     await ctx.repository.updateCustomer(input.principal, customer.id, {
       ...(customer.status === 'READY_FOR_OUTREACH' ? { status: 'ACTIVE' } : {}),
-      nextAction: latest.direction === 'INBOUND' ? '处理客户最新回复并形成下一步' : '等待客户回复',
-      nextActionAt: null,
+      ...(isAutoNextAction
+        ? {
+            nextAction: latest.direction === 'INBOUND' ? '处理客户最新回复并形成下一步' : '等待客户回复',
+            nextActionAt: null,
+          }
+        : {}),
     });
   }
   await ctx.repository.appendAudit(input.principal, {

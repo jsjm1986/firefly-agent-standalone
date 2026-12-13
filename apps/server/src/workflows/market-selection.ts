@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { AppError, type Principal } from '@firefly/shared';
 import { factsFingerprint, loadBusinessClaims, normalizedFactText } from '../db/profile-facts.js';
 import type { MarketAnalysis, Repository } from '../db/types.js';
+import { syncReportSelectionToPortfolio } from './global-market-portfolio.js';
 
 export const scopeText = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
 export const scopeList = (value: unknown): string[] => (Array.isArray(value) ? value.map(scopeText).filter(Boolean) : []);
@@ -172,14 +173,19 @@ export async function saveMarketSelection(
   const scopedSelections = new Map(
     existing.filter((record) => record.data['reportId'] === report.id).map((record) => [record.recordKey, record.data]),
   );
+  // 跨报告版本续选同一国家时，保留用户之前核定过的买家细分与采购信号，避免重跑市场研究后被静默清空
+  const anyVersionSelections = new Map(existing.map((record) => [record.recordKey, record.data]));
   const records = [];
   for (const countryCode of codes) {
     const key = createHash('sha256')
       .update(JSON.stringify([countryCode, product.normalize('NFKC').toLowerCase() || '企业产品', hsCode]))
       .digest('hex');
-    const previous = scopedSelections.get(key);
+    const sameVersionPrev = scopedSelections.get(key);
+    const previous = sameVersionPrev ?? anyVersionSelections.get(key);
     const requiredSignals = combineSearchTerms(report.scope['requiredSignals'], previous?.['requiredSignals'], selection.requiredSignals);
-    const buyerSegments = selectedSegments.length ? selectedSegments : scopeList(previous?.['buyerSegments'] ?? reportSegments);
+    const buyerSegments = selectedSegments.length
+      ? selectedSegments
+      : scopeList(sameVersionPrev?.['buyerSegments'] ?? (reportSegments.length ? reportSegments : previous?.['buyerSegments']));
     records.push(
       await repository.updateWorkspaceRecord(p, companyId, 'TARGET_MARKET', key, {
         countryCode,
@@ -197,6 +203,7 @@ export async function saveMarketSelection(
       }),
     );
   }
+  await syncReportSelectionToPortfolio(repository, p, companyId, codes, selection.state).catch(() => undefined);
   return { records, countryCodes: codes };
 }
 

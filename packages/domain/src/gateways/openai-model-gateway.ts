@@ -143,14 +143,21 @@ function publicResearchScope(value: unknown) {
       [
         'product',
         'hsCode',
+        'cpvCode',
+        'procurementKeyword',
+        'procurementKeywords',
         'countries',
         'regions',
         'studyPeriod',
         'buyerSegments',
         'preferredBuyerTypes',
+        'excludedBuyerTypes',
+        'negativeKeywords',
         'applications',
         'requiredSignals',
         'targetCompany',
+        'aiDirectives',
+        'globalDiscoveryPlan',
       ].includes(key),
     ),
   );
@@ -330,11 +337,67 @@ export class OpenAiModelGateway implements ModelGateway {
       await Promise.all(
         selected.slice(index, index + 8).map(async (url) => {
           const page = await this.contactFetcher.fetch(url, signal, { allowPdf: true }).catch(() => null);
-          if (page) pages.set(url, page);
+          if (page) {
+            pages.set(url, page);
+            return;
+          }
+          // 本地抓取遇到 JS 渲染或企业 WAF 时，若当前走 DeepSeek 官方接口则自动降级到 /v1/tools/fetch 取干净 Markdown 正文
+          if (this.providerName === 'deepseek' && this.apiKey && !signal.aborted) {
+            const fetched = await this.deepSeekFetchUrl(url, signal).catch(() => null);
+            if (fetched) pages.set(url, { text: fetched.content, title: fetched.title, canonicalUrl: url });
+          }
         }),
       );
     }
     return pages;
+  }
+
+  private async deepSeekFetchUrl(url: string, signal?: AbortSignal): Promise<{ title: string; content: string } | null> {
+    const res = await fetch(`${this.baseUrl.replace(/\/$/, '')}/tools/fetch`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${this.apiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url }),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as { title?: string; content?: string };
+    const content = (json.content ?? '').trim();
+    return content ? { title: (json.title ?? '').trim(), content } : null;
+  }
+
+  private async deepSeekSearchFallback(queries: string[]): Promise<ResearchEvidenceRecord[]> {
+    const out: ResearchEvidenceRecord[] = [];
+    const seen = new Set<string>();
+    for (const q of queries.slice(0, 3)) {
+      const clean = q.replace(/\s+/g, ' ').trim().slice(0, 128);
+      if (!clean) continue;
+      try {
+        const res = await fetch(`${this.baseUrl.replace(/\/$/, '')}/tools/search`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${this.apiKey}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ query: clean, count: 8, need_content: false }),
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (!res.ok) continue;
+        const json = (await res.json()) as {
+          results?: Array<{ url?: string; title?: string; summary?: string; snippet?: string }>;
+        };
+        for (const r of json.results ?? []) {
+          if (typeof r.url !== 'string' || !/^https?:\/\//i.test(r.url)) continue;
+          const u = normalizeUrl(r.url);
+          if (seen.has(u)) continue;
+          seen.add(u);
+          out.push({
+            url: u,
+            title: (r.title ?? '').slice(0, 500) || null,
+            snippet: (r.summary || r.snippet || '').slice(0, 2000) || null,
+          });
+        }
+      } catch {
+        /* 忽略单次查询失败 */
+      }
+    }
+    return out;
   }
 
   async searchSupply(input: Parameters<NonNullable<ModelGateway['searchSupply']>>[0]) {
@@ -419,6 +482,7 @@ export class OpenAiModelGateway implements ModelGateway {
         procurementPrompt,
         '优先提供原始发布机构可直接访问的 HTML 正文或文字型 PDF，避免仅有搜索摘要、需登录或脚本生成的页面。每个国家尽量交叉核对两家独立的一手来源，不要用无关材料凑数。',
         '使用 publicEvidence 中有出处的公开摘要了解应用背景，并区分贸易统计、具体采购需求和历史中标。没有原文时保留为需要补查的线索。公开搜索只用产品词、国家、规范或机构名。approvedPublicProductTerms 是人工确认可用于公开搜索的产品、用途和规格词。',
+        '若 scope 中包含 aiDirectives、negativeKeywords 或 excludedBuyerTypes（来自企业产品 AI 作业说明书、分国市场打法与外贸评估护栏），严禁混入 negativeKeywords 相关无关品类，并严守合规与红线提示。',
       ].join('\n'),
       user: {
         scope: publicResearchScope(input.scope),
@@ -566,6 +630,8 @@ export class OpenAiModelGateway implements ModelGateway {
         '如买方符合 criteria.buyerSegments，buyerType 填写对应细分客群原名，将细分描述写在 profile.supplyChainRole。无法确定时写待核实，严禁为凑数改写买家类型。优先查找 criteria.requiredSignals 要求的公开采购证据，逐条标注来源与是否找到。',
         'criteria.targetCompany 存在时仅补查该主体，禁止替换企业。限定国家和客群，数量不超过 targetCount。',
         'supplement 存在时是第二轮。knownBuyers 只补缺失字段与新原文，已够用的企业无需再次输出。newBuyersNeeded 大于零时，用当地主流产品词、项目业主、项目承包和供应商准入渠道发现其他同范围买家。',
+        '若 criteria 中包含 aiDirectives、negativeKeywords 或 excludedBuyerTypes（来自产品 AI 作业说明书、分国市场打法与企业记忆），必须严格排除 negativeKeywords 对应品类与 excludedBuyerTypes 无效买家，并优先采用当地关键词与目标买方角色。',
+        '若 criteria 中包含 globalDiscoveryPlan（按本企业所属行业业务形态 offeringMode × 目标国家当地语种生成的找客规划），必须遵循该规划的本地检索词 localizedQueries、当地买方角色词包 nativeBuyerVocabulary 与推荐通道 recommendedChannels：消费品优先查进口商/批发分销商/连锁零售商与展会名录，OEM 定制优先查下游整机厂/品牌方/供应链准入页，工程成套优先查电网/EPC 总包/招采与合格供应商库，软件服务优先查目标行业中大型企业/生态集成商/数字化项目，标准工业品优先查区域授权分销商与工业终端工厂；并优先核实 publicEvidence 中已来自 GLEIF/Wikidata/SEC/当地行业新闻的真实存续法人。',
       ].join('\n'),
       user: {
         mode: input.mode,
@@ -718,6 +784,7 @@ export class OpenAiModelGateway implements ModelGateway {
         '只能引用 approvedClaims 中的事实，evidenceClaimIds 列出实际使用的 ID。列表为空时仅礼貌询问采购需求和应用场景，不给卖方作产品性能、价格、交期或证书承诺。',
         '根据 Email、LinkedIn、Facebook、WhatsApp 或 Website 的真实语境调整长度、称呼、主题和行动请求，不得套用同一模板。',
         '首次触达应自然、具体、克制，以相关性和资料价值为核心，不得假装已有关系或虚构客户动态。',
+        '若 enterpriseProfile 中包含 aiExecutionDirectives（单客 AI 作业档案、产品 AI 说明书、分国市场打法、企业长期经营记忆、人工批注及 strictRedlinesMustObey 禁说红线），必须严格遵守其切入角度、沟通边界与所有红线，严禁越界承诺。',
         '目标语言必须自然，但运营人员最终仍需人工复核。',
       ].join('\n'),
       user: {
@@ -805,6 +872,7 @@ export class OpenAiModelGateway implements ModelGateway {
         '渠道只是当前回复出口；Email、LinkedIn、Facebook、WhatsApp的历史都属于同一客户上下文。',
         '先输出可编辑中文主稿，再输出目标语言稿；商业含义必须一致。不得虚构价格、交期、证书、技术参数或客户动态。销售方的明确事实及承诺须来自 approvedClaims，列出实际使用的 evidenceClaimIds；无可引用事实时，只澄清需求和安排核对。',
         '明确沟通摘要、仍缺信息和下一步建议；有回复不等于高意向。',
+        '若 profile.aiExecutionDirectives 中包含单客 AI 作业档案、产品 AI 说明书、分国打法、企业长期经营记忆、人工批注或 strictRedlinesMustObey 红线，必须严格遵循且严禁违背任何一条红线或人工指令。',
       ].join('\n'),
       user: input,
     });
@@ -823,6 +891,7 @@ export class OpenAiModelGateway implements ModelGateway {
         'knownEnterpriseSignal 只是客户档案中的最近已知信号，不是实时新闻监测。若没有来源或时间，必须明确“待复核”，不得扩写新动态。',
         '有回复不等于高意向；区分沟通事实、信息缺口、风险和下一步目标。不得虚构价格、交期、认证、技术参数或采购项目。',
         '若 deterministicContext.customerFeedback 提示 wait 或 check，只建议内部复查，不建议催促或发送消息。询价先核实缺失条件，价格异议先核对规格和贸易条款。',
+        '若 profile.aiExecutionDirectives 中包含单客 AI 作业档案、人工批注（humanInstructionsMustObey）或企业长期经营记忆，必须优先遵循其中的跟进节奏、沟通角度与红线约束。',
         '建议必须是运营人员今天可以执行的一步，不要输出空泛销售话术。',
       ].join('\n'),
       user: input,
@@ -1032,18 +1101,15 @@ export class OpenAiModelGateway implements ModelGateway {
       {
         model: this.researchModel,
         store: false,
-        tools: [{ type: 'web_search' }],
-        tool_choice: { type: 'web_search' },
-        max_tool_calls: 8,
-        max_output_tokens: 12_000,
-        include: ['web_search_call.action.sources'],
+        tools: [{ type: 'deepseek_web_search' }, { type: 'deepseek_read_url' }],
+        max_output_tokens: 16_000,
         input: [
           {
             role: 'system',
             content: [
               input.system,
-              '本步骤只负责网页检索与证据收集。最多执行8次高价值搜索，优先一手来源。',
-              '不要为了补齐字段而无限搜索；证据不足的字段可在下一步明确标为待确认。',
+              '本步骤负责实际调用 deepseek_web_search 与 deepseek_read_url 执行全网检索与一手网页阅读，收集带明确网址的连续原文摘录。',
+              '优先搜索目标国当地语种的一手官网、合法登记页、授权经销商页或招标原文；证据不足的字段留待下一步标为待确认。',
             ].join('\n'),
           },
           { role: 'user', content: JSON.stringify(input.user) },
@@ -1054,8 +1120,30 @@ export class OpenAiModelGateway implements ModelGateway {
     );
     const sourceUrls = new Set<string>();
     collectSourceUrls(searchRaw, sourceUrls);
+    let evidenceDigest = collectResearchEvidence(searchRaw).slice(0, 80);
+    // 若首轮模型未主动触发内置搜索工具，自动调用 DeepSeek 官方独立 Search API (/v1/tools/search) 补齐真实网页来源
+    if (sourceUrls.size === 0) {
+      const userObj = jsonRow(input.user);
+      const criteria = jsonRow(userObj['criteria'] ?? userObj['scope']);
+      const gd = jsonRow(criteria['globalDiscoveryPlan']);
+      const fallbackQueries = [
+        ...listOf(gd['localizedQueries']).filter((x): x is string => typeof x === 'string'),
+        ...[
+          [
+            listOf(criteria['countries']).join(' '),
+            typeof criteria['product'] === 'string' ? criteria['product'] : '',
+            'distributor OR buyer OR procurement',
+          ]
+            .filter(Boolean)
+            .join(' '),
+        ],
+      ].filter((q) => q.trim().length >= 4);
+      const extraRecords = await this.deepSeekSearchFallback(fallbackQueries);
+      for (const rec of extraRecords) sourceUrls.add(rec.url);
+      evidenceDigest = [...evidenceDigest, ...extraRecords].slice(0, 80);
+    }
     if (sourceUrls.size === 0) throw providerOutputError(this.providerDisplayName, '研究检索', '未返回可核验的网页来源');
-    const evidenceDigest = collectResearchEvidence(searchRaw).slice(0, 80);
+    const searchNotes = extractOutputText(searchRaw).slice(0, 18_000);
     const structuredRaw = await this.postResearchResponses(
       {
         model: this.workbenchModel,
@@ -1067,7 +1155,7 @@ export class OpenAiModelGateway implements ModelGateway {
             content: [
               input.system,
               '网页检索已由上一步完成。现在只整理为给定 JSON Schema，禁止再次声称需要搜索。',
-              '外部事实和 evidence/sourceUrl 只能使用 evidenceDigest 与 allowedSourceUrls 中出现的内容和网址。',
+              '外部事实和 evidence/sourceUrl 只能使用 searchNotes、evidenceDigest 与 allowedSourceUrls 中出现的内容和网址。',
               '证据不足时必须使用空数组、null、TO_CONFIRM 或 limitations，不得根据常识补写。',
               '最终只输出 JSON，不得输出过程说明、Markdown 或代码围栏。',
             ].join('\n'),
@@ -1076,6 +1164,7 @@ export class OpenAiModelGateway implements ModelGateway {
             role: 'user',
             content: JSON.stringify({
               taskInput: input.user,
+              ...(searchNotes ? { searchNotes } : {}),
               evidenceDigest,
               allowedSourceUrls: [...sourceUrls].slice(0, 120),
             }),

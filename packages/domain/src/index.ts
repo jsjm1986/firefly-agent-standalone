@@ -108,6 +108,40 @@ export { parsePurchaseImport } from './intelligence/purchase-import.js';
 export { commercialShipments } from './intelligence/commercial-shipments.js';
 export { renderTradeDocumentPdf } from './trade/document-pdf.js';
 export type { TradeDocumentPdfInput } from './trade/document-pdf.js';
+export { probeBuyerAuthoritativeSources, isStrongNameMatch, cleanDomainHost } from './intelligence/buyer-authority.js';
+export type {
+  BuyerDnsResolver,
+  BuyerWebsiteReader,
+  BuyerAuthorityProbeOptions,
+  BuyerAuthorityProbeResult,
+} from './intelligence/buyer-authority.js';
+export {
+  buildGlobalDiscoveryPlan,
+  harvestGlobalBuyerSeeds,
+  verifyDiscoveryLeadsWithAuthority,
+} from './intelligence/global-buyer-discovery.js';
+export type {
+  GlobalDiscoveryChannelKey,
+  GlobalDiscoveryPlanInput,
+  GlobalDiscoveryPlan,
+  GlobalBuyerSeed,
+  GlobalDiscoveryCoverageItem,
+  GlobalSeedHarvestResult,
+  LeadAuthorityVerification,
+} from './intelligence/global-buyer-discovery.js';
+export { createDeepSeekWebTools } from './intelligence/deepseek-search.js';
+export type { DeepSeekSearchResultItem, DeepSeekWebQueryPack, DeepSeekWebTools } from './intelligence/deepseek-search.js';
+export {
+  applyAiBlueprintToFrontier,
+  buildNegativeExcludedQuery,
+  buildSnowballSlice,
+  deepEnrichFrontierProspect,
+  executeFrontierExplorationRound,
+  initializeDiscoveryFrontier,
+  makeFrontierKey,
+  type ExecuteFrontierRoundOptions,
+  type ExecuteFrontierRoundResult,
+} from './intelligence/discovery-frontier.js';
 export {
   buyerUtcOffsetHours,
   isBuyerWorkHours,

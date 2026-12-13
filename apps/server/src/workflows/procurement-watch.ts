@@ -27,6 +27,7 @@ import { marketPublicEvidence, reuseProcurementEvidence } from './procurement-ev
 import { reportCountries, scopeText } from './market-selection.js';
 import { noticeClue, datedSignal } from './customer-development.js';
 import { reviewMarket } from './source-review.js';
+import { buildMarketSearchAiContext } from './ai-execution-context.js';
 
 const kind = 'PROCUREMENT_WATCH';
 type Stored = ProcurementWatch & {
@@ -458,10 +459,22 @@ async function scan(
         terms[item.countryCode] = item.query;
     }
   const explicit = report.scope['procurementKeywords'];
+  const aiSearchCtx = await buildMarketSearchAiContext(repo, p, companyId, {
+    ...(state.product ? { productName: state.product } : {}),
+    countryCodes: state.countries,
+  }).catch(() => null);
+  const playbookKeywords: Record<string, string> = {};
+  for (const pb of aiSearchCtx?.playbooks ?? []) {
+    if ((pb.mode === 'llm' || pb.userEditedFields.includes('searchDirectives')) && pb.searchDirectives.localKeywords[0]) {
+      playbookKeywords[pb.countryCode] = pb.searchDirectives.localKeywords[0];
+    }
+  }
   const scope = {
     ...report.scope,
+    ...(!scopeText(report.scope['cpvCode']) && aiSearchCtx?.cpvCodes[0] ? { cpvCode: aiSearchCtx.cpvCodes[0] } : {}),
     procurementKeywords: {
       ...(!report.scope['procurementKeyword'] ? terms : {}),
+      ...playbookKeywords,
       ...(explicit && typeof explicit === 'object' ? explicit : {}),
     },
   };

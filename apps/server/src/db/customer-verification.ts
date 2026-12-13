@@ -28,7 +28,7 @@ export async function assertContact(
   repository: Repository,
   principal: Principal,
   target: { companyId: string; customerId: string; channelId: string },
-  kind: 'outreach' | 'reply',
+  kind: 'outreach' | 'reply' | 'quotation',
   ownSendingId?: string,
 ) {
   const { companyId, customerId, channelId } = target;

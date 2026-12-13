@@ -93,6 +93,7 @@ export const productAiSpecPatchSchema = z.object({
     })
     .optional(),
   dynamicSpecs: z.array(productDynamicSpecSchema).max(40).optional(),
+  unlockFields: z.array(z.string().trim().min(1)).max(20).optional(),
 });
 
 export type ProductAiSpecPatch = z.infer<typeof productAiSpecPatchSchema>;

@@ -9,20 +9,25 @@ import { CUSTOMER_STAGE_ZH } from '../../utils/zh';
 /** 块外壳：对话流内嵌 UI 块的统一容器。 */
 export function BlockShell({
   title,
+  note,
   extra,
   children,
   tone,
 }: {
   title?: ReactNode;
+  note?: ReactNode;
   extra?: ReactNode;
   children: ReactNode;
   tone?: 'default' | 'error' | 'plain';
 }) {
   return (
     <section className={`rg-block${tone === 'error' ? ' rg-block-error' : ''}${tone === 'plain' ? ' rg-block-plain' : ''}`}>
-      {title || extra ? (
+      {title || note || extra ? (
         <header className="rg-block-head">
-          {title ? <h5>{title}</h5> : <span />}
+          <div className="rg-block-head-main">
+            {title ? <h5>{title}</h5> : null}
+            {note ? <p className="rg-block-note">{note}</p> : null}
+          </div>
           {extra ? <div className="rg-block-extra">{extra}</div> : null}
         </header>
       ) : null}

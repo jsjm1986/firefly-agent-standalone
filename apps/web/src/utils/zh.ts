@@ -190,6 +190,20 @@ export const TOOL_ZH: Record<string, string> = {
   product_spec_get: '读取 AI 产品作业说明书',
   product_spec_compile: '编译 AI 产品作业说明书',
   product_spec_update: '修订 AI 产品作业说明书',
+  company_profile_contract_get: '读取企业画像 AI 作业契约',
+  company_profile_contract_update: '修订并锁定企业画像 AI 契约',
+  market_playbook_get: '读取全球市场分国 AI 作业打法',
+  market_playbook_update: '修订并锁定分国 AI 作业打法',
+  buyer_brief_get: '读取单客 AI 作业档案',
+  buyer_brief_update: '修订并锁定单客 AI 作业档案',
+  assessment_directives_get: '读取外贸评估 AI 执行护栏',
+  assessment_directives_update: '修订并锁定评估 AI 执行护栏',
+  global_buyer_scan: '扫描全球权威买家种子与动态',
+  ai_demand_recommend_markets: 'AI 跨行业推导推荐市场与买方',
+  frontier_explore_next: 'AI 需求推演与非重复全球勘探',
+  frontier_prospect_action: '处理候选池潜在客户（验真/入库/排重）',
+  global_market_portfolio_manage: '管理全球目标市场与自动拓展策略',
+  present_interactive_ui: '生成跨行业结构化交互卡片',
 };
 
 /** 草稿状态机中文。 */

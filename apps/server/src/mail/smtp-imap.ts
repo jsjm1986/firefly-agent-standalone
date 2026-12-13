@@ -576,23 +576,24 @@ export const defaultImapTransport: ImapTransport = {
       sock.once('error', reject);
     });
     socket.setTimeout(25_000);
-    let buf = '';
-    const waitForTag = (tag: string): Promise<string> =>
+    let buf: Buffer<ArrayBufferLike> = Buffer.alloc(0);
+    const waitForTag = (tag: string): Promise<Buffer> =>
       new Promise((resolve, reject) => {
         const check = () => {
+          const latin = buf.toString('latin1');
           const re = new RegExp(`(?:^|\\r?\\n)${tag} (OK|NO|BAD)[^\\r\\n]*\\r?\\n`);
-          const m = buf.match(re);
-          if (m) {
+          const m = latin.match(re);
+          if (m && m.index !== undefined) {
             cleanup();
-            const end = (m.index ?? 0) + m[0].length;
-            const out = buf.slice(0, end);
-            buf = buf.slice(end);
+            const end = m.index + m[0].length;
+            const out = buf.subarray(0, end);
+            buf = buf.subarray(end);
             if (m[1] !== 'OK') reject(new AppError(502, 'IMAP_COMMAND_FAILED', `IMAP 命令失败：${m[0].trim()}`));
             else resolve(out);
           }
         };
         const onData = (chunk: Buffer) => {
-          buf += chunk.toString('utf8');
+          buf = buf.length === 0 ? chunk : Buffer.concat([buf, chunk]);
           check();
         };
         const onErr = (err: Error) => {
@@ -615,9 +616,10 @@ export const defaultImapTransport: ImapTransport = {
       // 等待服务端问候行
       await new Promise<void>((resolve, reject) => {
         const onData = (chunk: Buffer) => {
-          buf += chunk.toString('utf8');
-          if (buf.includes('\r\n')) {
-            buf = buf.slice(buf.indexOf('\r\n') + 2);
+          buf = buf.length === 0 ? chunk : Buffer.concat([buf, chunk]);
+          const crlfIdx = buf.indexOf('\r\n');
+          if (crlfIdx >= 0) {
+            buf = buf.subarray(crlfIdx + 2);
             socket.off('data', onData);
             socket.off('error', reject);
             resolve();
@@ -635,14 +637,15 @@ export const defaultImapTransport: ImapTransport = {
 
       const range = `${Math.max(1, config.sinceUid + 1)}:*`;
       socket.write(`A3 UID SEARCH UID ${range}\r\n`);
-      const searchOut = await waitForTag('A3');
+      const searchOut = (await waitForTag('A3')).toString('latin1');
       const searchLine = searchOut.match(/\* SEARCH([^\r\n]*)/i)?.[1] ?? '';
-      const uids = searchLine
+      const matchedUids = searchLine
         .trim()
         .split(/\s+/)
         .map((n) => Number(n))
-        .filter((n) => Number.isInteger(n) && n > config.sinceUid)
-        .slice(0, config.limit);
+        .filter((n) => Number.isInteger(n) && n > config.sinceUid);
+      // 首次全量同步（sinceUid === 0）取最新 N 封避免被早期历史归档淹没；增量同步按顺序逐批拉取不遗漏
+      const uids = config.sinceUid === 0 ? matchedUids.slice(-config.limit) : matchedUids.slice(0, config.limit);
 
       const messages: ImapFetchedMail[] = [];
       let lastUid = config.sinceUid;
@@ -650,14 +653,18 @@ export const defaultImapTransport: ImapTransport = {
       for (const uid of uids) {
         const tag = `A${seq++}`;
         socket.write(`${tag} UID FETCH ${uid} (BODY.PEEK[])\r\n`);
-        const rawOut = await waitForTag(tag);
-        const literalMatch = rawOut.match(/\{(\d+)\}\r\n/);
-        const rawBody = literalMatch
-          ? rawOut.slice(
-              (literalMatch.index ?? 0) + literalMatch[0].length,
-              (literalMatch.index ?? 0) + literalMatch[0].length + Number(literalMatch[1]),
-            )
-          : rawOut;
+        const rawOutBuf = await waitForTag(tag);
+        const rawOutLatin = rawOutBuf.toString('latin1');
+        const literalMatch = rawOutLatin.match(/\{(\d+)\}\r\n/);
+        const rawBody =
+          literalMatch && literalMatch.index !== undefined
+            ? rawOutBuf
+                .subarray(
+                  literalMatch.index + literalMatch[0].length,
+                  literalMatch.index + literalMatch[0].length + Number(literalMatch[1]),
+                )
+                .toString('utf8')
+            : rawOutBuf.toString('utf8');
         const parsed = parseRawImapMessage(uid, rawBody);
         if (parsed) messages.push(parsed);
         if (uid > lastUid) lastUid = uid;
@@ -1008,80 +1015,152 @@ export async function sendViaSmtpMailbox(args: {
     attachments: args.attachments,
   });
 
-  if (chosen.kind === 'primary') {
-    const updated: StoredSmtpMailbox = {
-      ...stored,
-      status: 'READY',
-      lastError: null,
-      sentDate: today,
-      sentToday: chosen.sentToday + 1,
-      recentSentCount: stored.recentSentCount + 1,
-      revision: stored.revision + 1,
-    };
-    await repo.updateWorkspaceRecord(principal, companyId, RECORD_KIND, RECORD_KEY, updated as unknown as Record<string, unknown>);
-  } else {
-    const targetItem = poolItems[chosen.poolIndex]!;
-    const nextPool = poolItems.map((item, idx) =>
-      idx === chosen.poolIndex
+  // 在企业级计数器锁内原子累加发信计数，防止多客户并发发送丢失今日计数
+  const updatedTotal = await repo.atomic(principal, 'smtp-counter:' + companyId, async () => {
+    const freshPrimary = (await loadStoredSmtpMailbox(repo, principal, companyId)) ?? stored;
+    const freshPool = await loadStoredSenderPool(repo, principal, companyId);
+    if (chosen.kind === 'primary') {
+      const prevSentToday = freshPrimary.sentDate === today ? freshPrimary.sentToday : 0;
+      const updated: StoredSmtpMailbox = {
+        ...freshPrimary,
+        status: 'READY',
+        lastError: null,
+        sentDate: today,
+        sentToday: prevSentToday + 1,
+        recentSentCount: freshPrimary.recentSentCount + 1,
+        revision: freshPrimary.revision + 1,
+      };
+      await repo.updateWorkspaceRecord(principal, companyId, RECORD_KIND, RECORD_KEY, updated as unknown as Record<string, unknown>);
+      return updated.sentToday + freshPool.filter((it) => it.enabled).reduce((s, it) => s + (it.sentDate === today ? it.sentToday : 0), 0);
+    }
+    const targetIdx = freshPool.findIndex((it) => it.senderEmail.toLowerCase() === chosen.senderEmail.toLowerCase());
+    const idx = targetIdx >= 0 ? targetIdx : chosen.poolIndex;
+    const nextPool = freshPool.map((item, i) =>
+      i === idx
         ? {
-            ...targetItem,
+            ...item,
             sentDate: today,
-            sentToday: chosen.sentToday + 1,
-            recentSentCount: targetItem.recentSentCount + 1,
+            sentToday: (item.sentDate === today ? item.sentToday : 0) + 1,
+            recentSentCount: item.recentSentCount + 1,
           }
         : item,
     );
     await repo.updateWorkspaceRecord(principal, companyId, RECORD_KIND, POOL_KEY, { items: nextPool });
-  }
+    return (
+      (freshPrimary.sentDate === today ? freshPrimary.sentToday : 0) +
+      nextPool.filter((it) => it.enabled).reduce((s, it) => s + (it.sentDate === today ? it.sentToday : 0), 0)
+    );
+  });
 
-  return { messageId: result.messageId, from: chosen.senderEmail, sentToday: totalSentBefore + 1, effectiveCap };
+  return { messageId: result.messageId, from: chosen.senderEmail, sentToday: updatedTotal, effectiveCap };
 }
 
-/** 记录一次硬退信并评估是否触发域名保护熔断。 */
+/** 记录一次硬退信并评估是否触发域名保护熔断（兼容主发件箱与多发件箱轮询池）。 */
 export async function recordMailboxBounce(
   repo: Repository,
   p: Principal,
   companyId: string,
   thresholdPct: number,
+  senderEmail?: string,
 ): Promise<{ tripped: boolean; bounceRatePct: number; reason?: string }> {
-  const stored = await loadStoredSmtpMailbox(repo, p, companyId);
-  if (!stored) return { tripped: false, bounceRatePct: 0 };
-  const nextBounces = stored.recentBounceCount + 1;
-  const check = evaluateBounceCircuit(stored.recentSentCount, nextBounces, thresholdPct);
-  const updated: StoredSmtpMailbox = {
-    ...stored,
-    recentBounceCount: nextBounces,
-    circuitOpen: stored.circuitOpen || check.tripped,
-    circuitReason: check.tripped ? (check.reason ?? stored.circuitReason) : stored.circuitReason,
-    revision: stored.revision + 1,
-  };
-  await repo.updateWorkspaceRecord(p, companyId, RECORD_KIND, RECORD_KEY, updated as unknown as Record<string, unknown>);
-  if (check.tripped) {
-    await repo.appendAudit(p, {
-      action: 'MAIL_CIRCUIT_TRIPPED',
-      entityType: 'company',
-      entityId: companyId,
-      after: { recentSentCount: updated.recentSentCount, recentBounceCount: nextBounces, bounceRatePct: check.bounceRatePct },
-    });
-  }
-  return check;
+  return repo.atomic(p, 'smtp-counter:' + companyId, async () => {
+    const stored = await loadStoredSmtpMailbox(repo, p, companyId);
+    if (!stored) return { tripped: false, bounceRatePct: 0 };
+    const pool = await loadStoredSenderPool(repo, p, companyId);
+    const normalizedSender = senderEmail?.trim().toLowerCase();
+    const poolIdx = normalizedSender ? pool.findIndex((it) => it.senderEmail.toLowerCase() === normalizedSender) : -1;
+
+    if (poolIdx >= 0) {
+      const target = pool[poolIdx]!;
+      const nextItemBounces = target.recentBounceCount + 1;
+      const itemCheck = evaluateBounceCircuit(target.recentSentCount, nextItemBounces, thresholdPct);
+      const nextPool = pool.map((it, i) =>
+        i === poolIdx
+          ? {
+              ...it,
+              recentBounceCount: nextItemBounces,
+              circuitOpen: it.circuitOpen || itemCheck.tripped,
+              circuitReason: itemCheck.tripped ? (itemCheck.reason ?? it.circuitReason) : it.circuitReason,
+            }
+          : it,
+      );
+      await repo.updateWorkspaceRecord(p, companyId, RECORD_KIND, POOL_KEY, { items: nextPool });
+      if (itemCheck.tripped) {
+        await repo.appendAudit(p, {
+          action: 'MAIL_CIRCUIT_TRIPPED',
+          entityType: 'company',
+          entityId: companyId,
+          after: {
+            senderEmail: target.senderEmail,
+            recentSentCount: target.recentSentCount,
+            recentBounceCount: nextItemBounces,
+            bounceRatePct: itemCheck.bounceRatePct,
+          },
+        });
+      }
+      return itemCheck;
+    }
+
+    // 归入主发件箱，并结合轮询池总发信/总退信口径评估（避免多箱轮询分摊后单箱样本 < 10 漏检高退信率）
+    const nextBounces = stored.recentBounceCount + 1;
+    const primaryCheck = evaluateBounceCircuit(stored.recentSentCount, nextBounces, thresholdPct);
+    const aggSent = stored.recentSentCount + pool.reduce((sum, it) => sum + it.recentSentCount, 0);
+    const aggBounces = nextBounces + pool.reduce((sum, it) => sum + it.recentBounceCount, 0);
+    const aggCheck = evaluateBounceCircuit(aggSent, aggBounces, thresholdPct);
+    const check = primaryCheck.tripped ? primaryCheck : aggCheck;
+
+    const updated: StoredSmtpMailbox = {
+      ...stored,
+      recentBounceCount: nextBounces,
+      circuitOpen: stored.circuitOpen || check.tripped,
+      circuitReason: check.tripped ? (check.reason ?? stored.circuitReason) : stored.circuitReason,
+      revision: stored.revision + 1,
+    };
+    await repo.updateWorkspaceRecord(p, companyId, RECORD_KIND, RECORD_KEY, updated as unknown as Record<string, unknown>);
+    if (check.tripped) {
+      await repo.appendAudit(p, {
+        action: 'MAIL_CIRCUIT_TRIPPED',
+        entityType: 'company',
+        entityId: companyId,
+        after: {
+          recentSentCount: aggSent,
+          recentBounceCount: aggBounces,
+          bounceRatePct: check.bounceRatePct,
+        },
+      });
+    }
+    return check;
+  });
 }
 
 export async function resetMailboxCircuit(repo: Repository, p: Principal, companyId: string): Promise<SmtpMailboxView> {
-  const stored = await loadStoredSmtpMailbox(repo, p, companyId);
-  if (!stored) throw new AppError(404, 'SMTP_NOT_CONFIGURED', '尚未配置通用企业邮箱');
-  const updated: StoredSmtpMailbox = {
-    ...stored,
-    circuitOpen: false,
-    circuitReason: null,
-    recentSentCount: 0,
-    recentBounceCount: 0,
-    revision: stored.revision + 1,
-  };
-  await repo.updateWorkspaceRecord(p, companyId, RECORD_KIND, RECORD_KEY, updated as unknown as Record<string, unknown>);
-  await repo.appendAudit(p, { action: 'MAIL_CIRCUIT_RESET', entityType: 'company', entityId: companyId });
-  const today = businessDate(new Date(), await businessZone(repo, p, companyId));
-  return toPublicSmtpMailbox(updated, today);
+  return repo.atomic(p, 'smtp-counter:' + companyId, async () => {
+    const stored = await loadStoredSmtpMailbox(repo, p, companyId);
+    if (!stored) throw new AppError(404, 'SMTP_NOT_CONFIGURED', '尚未配置通用企业邮箱');
+    const updated: StoredSmtpMailbox = {
+      ...stored,
+      circuitOpen: false,
+      circuitReason: null,
+      recentSentCount: 0,
+      recentBounceCount: 0,
+      revision: stored.revision + 1,
+    };
+    await repo.updateWorkspaceRecord(p, companyId, RECORD_KIND, RECORD_KEY, updated as unknown as Record<string, unknown>);
+    const pool = await loadStoredSenderPool(repo, p, companyId);
+    if (pool.length > 0) {
+      const resetPool = pool.map((it) => ({
+        ...it,
+        circuitOpen: false,
+        circuitReason: null,
+        recentSentCount: 0,
+        recentBounceCount: 0,
+      }));
+      await repo.updateWorkspaceRecord(p, companyId, RECORD_KIND, POOL_KEY, { items: resetPool });
+    }
+    await repo.appendAudit(p, { action: 'MAIL_CIRCUIT_RESET', entityType: 'company', entityId: companyId });
+    const today = businessDate(new Date(), await businessZone(repo, p, companyId));
+    return toPublicSmtpMailbox(updated, today);
+  });
 }
 
 const FREE_WEBMAIL_DOMAINS = new Set([
@@ -1716,12 +1795,13 @@ export async function recordUnifiedMailBounce(
   companyId: string,
   thresholdPct: number,
   today: string,
+  senderEmail?: string,
 ): Promise<{ tripped: boolean; bounceRatePct: number; reason?: string }> {
-  // 与 resolveMailTransport / getAutopilotDashboard 保持同一通道优先级：Zoho 已连接时退信计入 unifiedStats，否则若 SMTP 启用则计入 SMTP 主邮箱
+  // 与 resolveMailTransport / getAutopilotDashboard 保持同一通道优先级：Zoho 已连接时退信计入 unifiedStats，否则若 SMTP 启用则计入 SMTP 主邮箱/轮询池
   const zoho = await repo.getEmailConnection(p, companyId).catch(() => null);
   const smtp = await loadStoredSmtpMailbox(repo, p, companyId);
   if (zoho?.status !== 'CONNECTED' && smtp?.enabled && smtp.status !== 'DISABLED') {
-    return recordMailboxBounce(repo, p, companyId, thresholdPct);
+    return recordMailboxBounce(repo, p, companyId, thresholdPct, senderEmail);
   }
   const prev = await loadUnifiedMailStats(repo, p, companyId, today);
   const nextBounces = prev.recentBounceCount + 1;

@@ -1,0 +1,747 @@
+/**
+ * 全球三维非重复勘探图谱（DISCOVERY_FRONTIER）与宽网潜在客户候选池（PROSPECT_POOL）持久化服务：
+ *
+ * 1. 自动同步企业现有客户工作库 + 历史获客批次已见域名/法人名（knownBuyerIdentities），搜索前硬排重绝不重搜老面孔；
+ * 2. 支持按「自动下一批未探索切片 / 指定单切片 / 指定企业雪球裂变」逐轮探索，并增量持久化至 Postgres；
+ * 3. 支持 Stage-2 单客深度验真（官网邮箱/采购入口 + T1 LEI + MX/HTTPS）、一键导入客户工作台（含异步权威情报刷新）以及永久排重拉黑。
+ */
+import {
+  AppError,
+  type AiBuyerVerdict,
+  type FrontierExploreRequest,
+  type MarketDiscoveryFrontier,
+  type Principal,
+  type ProductOfferingMode,
+  type ProspectPoolItem,
+} from '@firefly/shared';
+import {
+  applyAiBlueprintToFrontier,
+  buildGlobalDiscoveryPlan,
+  cleanDomainHost,
+  deepEnrichFrontierProspect,
+  executeFrontierExplorationRound,
+  initializeDiscoveryFrontier,
+  makeFrontierKey,
+  type BuyerDnsResolver,
+  type BuyerWebsiteReader,
+  type DeepSeekWebTools,
+  type GlobalDiscoveryPlanInput,
+} from '@firefly/domain';
+import type { ChatProvider } from '@firefly/harness';
+import type { Repository } from '../db/types.js';
+import type { ServerEnv } from '../env.js';
+import { buildMarketSearchAiContext } from './ai-execution-context.js';
+import { listProductAiSpecs } from './product-ai-spec.js';
+import { scheduleBuyerIntelligenceRefresh } from './buyer-intelligence.js';
+import { scheduleBuyerBriefsAutoCompile } from './dossier-automation.js';
+import type { AnnounceDeps } from './announce.js';
+import type { EnrichmentClient } from './enrichment-pipeline.js';
+import {
+  assembleCompanyDiscoveryDossier,
+  deepQualifyProspectWebsiteWithAi,
+  generateAiDemandBlueprint,
+  proposeAdaptiveNextSlicesWithAi,
+  qualifyProspectsWithAi,
+  type CompanyDiscoveryDossier,
+} from './ai-demand-discovery.js';
+
+export const DISCOVERY_FRONTIER_KIND = 'DISCOVERY_FRONTIER';
+export const PROSPECT_POOL_KIND = 'PROSPECT_POOL';
+
+export type DiscoveryFrontierDeps = {
+  repository: Repository;
+  env: ServerEnv;
+  chatProvider?: ChatProvider;
+  fetchFn?: typeof fetch;
+  dnsResolver?: BuyerDnsResolver;
+  websiteReader?: BuyerWebsiteReader;
+  deepseekWebTools?: DeepSeekWebTools;
+  enrichmentClient?: EnrichmentClient;
+  announce?: AnnounceDeps;
+};
+
+type FrontierScopeInput = {
+  countryCode: string;
+  productName?: string;
+  offeringMode?: ProductOfferingMode;
+  industryLabel?: string;
+  refreshBlueprint?: boolean;
+};
+
+async function buildScopedPlanInput(
+  repo: Repository,
+  p: Principal,
+  companyId: string,
+  input: FrontierScopeInput,
+): Promise<{ planInput: GlobalDiscoveryPlanInput; frontierKey: string }> {
+  const company = await repo.getCompany(p, companyId);
+  if (!company) throw new AppError(404, 'COMPANY_NOT_FOUND', '企业不存在');
+  const cc = input.countryCode.trim().toUpperCase();
+  const [aiSearchCtx, specListRes] = await Promise.all([
+    buildMarketSearchAiContext(repo, p, companyId, {
+      ...(input.productName ? { productName: input.productName } : {}),
+      countryCodes: [cc],
+    }),
+    listProductAiSpecs(repo, p, companyId).catch(() => ({ specs: [], companyName: '', industry: '' })),
+  ]);
+  const allSpecs = specListRes.specs ?? [];
+  const reqProdNorm = (input.productName ?? '').trim().toLowerCase();
+  const reqIndNorm = (input.industryLabel ?? '').trim().toLowerCase();
+  const spec = reqProdNorm
+    ? (allSpecs.find(
+        (s) => s.productName.trim().toLowerCase().includes(reqProdNorm) || reqProdNorm.includes(s.productName.trim().toLowerCase()),
+      ) ?? aiSearchCtx.productSpec)
+    : (aiSearchCtx.productSpec ?? allSpecs[0] ?? null);
+  const specMatches = Boolean(
+    spec &&
+      (!reqProdNorm ||
+        spec.productName.trim().toLowerCase().includes(reqProdNorm) ||
+        reqProdNorm.includes(spec.productName.trim().toLowerCase())) &&
+      (!input.offeringMode || spec.offeringMode === input.offeringMode) &&
+      (!reqIndNorm ||
+        spec.industryLabel.trim().toLowerCase().includes(reqIndNorm) ||
+        reqIndNorm.includes(spec.industryLabel.trim().toLowerCase())),
+  );
+  const resolvedProduct = input.productName || spec?.productName || company.displayName || '主营产品';
+  const planInput: GlobalDiscoveryPlanInput = {
+    productName: resolvedProduct,
+    offeringMode: input.offeringMode ?? (specMatches ? spec?.offeringMode : undefined),
+    industryLabel: input.industryLabel ?? (specMatches ? spec?.industryLabel : undefined) ?? company.industry,
+    countryCode: cc,
+    targetBuyerRoles: specMatches ? aiSearchCtx.targetBuyerRoles : [],
+    englishNames: specMatches ? (spec?.searchPack.englishNames ?? []) : [],
+    positiveKeywords: specMatches ? (spec?.searchPack.positiveKeywords ?? []) : [],
+    localKeywords: specMatches ? aiSearchCtx.localKeywords : [],
+    negativeKeywords: specMatches ? aiSearchCtx.negativeKeywords : [],
+    excludedBuyerTypes: specMatches ? aiSearchCtx.excludedBuyerTypes : [],
+    hsCodes: specMatches ? aiSearchCtx.hsCodes : [],
+    cpvCodes: specMatches ? aiSearchCtx.cpvCodes : [],
+    applications: specMatches ? (spec?.buyerIcp.applications ?? []) : [],
+  };
+  return { planInput, frontierKey: makeFrontierKey(cc, resolvedProduct) };
+}
+
+async function loadProspectPool(repo: Repository, p: Principal, companyId: string, frontierKey: string): Promise<ProspectPoolItem[]> {
+  const rows = await repo.listWorkspaceRecords(p, companyId, PROSPECT_POOL_KIND, frontierKey);
+  const hit = rows.find((r) => r.recordKey === frontierKey);
+  const items = (hit?.data?.['items'] as ProspectPoolItem[] | undefined) ?? [];
+  return Array.isArray(items) ? items : [];
+}
+
+async function saveFrontierAndPool(
+  repo: Repository,
+  p: Principal,
+  companyId: string,
+  frontier: MarketDiscoveryFrontier,
+  prospects: ProspectPoolItem[],
+): Promise<void> {
+  await Promise.all([
+    repo.updateWorkspaceRecord(p, companyId, DISCOVERY_FRONTIER_KIND, frontier.frontierKey, frontier as unknown as Record<string, unknown>),
+    repo.updateWorkspaceRecord(p, companyId, PROSPECT_POOL_KIND, frontier.frontierKey, {
+      frontierKey: frontier.frontierKey,
+      countryCode: frontier.countryCode,
+      productName: frontier.productName,
+      items: prospects,
+      updatedAt: frontier.updatedAt,
+    }),
+  ]);
+}
+
+function recomputeFrontierCounts(frontier: MarketDiscoveryFrontier, prospects: ProspectPoolItem[]): MarketDiscoveryFrontier {
+  const active = prospects.filter((item) => item.status !== 'DISMISSED');
+  return {
+    ...frontier,
+    totalUniqueProspects: active.length,
+    verifiedDomainCount: active.filter((item) => item.domain && (item.mxVerified || item.httpAlive)).length,
+    enrichedCount: active.filter((item) => item.status === 'ENRICHED' || item.status === 'PROMOTED').length,
+    promotedCount: active.filter((item) => item.status === 'PROMOTED').length,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+/** 读取或自动初始化指定「国家 × 产品」的勘探图谱与候选池（自动同步已知客户排重列表，并由 AI 推演全行业潜在需求蓝图）。 */
+export async function getMarketDiscoveryFrontier(
+  repo: Repository,
+  p: Principal,
+  companyId: string,
+  input: FrontierScopeInput,
+  opts?: { chatProvider?: ChatProvider; ensureAiBlueprint?: boolean },
+): Promise<{
+  frontier: MarketDiscoveryFrontier;
+  prospects: ProspectPoolItem[];
+  planInput: GlobalDiscoveryPlanInput;
+  dossier: CompanyDiscoveryDossier;
+}> {
+  const [{ planInput, frontierKey }, dossier] = await Promise.all([
+    buildScopedPlanInput(repo, p, companyId, input),
+    assembleCompanyDiscoveryDossier(repo, p, companyId, {
+      countryCode: input.countryCode,
+      ...(input.productName ? { productName: input.productName } : {}),
+      ...(input.offeringMode ? { offeringMode: input.offeringMode } : {}),
+      ...(input.industryLabel ? { industryLabel: input.industryLabel } : {}),
+    }),
+  ]);
+  const [frontierRows, knownIdentities, storedProspects, existingCustomers] = await Promise.all([
+    repo.listWorkspaceRecords(p, companyId, DISCOVERY_FRONTIER_KIND, frontierKey),
+    repo.knownBuyerIdentities(p, companyId, planInput.countryCode).catch(() => []),
+    loadProspectPool(repo, p, companyId, frontierKey),
+    repo.listCustomers(p, companyId).catch(() => []),
+  ]);
+
+  const knownDomains = new Set<string>();
+  const knownNames = new Set<string>();
+  for (const row of knownIdentities) {
+    const dom = cleanDomainHost(row.domain);
+    if (dom) knownDomains.add(dom);
+    if (row.legalName?.trim()) knownNames.add(row.legalName.trim());
+  }
+  for (const c of existingCustomers.filter((x) => x.countryCode === planInput.countryCode)) {
+    const dom = cleanDomainHost(c.domain);
+    if (dom) knownDomains.add(dom);
+    if (c.legalName?.trim()) knownNames.add(c.legalName.trim());
+  }
+
+  const existingRec = frontierRows.find((r) => r.recordKey === frontierKey);
+  const basePlan = buildGlobalDiscoveryPlan(planInput);
+  let frontier: MarketDiscoveryFrontier;
+  let shouldSave = false;
+
+  if (existingRec?.data && Array.isArray(existingRec.data['slices'])) {
+    const stored = existingRec.data as unknown as MarketDiscoveryFrontier;
+    frontier = recomputeFrontierCounts(
+      {
+        ...stored,
+        seenDomains: [...new Set([...stored.seenDomains, ...knownDomains])].slice(-250),
+        seenNames: [...new Set([...stored.seenNames, ...knownNames])].slice(-300),
+      },
+      storedProspects,
+    );
+    const needBlueprintUpgrade =
+      Boolean(input.refreshBlueprint) ||
+      (Boolean(opts?.ensureAiBlueprint) &&
+        (!frontier.aiBlueprint ||
+          frontier.aiBlueprint.generatedBy !== 'AI' ||
+          (frontier.totalRounds === 0 && frontier.aiBlueprint.profileFingerprint !== dossier.profileFingerprint)));
+    if (needBlueprintUpgrade && opts?.chatProvider) {
+      const bp = await generateAiDemandBlueprint(opts.chatProvider, dossier, {
+        countryCode: basePlan.countryCode,
+        countryNameZh: basePlan.countryNameZh,
+        countryNameEn: basePlan.countryNameEn,
+        languageName: basePlan.languageName,
+      });
+      if (bp) {
+        frontier = applyAiBlueprintToFrontier(frontier, planInput, bp);
+        shouldSave = true;
+      }
+    }
+  } else {
+    const allowReadWrite = opts?.ensureAiBlueprint !== false;
+    const bp =
+      allowReadWrite && opts?.chatProvider
+        ? await generateAiDemandBlueprint(opts.chatProvider, dossier, {
+            countryCode: basePlan.countryCode,
+            countryNameZh: basePlan.countryNameZh,
+            countryNameEn: basePlan.countryNameEn,
+            languageName: basePlan.languageName,
+          })
+        : null;
+    frontier = initializeDiscoveryFrontier(planInput, {
+      seenDomains: [...knownDomains],
+      seenNames: [...knownNames],
+      ...(bp ? { aiBlueprint: bp } : {}),
+    });
+    shouldSave = allowReadWrite;
+  }
+
+  if (shouldSave) {
+    await repo.updateWorkspaceRecord(p, companyId, DISCOVERY_FRONTIER_KIND, frontierKey, frontier as unknown as Record<string, unknown>);
+  }
+
+  return { frontier, prospects: storedProspects, planInput, dossier };
+}
+
+/** 显式触发 AI 重新根据最新企业画像与产品推演本国需求蓝图与检索切片（保留历史已探索记录与排重库）。 */
+export async function replanMarketDiscoveryFrontier(
+  deps: DiscoveryFrontierDeps,
+  p: Principal,
+  companyId: string,
+  input: FrontierScopeInput,
+): Promise<{ frontier: MarketDiscoveryFrontier; prospects: ProspectPoolItem[] }> {
+  const { frontier, prospects } = await getMarketDiscoveryFrontier(
+    deps.repository,
+    p,
+    companyId,
+    { ...input, refreshBlueprint: true },
+    { chatProvider: deps.chatProvider, ensureAiBlueprint: true },
+  );
+  return { frontier, prospects };
+}
+
+/** 列出当前企业已建立的全部国家勘探图谱摘要。 */
+export async function listCompanyDiscoveryFrontiers(repo: Repository, p: Principal, companyId: string): Promise<MarketDiscoveryFrontier[]> {
+  const rows = await repo.listWorkspaceRecords(p, companyId, DISCOVERY_FRONTIER_KIND);
+  return rows
+    .map((r) => r.data as unknown as MarketDiscoveryFrontier)
+    .filter((f) => Boolean(f?.frontierKey && Array.isArray(f.slices)))
+    .sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
+}
+
+/** 执行一轮「AI 需求推演 + 非重复切片勘探 + AI 批量研判去噪」，增量入池并持久化。 */
+export async function runMarketFrontierExploreRound(
+  deps: DiscoveryFrontierDeps,
+  p: Principal,
+  companyId: string,
+  req: FrontierExploreRequest,
+): Promise<{
+  frontier: MarketDiscoveryFrontier;
+  prospects: ProspectPoolItem[];
+  newProspects: ProspectPoolItem[];
+  filteredOut: Array<{ prospect: ProspectPoolItem; verdict: AiBuyerVerdict; reason: string }>;
+  executedSlices: MarketDiscoveryFrontier['slices'];
+  roundLog: MarketDiscoveryFrontier['recentRounds'][number];
+}> {
+  const { frontier, prospects, planInput, dossier } = await getMarketDiscoveryFrontier(
+    deps.repository,
+    p,
+    companyId,
+    {
+      countryCode: req.countryCode,
+      ...(req.productName ? { productName: req.productName } : {}),
+      ...(req.offeringMode ? { offeringMode: req.offeringMode } : {}),
+      ...(req.industryLabel ? { industryLabel: req.industryLabel } : {}),
+      ...(req.refreshBlueprint ? { refreshBlueprint: true } : {}),
+    },
+    { chatProvider: deps.chatProvider, ensureAiBlueprint: true },
+  );
+
+  const skipNetworkProbe = deps.env?.NODE_ENV === 'test' && !deps.dnsResolver && !deps.fetchFn;
+  const result = await executeFrontierExplorationRound(frontier, prospects, planInput, {
+    ...(req.sliceId ? { sliceId: req.sliceId } : {}),
+    sliceCount: req.sliceCount ?? 2,
+    ...(req.snowballTarget ? { snowballTarget: req.snowballTarget } : {}),
+    ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
+    ...(deps.dnsResolver ? { dnsResolver: deps.dnsResolver } : {}),
+    ...(deps.deepseekWebTools ? { deepseekWebTools: deps.deepseekWebTools } : {}),
+    skipNetworkProbe,
+    ...(deps.chatProvider
+      ? {
+          qualifyCandidates: (cands) => qualifyProspectsWithAi(deps.chatProvider, dossier, frontier.aiBlueprint, cands),
+        }
+      : {}),
+  });
+
+  // 按本轮真实命中与同行拦截反馈，动态让 AI 追加 1–2 个更精准的下一轮切口
+  let finalFrontier = result.frontier;
+  let finalRoundLog = result.roundLog;
+  if (deps.chatProvider) {
+    const adaptiveSlices = await proposeAdaptiveNextSlicesWithAi(
+      deps.chatProvider,
+      dossier,
+      result.frontier,
+      result.newProspects,
+      result.filteredOut,
+    );
+    if (adaptiveSlices.length > 0) {
+      finalRoundLog = { ...result.roundLog, adaptiveSlicesAdded: adaptiveSlices.length };
+      finalFrontier = {
+        ...result.frontier,
+        slices: [...result.frontier.slices, ...adaptiveSlices],
+        recentRounds: [finalRoundLog, ...result.frontier.recentRounds.slice(1)],
+      };
+    }
+  }
+
+  const mergedProspects = [...result.newProspects, ...prospects];
+  await saveFrontierAndPool(deps.repository, p, companyId, finalFrontier, mergedProspects);
+
+  return {
+    frontier: finalFrontier,
+    prospects: mergedProspects,
+    newProspects: result.newProspects,
+    filteredOut: result.filteredOut,
+    executedSlices: result.executedSlices,
+    roundLog: finalRoundLog,
+  };
+}
+
+/** Stage-2 按需深度验真：只对选中的高潜候选执行 T1 法人核验 + 官网采购入口/公开邮箱深抓 + AI 官网全文需求核实。 */
+export async function enrichFrontierPoolProspect(
+  deps: DiscoveryFrontierDeps,
+  p: Principal,
+  companyId: string,
+  frontierKey: string,
+  prospectId: string,
+): Promise<{ prospect: ProspectPoolItem; frontier: MarketDiscoveryFrontier; prospects: ProspectPoolItem[] }> {
+  const [frontierRows, prospects] = await Promise.all([
+    deps.repository.listWorkspaceRecords(p, companyId, DISCOVERY_FRONTIER_KIND, frontierKey),
+    loadProspectPool(deps.repository, p, companyId, frontierKey),
+  ]);
+  const frontierRec = frontierRows.find((r) => r.recordKey === frontierKey);
+  if (!frontierRec) throw new AppError(404, 'FRONTIER_NOT_FOUND', '未找到对应的国家勘探图谱');
+  const frontier = frontierRec.data as unknown as MarketDiscoveryFrontier;
+
+  const idx = prospects.findIndex((item) => item.id === prospectId);
+  if (idx < 0) throw new AppError(404, 'PROSPECT_NOT_FOUND', '候选池中未找到该企业');
+
+  const dossier = deps.chatProvider
+    ? await assembleCompanyDiscoveryDossier(deps.repository, p, companyId, {
+        countryCode: frontier.countryCode,
+        productName: frontier.productName,
+        offeringMode: frontier.offeringMode,
+        industryLabel: frontier.industryLabel,
+      }).catch(() => null)
+    : null;
+
+  const enriched = await deepEnrichFrontierProspect(prospects[idx]!, {
+    productName: frontier.productName,
+    ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
+    ...(deps.dnsResolver ? { dnsResolver: deps.dnsResolver } : {}),
+    ...(deps.websiteReader ? { websiteReader: deps.websiteReader } : {}),
+    ...(deps.deepseekWebTools ? { deepseekWebTools: deps.deepseekWebTools } : {}),
+    ...(deps.chatProvider && dossier
+      ? {
+          qualifyWebsite: (cand, excerpt) => deepQualifyProspectWebsiteWithAi(deps.chatProvider, dossier, cand, excerpt),
+        }
+      : {}),
+  });
+
+  const nextProspects = prospects.slice();
+  nextProspects[idx] = enriched;
+  const nextFrontier = recomputeFrontierCounts(frontier, nextProspects);
+  await saveFrontierAndPool(deps.repository, p, companyId, nextFrontier, nextProspects);
+  return { prospect: enriched, frontier: nextFrontier, prospects: nextProspects };
+}
+
+/** 一键将候选池企业导入正式客户工作台，并自动异步触发完整多源权威档案刷新。 */
+export async function promoteFrontierPoolProspect(
+  deps: DiscoveryFrontierDeps,
+  p: Principal,
+  companyId: string,
+  frontierKey: string,
+  prospectId: string,
+): Promise<{
+  customerId: string;
+  action: string;
+  prospect: ProspectPoolItem;
+  frontier: MarketDiscoveryFrontier;
+  prospects: ProspectPoolItem[];
+}> {
+  const [frontierRows, prospects] = await Promise.all([
+    deps.repository.listWorkspaceRecords(p, companyId, DISCOVERY_FRONTIER_KIND, frontierKey),
+    loadProspectPool(deps.repository, p, companyId, frontierKey),
+  ]);
+  const frontierRec = frontierRows.find((r) => r.recordKey === frontierKey);
+  if (!frontierRec) throw new AppError(404, 'FRONTIER_NOT_FOUND', '未找到对应的国家勘探图谱');
+  const frontier = frontierRec.data as unknown as MarketDiscoveryFrontier;
+
+  const idx = prospects.findIndex((item) => item.id === prospectId);
+  if (idx < 0) throw new AppError(404, 'PROSPECT_NOT_FOUND', '候选池中未找到该企业');
+  const target = prospects[idx]!;
+
+  const primaryEmail = target.discoveredEmails?.[0];
+  const intake = await deps.repository.createCustomerIntake(
+    p,
+    companyId,
+    [
+      {
+        legalName: target.legalName,
+        countryCode: target.countryCode,
+        ...(target.domain ? { domain: target.domain } : {}),
+        buyerType: target.aiBuyerCategory || target.buyerRole || target.sliceLabel,
+        ...(primaryEmail ? { email: primaryEmail } : {}),
+        source: `${target.sourceName}（第 ${target.discoveryRound} 轮 · ${target.sliceLabel}）`,
+        sourceType: 'DISCOVERY',
+        marketScope: frontier.productName,
+        linkedProducts: [frontier.productName],
+        ...(target.aiDemandReason ? { aiDemandReason: target.aiDemandReason } : {}),
+        ...(target.aiOutreachAngle ? { aiOutreachAngle: target.aiOutreachAngle } : {}),
+        note: [
+          target.aiDemandReason ? `AI需求研判：${target.aiDemandReason}` : '',
+          target.aiOutreachAngle ? `切入建议：${target.aiOutreachAngle}` : '',
+          target.summary,
+          target.lei ? `LEI ${target.lei}` : '',
+          target.supplierPortalUrl ? `采购入口 ${target.supplierPortalUrl}` : '',
+        ]
+          .filter(Boolean)
+          .join('｜'),
+      },
+    ],
+    false,
+  );
+  const created = intake[0];
+  if (!created?.customerId) throw new AppError(500, 'PROMOTE_FAILED', '导入客户工作台失败');
+
+  const existingChannels = await deps.repository.listCustomerChannels(p, created.customerId).catch(() => []);
+
+  // 补充官网渠道（若已发现）
+  if (target.websiteUrl || target.domain) {
+    const webAddr = target.websiteUrl || `https://${target.domain}`;
+    if (!existingChannels.some((ch) => ch.type === 'WEBSITE' && ch.address.toLowerCase() === webAddr.toLowerCase())) {
+      await deps.repository
+        .createCustomerChannel(p, {
+          companyId,
+          customerId: created.customerId,
+          contactId: null,
+          type: 'WEBSITE',
+          scope: 'COMPANY',
+          address: webAddr,
+          displayName: target.domain || target.legalName,
+          verificationStatus: target.httpAlive ? 'VERIFIED' : 'UNVERIFIED',
+          sourceUrl: target.sourceUrl,
+        })
+        .catch(() => undefined);
+    }
+  }
+
+  // 若已核验出官网公开邮箱，直接落 EMAIL 渠道并将客户推进至 READY_FOR_OUTREACH，无缝衔接托管与开发信
+  if (primaryEmail) {
+    const reloaded = await deps.repository.getCustomer(p, created.customerId).catch(() => null);
+    const contactId = reloaded?.contacts.find((c) => c.email?.toLowerCase() === primaryEmail.toLowerCase())?.id ?? null;
+    if (!existingChannels.some((ch) => ch.type === 'EMAIL' && ch.address.toLowerCase() === primaryEmail.toLowerCase())) {
+      await deps.repository
+        .createCustomerChannel(p, {
+          companyId,
+          customerId: created.customerId,
+          contactId,
+          type: 'EMAIL',
+          scope: contactId ? 'CONTACT' : 'COMPANY',
+          address: primaryEmail,
+          displayName: target.aiBuyerCategory || target.legalName,
+          verificationStatus: target.mxVerified ? 'VERIFIED' : 'OPERATOR_CONFIRMED',
+          sourceUrl: target.sourceUrl,
+        })
+        .catch(() => undefined);
+    }
+    const tasks = await deps.repository.listCustomerTasks(p, created.customerId).catch(() => []);
+    for (const t of tasks) {
+      if (t.status === 'TODO') {
+        await deps.repository.decideCustomerTask(p, t.id, 'DONE').catch(() => undefined);
+      }
+    }
+    if (!reloaded || reloaded.status === 'VERIFYING') {
+      await deps.repository
+        .updateCustomer(p, created.customerId, {
+          status: 'READY_FOR_OUTREACH',
+          nextAction: target.aiOutreachAngle ? `发首封开发信（${target.aiOutreachAngle.slice(0, 48)}）` : '拟定首封开发信',
+        })
+        .catch(() => undefined);
+    }
+  }
+
+  const promoted: ProspectPoolItem = {
+    ...target,
+    status: 'PROMOTED',
+    customerId: created.customerId,
+  };
+  const nextProspects = prospects.slice();
+  nextProspects[idx] = promoted;
+  const nextFrontier = recomputeFrontierCounts(frontier, nextProspects);
+  await saveFrontierAndPool(deps.repository, p, companyId, nextFrontier, nextProspects);
+
+  // 异步编译单客 AI 档案 + 刷新完整权威档案（非单测模式）
+  if (deps.env?.NODE_ENV !== 'test') {
+    scheduleBuyerBriefsAutoCompile(
+      { repository: deps.repository, ...(deps.chatProvider ? { chatProvider: deps.chatProvider } : {}) },
+      p,
+      companyId,
+      [created.customerId],
+    );
+    scheduleBuyerIntelligenceRefresh(
+      {
+        repository: deps.repository,
+        env: deps.env,
+        ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
+        ...(deps.dnsResolver ? { dnsResolver: deps.dnsResolver } : {}),
+        ...(deps.websiteReader ? { websiteReader: deps.websiteReader } : {}),
+        ...(deps.enrichmentClient ? { enrichmentClient: deps.enrichmentClient } : {}),
+        ...(deps.announce ? { announce: deps.announce } : {}),
+      },
+      p,
+      companyId,
+      [created.customerId],
+    );
+  }
+
+  return {
+    customerId: created.customerId,
+    action: created.action,
+    prospect: promoted,
+    frontier: nextFrontier,
+    prospects: nextProspects,
+  };
+}
+
+/** 将不匹配的企业永久标记排除，并把域名锁入负向排重名单，后续任何轮次绝不重搜。 */
+export async function dismissFrontierPoolProspect(
+  repo: Repository,
+  p: Principal,
+  companyId: string,
+  frontierKey: string,
+  prospectId: string,
+): Promise<{ prospect: ProspectPoolItem; frontier: MarketDiscoveryFrontier; prospects: ProspectPoolItem[] }> {
+  const [frontierRows, prospects] = await Promise.all([
+    repo.listWorkspaceRecords(p, companyId, DISCOVERY_FRONTIER_KIND, frontierKey),
+    loadProspectPool(repo, p, companyId, frontierKey),
+  ]);
+  const frontierRec = frontierRows.find((r) => r.recordKey === frontierKey);
+  if (!frontierRec) throw new AppError(404, 'FRONTIER_NOT_FOUND', '未找到对应的国家勘探图谱');
+  const frontier = frontierRec.data as unknown as MarketDiscoveryFrontier;
+
+  const idx = prospects.findIndex((item) => item.id === prospectId);
+  if (idx < 0) throw new AppError(404, 'PROSPECT_NOT_FOUND', '候选池中未找到该企业');
+
+  const dismissed: ProspectPoolItem = { ...prospects[idx]!, status: 'DISMISSED' };
+  const nextProspects = prospects.slice();
+  nextProspects[idx] = dismissed;
+  const dom = cleanDomainHost(dismissed.domain);
+  const nextFrontier = recomputeFrontierCounts(
+    {
+      ...frontier,
+      seenDomains: dom ? [...new Set([...frontier.seenDomains, dom])].slice(-250) : frontier.seenDomains,
+      seenNames: [...new Set([...frontier.seenNames, dismissed.legalName])].slice(-300),
+    },
+    nextProspects,
+  );
+  await saveFrontierAndPool(repo, p, companyId, nextFrontier, nextProspects);
+  return { prospect: dismissed, frontier: nextFrontier, prospects: nextProspects };
+}
+
+/** 撤销排重：将误排除的候选恢复为待深挖/已深挖状态，并从负向排除域名中解除锁定。 */
+export async function restoreFrontierPoolProspect(
+  repo: Repository,
+  p: Principal,
+  companyId: string,
+  frontierKey: string,
+  prospectId: string,
+): Promise<{ prospect: ProspectPoolItem; frontier: MarketDiscoveryFrontier; prospects: ProspectPoolItem[] }> {
+  const [frontierRows, prospects] = await Promise.all([
+    repo.listWorkspaceRecords(p, companyId, DISCOVERY_FRONTIER_KIND, frontierKey),
+    loadProspectPool(repo, p, companyId, frontierKey),
+  ]);
+  const frontierRec = frontierRows.find((r) => r.recordKey === frontierKey);
+  if (!frontierRec) throw new AppError(404, 'FRONTIER_NOT_FOUND', '未找到对应的国家勘探图谱');
+  const frontier = frontierRec.data as unknown as MarketDiscoveryFrontier;
+
+  const idx = prospects.findIndex((item) => item.id === prospectId);
+  if (idx < 0) throw new AppError(404, 'PROSPECT_NOT_FOUND', '候选池中未找到该企业');
+
+  const target = prospects[idx]!;
+  const restored: ProspectPoolItem = {
+    ...target,
+    status: target.customerId ? 'PROMOTED' : target.enrichedAt ? 'ENRICHED' : 'NEW',
+  };
+  const nextProspects = prospects.slice();
+  nextProspects[idx] = restored;
+  const dom = cleanDomainHost(restored.domain);
+  const nextFrontier = recomputeFrontierCounts(
+    {
+      ...frontier,
+      seenDomains: dom ? frontier.seenDomains.filter((d) => d !== dom) : frontier.seenDomains,
+      seenNames: frontier.seenNames.filter((n) => n !== restored.legalName),
+    },
+    nextProspects,
+  );
+  await saveFrontierAndPool(repo, p, companyId, nextFrontier, nextProspects);
+  return { prospect: restored, frontier: nextFrontier, prospects: nextProspects };
+}
+
+/** 批量操作候选池企业（批量深挖 / 批量入客户台 / 批量排重 / 批量恢复）。 */
+export async function batchFrontierProspectAction(
+  deps: DiscoveryFrontierDeps,
+  p: Principal,
+  companyId: string,
+  frontierKey: string,
+  prospectIds: string[],
+  action: 'enrich' | 'promote' | 'dismiss' | 'restore',
+): Promise<{
+  succeeded: number;
+  failed: number;
+  frontier: MarketDiscoveryFrontier;
+  prospects: ProspectPoolItem[];
+}> {
+  let succeeded = 0;
+  let failed = 0;
+  let lastFrontier: MarketDiscoveryFrontier | null = null;
+  let lastProspects: ProspectPoolItem[] = [];
+  for (const pid of [...new Set(prospectIds)].slice(0, 20)) {
+    try {
+      const res =
+        action === 'enrich'
+          ? await enrichFrontierPoolProspect(deps, p, companyId, frontierKey, pid)
+          : action === 'promote'
+            ? await promoteFrontierPoolProspect(deps, p, companyId, frontierKey, pid)
+            : action === 'restore'
+              ? await restoreFrontierPoolProspect(deps.repository, p, companyId, frontierKey, pid)
+              : await dismissFrontierPoolProspect(deps.repository, p, companyId, frontierKey, pid);
+      lastFrontier = res.frontier;
+      lastProspects = res.prospects;
+      succeeded += 1;
+    } catch {
+      failed += 1;
+    }
+  }
+  if (!lastFrontier) {
+    const [frontierRows, prospects] = await Promise.all([
+      deps.repository.listWorkspaceRecords(p, companyId, DISCOVERY_FRONTIER_KIND, frontierKey),
+      loadProspectPool(deps.repository, p, companyId, frontierKey),
+    ]);
+    const rec = frontierRows.find((r) => r.recordKey === frontierKey);
+    if (!rec) throw new AppError(404, 'FRONTIER_NOT_FOUND', '未找到对应的国家勘探图谱');
+    lastFrontier = rec.data as unknown as MarketDiscoveryFrontier;
+    lastProspects = prospects;
+  }
+  return { succeeded, failed, frontier: lastFrontier, prospects: lastProspects };
+}
+
+/** 人工修订 AI 需求客户蓝图（可改写定位、需求逻辑、同行排除词或买方画像，并即时重建待探索切片）。 */
+export async function updateFrontierBlueprint(
+  repo: Repository,
+  p: Principal,
+  companyId: string,
+  frontierKey: string,
+  patch: {
+    companyPositioningSummary?: string;
+    demandChainSummary?: string;
+    competitorIndicators?: string[];
+    noiseKeywords?: string[];
+    clearBlueprint?: boolean;
+  },
+): Promise<{ frontier: MarketDiscoveryFrontier; prospects: ProspectPoolItem[] }> {
+  const [frontierRows, prospects] = await Promise.all([
+    repo.listWorkspaceRecords(p, companyId, DISCOVERY_FRONTIER_KIND, frontierKey),
+    loadProspectPool(repo, p, companyId, frontierKey),
+  ]);
+  const frontierRec = frontierRows.find((r) => r.recordKey === frontierKey);
+  if (!frontierRec) throw new AppError(404, 'FRONTIER_NOT_FOUND', '未找到对应的国家勘探图谱');
+  const frontier = frontierRec.data as unknown as MarketDiscoveryFrontier;
+
+  let nextFrontier: MarketDiscoveryFrontier;
+  if (patch.clearBlueprint) {
+    const { aiBlueprint: _drop, ...rest } = frontier;
+    nextFrontier = { ...rest, updatedAt: new Date().toISOString() };
+  } else if (frontier.aiBlueprint) {
+    const nextBp = {
+      ...frontier.aiBlueprint,
+      ...(patch.companyPositioningSummary !== undefined ? { companyPositioningSummary: patch.companyPositioningSummary } : {}),
+      ...(patch.demandChainSummary !== undefined ? { demandChainSummary: patch.demandChainSummary } : {}),
+      competitorAndNoiseSignals: {
+        ...frontier.aiBlueprint.competitorAndNoiseSignals,
+        ...(patch.competitorIndicators !== undefined ? { competitorIndicators: patch.competitorIndicators } : {}),
+        ...(patch.noiseKeywords !== undefined ? { noiseKeywords: patch.noiseKeywords } : {}),
+      },
+      generatedAt: new Date().toISOString(),
+    };
+    const { planInput } = await buildScopedPlanInput(repo, p, companyId, {
+      countryCode: frontier.countryCode,
+      productName: frontier.productName,
+      offeringMode: frontier.offeringMode,
+      industryLabel: frontier.industryLabel,
+    });
+    nextFrontier = applyAiBlueprintToFrontier(frontier, planInput, nextBp);
+  } else {
+    throw new AppError(400, 'BLUEPRINT_NOT_FOUND', '当前图谱尚未生成 AI 需求蓝图，请先点击「AI 推演找客蓝图」');
+  }
+
+  await saveFrontierAndPool(repo, p, companyId, nextFrontier, prospects);
+  return { frontier: nextFrontier, prospects };
+}

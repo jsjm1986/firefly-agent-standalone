@@ -12,7 +12,9 @@ import {
   consolidateCompanyMemoryDream,
   deleteCompanyMemoryItem,
   getCompanyMemory,
+  getCompanyMemoryPromptInfo,
   saveCompanyMemoryItem,
+  updateCompanyMemoryItem,
 } from '../workflows/company-memory.js';
 
 export type CompanyMemoryRouteDeps = {
@@ -28,7 +30,8 @@ export async function registerCompanyMemoryRoutes(app: FastifyInstance, deps: Co
     const { companyId } = companyParam.parse(request.params);
     const company = await deps.repository.getCompany(request.user, companyId);
     if (!company) throw new AppError(404, 'COMPANY_NOT_FOUND', '企业不存在');
-    return getCompanyMemory(deps.repository, request.user, companyId);
+    const snapshot = await getCompanyMemory(deps.repository, request.user, companyId);
+    return { ...snapshot, promptInfo: getCompanyMemoryPromptInfo(snapshot) };
   });
 
   app.post('/api/v1/companies/:companyId/memory', { preHandler: requireRole(...writeRoles) }, async (request, reply) => {
@@ -47,7 +50,22 @@ export async function registerCompanyMemoryRoutes(app: FastifyInstance, deps: Co
       source: 'user',
     });
     if (!saved.item) throw new AppError(400, 'INVALID_MEMORY', '记忆内容不符合规范，请换一句简明业务规则');
-    return reply.code(201).send(saved);
+    return reply.code(201).send({ ...saved, promptInfo: getCompanyMemoryPromptInfo(saved.snapshot) });
+  });
+
+  app.put('/api/v1/companies/:companyId/memory/:itemId', { preHandler: requireRole(...writeRoles) }, async (request) => {
+    const { companyId, itemId } = z.object({ companyId: z.string().uuid(), itemId: z.string().min(1) }).parse(request.params);
+    const company = await deps.repository.getCompany(request.user, companyId);
+    if (!company) throw new AppError(404, 'COMPANY_NOT_FOUND', '企业不存在');
+    const body = z
+      .object({
+        category: z.enum(COMPANY_MEMORY_CATEGORIES).optional(),
+        content: z.string().trim().min(4, '请填写至少 4 个字的明确规则').max(180).optional(),
+      })
+      .parse(request.body ?? {});
+    const res = await updateCompanyMemoryItem(deps.repository, request.user, companyId, itemId, body);
+    if (!res.item) throw new AppError(404, 'MEMORY_NOT_FOUND', '未找到该条记忆或内容不符合规范');
+    return { ...res, promptInfo: getCompanyMemoryPromptInfo(res.snapshot) };
   });
 
   app.delete('/api/v1/companies/:companyId/memory/:itemId', { preHandler: requireRole(...writeRoles) }, async (request) => {
@@ -73,6 +91,7 @@ export async function registerCompanyMemoryRoutes(app: FastifyInstance, deps: Co
       ok: true,
       ...result,
       snapshot,
+      promptInfo: getCompanyMemoryPromptInfo(snapshot),
       message:
         result.added > 0
           ? `已完成对话记忆整理：新增 ${result.added} 条长期偏好（共 ${result.total} 条）`

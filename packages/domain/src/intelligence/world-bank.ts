@@ -22,14 +22,55 @@ function day(value: string) {
   const date = y && m && d ? [y, String(month.indexOf(m) + 1).padStart(2, '0'), d.padStart(2, '0')].join('-') : value.slice(0, 10);
   return z.iso.date().safeParse(date).success ? date : '';
 }
+const CN_WORLD_BANK_KEYWORDS: Array<[RegExp, string]> = [
+  [/绝缘子|insulator|isolador/i, 'insulators'],
+  [/水泵|循环泵|离心泵/i, 'pumps'],
+  [/变压器|变电站/i, 'transformers'],
+  [/开关柜|断路器|配电/i, 'switchgear'],
+  [/电缆|光缆|导线/i, 'cables'],
+  [/光伏|太阳能|逆变器/i, 'solar photovoltaic'],
+  [/储能|锂电|电池/i, 'battery energy storage'],
+  [/医疗|诊断|监护|影像|超声|手术/i, 'medical equipment'],
+  [/阀门|管道|法兰/i, 'valves'],
+  [/农机|灌溉|水处理/i, 'water treatment'],
+  [/冷链|制冷|暖通|空调/i, 'refrigeration'],
+  [/工程机械|叉车|起重机/i, 'construction machinery'],
+  [/软件|信息化|数字化|云平台|AI|物联网/i, 'software information system'],
+  [/实验室|检测仪器|传感器/i, 'laboratory instruments'],
+  [/照明|路灯|LED/i, 'lighting'],
+];
+
+const WB_QUERY_STOPWORDS = new Set(['and', 'for', 'the', 'with', 'of', 'in', 'to', 'equipment', 'system', 'systems', 'supply']);
+
 const productQuery = (scope: ProcurementScope) => {
-  if (/绝缘子|insulator|isolador/i.test(scope.product)) return 'insulators';
-  if (/水泵|循环泵/.test(scope.product)) return 'pumps';
-  return text(scope.procurementKeyword || scope.product)
+  const explicit = text(scope.procurementKeyword)
     .replace(/[^\p{L}\p{N} .-]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 100);
+  if (explicit) return explicit;
+  for (const [pattern, mapped] of CN_WORLD_BANK_KEYWORDS) {
+    if (pattern.test(scope.product)) return mapped;
+  }
+  return text(scope.product)
+    .replace(/[^\p{L}\p{N} .-]/gu, ' ')
+    .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 100);
 };
+
+function matchesMultiWordQuery(sentenceFolded: string, queryFolded: string): number {
+  const exactIdx = sentenceFolded.indexOf(queryFolded.replace(/s$/, ''));
+  if (exactIdx >= 0) return exactIdx;
+  const tokens = queryFolded
+    .split(/[\s-]+/)
+    .map((t) => t.replace(/s$/, ''))
+    .filter((t) => t.length >= 4 && !WB_QUERY_STOPWORDS.has(t));
+  if (tokens.length < 2) return -1;
+  const positions = tokens.map((tok) => sentenceFolded.indexOf(tok));
+  if (positions.every((pos) => pos >= 0)) return Math.min(...positions);
+  return -1;
+}
 
 // World Bank Procurement Notices, CC BY 4.0. The publisher provides contact fields separately
 // from the invitation text. A project contact is never proof of purchasing authority.
@@ -84,7 +125,7 @@ export async function inspectWorldBank(
       const description = awarded ? '' : body;
       const sentences = [title, ...description.split(/(?<=[.!?;])\s+/u)];
       const matches = sentences.flatMap((sentence) => {
-        const at = fold(sentence).indexOf(fold(query).replace(/s$/, ''));
+        const at = matchesMultiWordQuery(fold(sentence), fold(query));
         const line = at < 0 ? sentence.slice(0, 650) : sentence.slice(Math.max(0, at - 160), at + 450);
         const intent =
           sentence === title ||

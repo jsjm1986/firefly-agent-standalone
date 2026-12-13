@@ -27,6 +27,15 @@ import { defineProfileClarification, defineProfileGapReminder } from './profile-
 import { profileProducts, profileReadiness } from './profile-readiness.js';
 import { getPriceCatalog } from './autopilot.js';
 import { PRODUCT_AI_SPEC_KIND } from './product-ai-spec.js';
+import {
+  attachAiDirectivesToProfile,
+  buildCompanyAiExecutionContext,
+  buildMarketSearchAiContext,
+  buildOutreachReplyAiContext,
+} from './ai-execution-context.js';
+import { scheduleMarketPlaybooksAutoCompile } from './dossier-automation.js';
+import { getMarketDiscoveryFrontier } from './discovery-frontier.js';
+import type { ChatProvider } from '@firefly/harness';
 import { combineSearchTerms, matchingTarget, normalizeMarketCountries, marketResearchScope, scopeText } from './market-selection.js';
 import { mergeBuyerResearch } from './buyer-research.js';
 import { buyerIdentity, buyerScope, discoveryFeedback } from './buyer-feedback.js';
@@ -53,11 +62,20 @@ import { defineWorkflow, StepRetriesExhaustedError, type WorkflowContext, type W
 import {
   assertOpportunityCreateEligible,
   assertOpportunityEligible,
+  buildGlobalDiscoveryPlan,
   consumeQuota,
   countriesInScope,
   createTradeIntelligence,
+  harvestGlobalBuyerSeeds,
   nationalProcurementProvider,
   ModelProviderError,
+  verifyDiscoveryLeadsWithAuthority,
+  type BuyerDnsResolver,
+  type DeepSeekWebTools,
+  type GlobalBuyerSeed,
+  type GlobalDiscoveryCoverageItem,
+  type GlobalDiscoveryPlan,
+  type GlobalDiscoveryPlanInput,
   type ProcurementNotice,
   type ProcurementLookup,
   type PublicResearchTerm,
@@ -207,6 +225,13 @@ export type WorkflowDeps = {
   billingEnforcementEnabled?: boolean;
   /** 全自动外贸托管依赖（提供时注册 autopilot_cycle 工作流）。 */
   autopilot?: AutopilotDeps;
+  /** 可选真实大模型：供事件驱动的 AI 作业档案自动深度编译使用。 */
+  chatProvider?: ChatProvider;
+  /** 是否启用生产态跨行业全球权威种子扫描与发现期 DNS/HTTPS 验真（测试默认关闭，除非显式注入 fetcher/dns）。 */
+  enableLiveGlobalDiscovery?: boolean;
+  globalDiscoveryFetch?: typeof fetch;
+  globalDiscoveryDns?: Pick<BuyerDnsResolver, 'resolveMx'>;
+  deepseekWebTools?: DeepSeekWebTools;
 };
 
 /** 内容生成的严格业务参数（对齐旧 content 路由 createSchema）。 */
@@ -527,6 +552,22 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
       procurementCoverage: lookups.map(({ notices, ...lookup }) => ({ ...lookup, resultCount: notices.length })),
     };
   };
+  const enrichProcurementScope = (scope: Loose, aiSearchCtx: Awaited<ReturnType<typeof buildMarketSearchAiContext>>): Loose => {
+    const existingKeywords = obj(scope['procurementKeywords']);
+    const mergedKeywords: Record<string, unknown> = { ...existingKeywords };
+    for (const pb of aiSearchCtx.playbooks) {
+      if ((pb.mode === 'llm' || pb.userEditedFields.includes('searchDirectives')) && pb.searchDirectives.localKeywords[0]) {
+        if (!scopeText(mergedKeywords[pb.countryCode])) {
+          mergedKeywords[pb.countryCode] = pb.searchDirectives.localKeywords[0];
+        }
+      }
+    }
+    return {
+      ...scope,
+      ...(!scopeText(scope['cpvCode']) && aiSearchCtx.cpvCodes[0] ? { cpvCode: aiSearchCtx.cpvCodes[0] } : {}),
+      ...(Object.keys(mergedKeywords).length ? { procurementKeywords: mergedKeywords } : {}),
+    };
+  };
   const marketProcurement = (scope: Loose, analysis?: Loose, publicTerms?: PublicResearchTerm[]) =>
     lookupProcurement(
       scope,
@@ -839,15 +880,22 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
       let metaOverride: z.infer<typeof meta> | null = null;
       let scopeFinal: typeof loaded.scope & { fallbackFrom?: 'live' } = loaded.scope;
       if (loaded.scope.sourceMode === 'procurement') {
-        generated = await ctx.step('procurement-market', async () => ({
-          ...(await marketProcurement(loaded.scope)),
-          analysis: {
-            priorityCountries: [],
-            sourceStatus: 'TO_CONFIRM',
-            limitations: ['本报告按公开公告研究具体采购，采购分类与进口规模分别核对。'],
-          },
-          evidence: [],
-        }));
+        generated = await ctx.step('procurement-market', async () => {
+          const allowed = countriesInScope(loaded.scope);
+          const aiSearchCtx = await buildMarketSearchAiContext(repository, p, input.companyId, {
+            ...(scopeText(loaded.scope.product) ? { productName: scopeText(loaded.scope.product) } : {}),
+            ...(allowed ? { countryCodes: [...allowed] } : {}),
+          });
+          return {
+            ...(await marketProcurement(enrichProcurementScope(loaded.scope, aiSearchCtx))),
+            analysis: {
+              priorityCountries: [],
+              sourceStatus: 'TO_CONFIRM',
+              limitations: ['本报告按公开公告研究具体采购，采购分类与进口规模分别核对。'],
+            },
+            evidence: [],
+          };
+        });
         metaOverride = { modelProvider: 'public-procurement', modelName: 'official-notices', modelMode: 'public-procurement' };
       } else if (loaded.scope.sourceMode === 'official') {
         generated = await ctx.step('official-data', async () => {
@@ -899,7 +947,16 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
                 .slice(0, 6)
             : [];
           const publicQueryTerms = publicTerms.slice(0, 20).map(({ field, text }) => ({ field, text }));
-          const coverage = await marketProcurement(loaded.scope, undefined, loaded.scope.recheckSourcesOnly ? undefined : publicQueryTerms);
+          const aiSearchCtx = await buildMarketSearchAiContext(repository, p, input.companyId, {
+            ...(product ? { productName: product } : {}),
+            ...(allowed ? { countryCodes: [...allowed] } : {}),
+          });
+          const procurementScope = enrichProcurementScope(loaded.scope, aiSearchCtx);
+          const coverage = await marketProcurement(
+            procurementScope,
+            undefined,
+            loaded.scope.recheckSourcesOnly ? undefined : publicQueryTerms,
+          );
           const notices = coverage.procurementNotices;
           let out: Loose;
           if (loaded.scope.recheckSourcesOnly) {
@@ -910,11 +967,17 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
               throw new AppError(422, 'SOURCE_REVIEW_EMPTY', '已有网页暂时无法复核，已保留原报告，请稍后重试。');
           } else
             try {
+              const enrichedScope = {
+                ...procurementScope,
+                ...(aiSearchCtx.negativeKeywords.length ? { negativeKeywords: aiSearchCtx.negativeKeywords } : {}),
+                ...(aiSearchCtx.excludedBuyerTypes.length ? { excludedBuyerTypes: aiSearchCtx.excludedBuyerTypes } : {}),
+                ...(aiSearchCtx.aiDirectivesText ? { aiDirectives: aiSearchCtx.aiDirectivesText } : {}),
+              };
               out = (await gateway.generateMarketAnalysis({
                 company: loaded.company,
                 profile: loaded.profile,
                 approvedClaims: loaded.claims,
-                scope: loaded.scope,
+                scope: enrichedScope,
                 publicEvidence: [...publicFacts, ...earlier, ...procurementResearchEvidence(notices).slice(0, 16)],
                 publicTerms: publicQueryTerms,
               } as never)) as unknown as Loose;
@@ -1092,6 +1155,23 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
         });
         return result;
       });
+      const autoCountries = arr(obj(persisted.analysis.analysis)['priorityCountries'])
+        .map((row) =>
+          String(row['countryCode'] ?? '')
+            .trim()
+            .toUpperCase(),
+        )
+        .filter(Boolean)
+        .slice(0, 3);
+      if (autoCountries.length) {
+        scheduleMarketPlaybooksAutoCompile(
+          { repository, ...(deps.chatProvider ? { chatProvider: deps.chatProvider } : {}) },
+          p,
+          input.companyId,
+          scopeText(persisted.analysis.scope['product']) || '主营产品',
+          autoCountries,
+        );
+      }
       return { analysis: persisted.analysis, evidence: persisted.evidence };
     },
   });
@@ -1206,6 +1286,10 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
           );
           if (!previousLead) throw new AppError(404, 'LEAD_NOT_FOUND', '候选企业不在指定的市场或获客批次');
         }
+        const aiSearchCtx = await buildMarketSearchAiContext(repository, p, input.companyId, {
+          ...(selected.product ? { productName: selected.product } : {}),
+          countryCodes: [selected.countryCode],
+        });
         return {
           company,
           profile: businessProfile(profile, claims),
@@ -1216,6 +1300,7 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
           allowed,
           feedback,
           previousLead,
+          aiSearchCtx,
         };
       });
       const checkSelection = async () => {
@@ -1233,12 +1318,39 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
         }
       };
       const criteria = loaded.criteria;
-      const allowedBuyer = (lead: { countryCode: string; buyerType?: unknown; legalName?: unknown; domain?: unknown }) =>
-        !loaded.feedback.excludedDomains.has(buyerDomain(scopeText(lead.domain))) &&
-        !loaded.feedback.excludedBuyers.has(buyerIdentity(lead.countryCode, String(lead.legalName ?? ''))) &&
-        !loaded.feedback.strategy
-          .find((item) => item.countryCode === lead.countryCode)
-          ?.excludeBuyerTypes.some((type) => buyerTypeMatches(String(lead.buyerType ?? ''), type));
+      const allowedBuyer = (lead: { countryCode: string; buyerType?: unknown; legalName?: unknown; domain?: unknown }) => {
+        if (loaded.feedback.excludedDomains.has(buyerDomain(scopeText(lead.domain)))) return false;
+        if (loaded.feedback.excludedBuyers.has(buyerIdentity(lead.countryCode, String(lead.legalName ?? '')))) return false;
+        if (
+          loaded.feedback.strategy
+            .find((item) => item.countryCode === lead.countryCode)
+            ?.excludeBuyerTypes.some((type) => buyerTypeMatches(String(lead.buyerType ?? ''), type))
+        ) {
+          return false;
+        }
+        const buyerTypeStr = String(lead.buyerType ?? '');
+        const haystack = `${String(lead.legalName ?? '')} ${buyerTypeStr}`.toLowerCase();
+        if (
+          loaded.aiSearchCtx.excludedBuyerTypes.some((type) => {
+            const clean = type.trim();
+            if (!clean) return false;
+            return (
+              buyerTypeMatches(buyerTypeStr, clean) || (clean.length >= 2 && clean.length <= 28 && haystack.includes(clean.toLowerCase()))
+            );
+          })
+        ) {
+          return false;
+        }
+        if (
+          loaded.aiSearchCtx.negativeKeywords.some((kw) => {
+            const clean = kw.trim();
+            return clean.length >= 2 && clean.length <= 40 && haystack.includes(clean.toLowerCase());
+          })
+        ) {
+          return false;
+        }
+        return true;
+      };
       const reusedBatches = input.reusePrior
         ? await ctx.step('reuse-matched-buyers', async () => {
             await checkSelection();
@@ -1328,17 +1440,60 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
           .slice(0, targetCount);
       };
       const targetCountry = strArr(criteria['countries'])[0]!;
+      const globalPlanInput: GlobalDiscoveryPlanInput = {
+        productName: scopeText(criteria['product']) || '主营产品',
+        ...(loaded.aiSearchCtx.productSpec?.offeringMode ? { offeringMode: loaded.aiSearchCtx.productSpec.offeringMode } : {}),
+        ...(loaded.aiSearchCtx.productSpec?.industryLabel || loaded.company.industry
+          ? { industryLabel: loaded.aiSearchCtx.productSpec?.industryLabel || loaded.company.industry }
+          : {}),
+        countryCode: targetCountry,
+        buyerSegments: strArr(criteria['buyerSegments']),
+        targetBuyerRoles: loaded.aiSearchCtx.targetBuyerRoles,
+        englishNames: loaded.aiSearchCtx.productSpec?.searchPack.englishNames ?? [],
+        positiveKeywords: loaded.aiSearchCtx.productSpec?.searchPack.positiveKeywords ?? [],
+        localKeywords: [
+          ...loaded.aiSearchCtx.localKeywords,
+          ...(scopeText(criteria['procurementKeyword']) ? [scopeText(criteria['procurementKeyword'])] : []),
+        ],
+        negativeKeywords: loaded.aiSearchCtx.negativeKeywords,
+        excludedBuyerTypes: loaded.aiSearchCtx.excludedBuyerTypes,
+        hsCodes: [...(scopeText(criteria['hsCode']) ? [scopeText(criteria['hsCode'])] : []), ...loaded.aiSearchCtx.hsCodes],
+        cpvCodes: [...(scopeText(criteria['cpvCode']) ? [scopeText(criteria['cpvCode'])] : []), ...loaded.aiSearchCtx.cpvCodes],
+        applications: strArr(criteria['applications']),
+      };
+      const globalPlan: GlobalDiscoveryPlan = buildGlobalDiscoveryPlan(globalPlanInput);
+      const compactGlobalPlan = {
+        offeringMode: globalPlan.offeringMode,
+        industryLabel: globalPlan.industryLabel,
+        countryCode: globalPlan.countryCode,
+        countryNameEn: globalPlan.countryNameEn,
+        countryNameZh: globalPlan.countryNameZh,
+        languageCode: globalPlan.languageCode,
+        languageName: globalPlan.languageName,
+        usePublicProcurement: globalPlan.usePublicProcurement,
+        recommendedChannels: globalPlan.recommendedChannels,
+        entitySearchTerms: globalPlan.entitySearchTerms,
+        localizedQueries: globalPlan.localizedQueries,
+        nativeBuyerVocabulary: globalPlan.nativeBuyerVocabulary,
+      };
+      const shouldRunGlobalHarvest = Boolean(deps.enableLiveGlobalDiscovery || deps.globalDiscoveryFetch || deps.deepseekWebTools);
+      const shouldRunDiscoveryAuthorityVerify = Boolean(
+        deps.enableLiveGlobalDiscovery || deps.globalDiscoveryFetch || deps.globalDiscoveryDns,
+      );
       const noticesForBatch = async () => {
         const prior = arr(loaded.market.analysis['procurementCoverage']).find(
           (row) => row['countryCode'] === targetCountry && row['keywordSource'] === 'TRANSLATED',
         );
-        const scope = {
-          ...criteria,
-          procurementKeywords: {
-            ...(prior?.['query'] ? { [targetCountry]: prior['query'] } : {}),
-            ...obj(criteria['procurementKeywords']),
+        const scope = enrichProcurementScope(
+          {
+            ...criteria,
+            procurementKeywords: {
+              ...(prior?.['query'] ? { [targetCountry]: prior['query'] } : {}),
+              ...obj(criteria['procurementKeywords']),
+            },
           },
-        };
+          loaded.aiSearchCtx,
+        );
         const fresh = await lookupProcurement(scope, [targetCountry]);
         const baseline = await watchedNotices(repository, p, input.companyId, loaded.market, targetCountry);
         const notices = reuseProcurementEvidence(baseline, fresh.procurementNotices, targetCountry);
@@ -1427,16 +1582,34 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
           };
         };
         if (input.reviewOf?.only) return recheck();
-        const [reportEvidence, publicFacts, publicTerms, { notices: scopedNotices, coverage }] = await Promise.all([
-          repository.listMarketEvidence(p, loaded.market.id),
-          sellerPublicEvidence(repository, p, input.companyId, loaded.claims ?? []),
-          approvedResearchTerms(repository, p, input.companyId, loaded.claims ?? [], scopeText(criteria['product'])),
-          noticesForBatch(),
-        ]);
+        const [reportEvidence, publicFacts, publicTerms, { notices: scopedNotices, coverage }, globalHarvest, frontierState] =
+          await Promise.all([
+            repository.listMarketEvidence(p, loaded.market.id),
+            sellerPublicEvidence(repository, p, input.companyId, loaded.claims ?? []),
+            approvedResearchTerms(repository, p, input.companyId, loaded.claims ?? [], scopeText(criteria['product'])),
+            noticesForBatch(),
+            shouldRunGlobalHarvest
+              ? harvestGlobalBuyerSeeds(globalPlanInput, {
+                  ...(deps.globalDiscoveryFetch ? { fetchFn: deps.globalDiscoveryFetch } : {}),
+                  ...(deps.deepseekWebTools ? { deepseekWebTools: deps.deepseekWebTools } : {}),
+                }).catch(() => null)
+              : Promise.resolve(null),
+            getMarketDiscoveryFrontier(repository, p, input.companyId, {
+              countryCode: targetCountry,
+              ...(scopeText(criteria['product']) ? { productName: scopeText(criteria['product']) } : {}),
+            }).catch(() => null),
+          ]);
+        const nextPendingSlices = (frontierState?.frontier.slices ?? [])
+          .filter((s) => s.status === 'PENDING')
+          .slice(0, 3)
+          .map((s) => `${s.label}（${s.queryHint}）`);
+        const frontierSeenDomains = (frontierState?.frontier.seenDomains ?? []).slice(-30);
+        const frontierSeenNames = (frontierState?.frontier.seenNames ?? []).slice(-30);
         const publicEvidence = [
           ...marketPublicEvidence(reportEvidence, targetCountry),
           ...publicFacts,
           ...procurementResearchEvidence(scopedNotices).slice(0, 16),
+          ...(globalHarvest?.publicEvidence ?? []),
           ...(await supplyDiscoveryEvidence(
             repository,
             p,
@@ -1459,6 +1632,20 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
         }
         let discovery;
         let sourceWarning: string | undefined;
+        const aiSearchCtx = loaded.aiSearchCtx;
+        const enrichedCriteria = {
+          ...criteria,
+          ...(!criteria['cpvCode'] && aiSearchCtx.cpvCodes[0] ? { cpvCode: aiSearchCtx.cpvCodes[0] } : {}),
+          ...(aiSearchCtx.negativeKeywords.length ? { negativeKeywords: aiSearchCtx.negativeKeywords } : {}),
+          ...(aiSearchCtx.excludedBuyerTypes.length ? { excludedBuyerTypes: aiSearchCtx.excludedBuyerTypes } : {}),
+          ...(aiSearchCtx.aiDirectivesText ? { aiDirectives: aiSearchCtx.aiDirectivesText } : {}),
+          globalDiscoveryPlan: {
+            ...compactGlobalPlan,
+            ...(nextPendingSlices.length ? { priorityUnexploredSlices: nextPendingSlices } : {}),
+            ...(frontierSeenDomains.length ? { alreadyCoveredDomains: frontierSeenDomains } : {}),
+            ...(frontierSeenNames.length ? { alreadyCoveredCompanies: frontierSeenNames } : {}),
+          },
+        };
         try {
           discovery = await gateway.discoverBuyers({
             company: loaded.company,
@@ -1466,7 +1653,7 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
             marketAnalysis: loaded.market,
             mode: input.mode,
             targetCount,
-            criteria,
+            criteria: enrichedCriteria,
             publicEvidence,
             publicTerms: publicTerms.slice(0, 20).map(({ field, text }) => ({ field, text })),
           } as never);
@@ -1481,7 +1668,10 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
           ...discovery,
           procurementNotices: scopedNotices,
           procurementCoverage: coverage,
-          ...(discovery.mode === 'live' && discovery.provider === 'openai'
+          globalDiscoveryPlan: compactGlobalPlan,
+          ...(globalHarvest?.seeds.length ? { globalSeeds: globalHarvest.seeds } : {}),
+          ...(globalHarvest?.coverage.length ? { discoveryCoverage: globalHarvest.coverage } : {}),
+          ...(discovery.mode === 'live' && ['openai', 'deepseek'].includes(discovery.provider)
             ? {
                 supplementContext: { publicEvidence, publicTerms: publicTerms.slice(0, 20).map(({ field, text }) => ({ field, text })) },
               }
@@ -1523,12 +1713,20 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
           const extra = await ctx.step('supplement-buyer-evidence', async () => {
             await checkSelection();
             try {
+              const enrichedSupplementCriteria = {
+                ...criteria,
+                ...(!criteria['cpvCode'] && loaded.aiSearchCtx.cpvCodes[0] ? { cpvCode: loaded.aiSearchCtx.cpvCodes[0] } : {}),
+                ...(loaded.aiSearchCtx.negativeKeywords.length ? { negativeKeywords: loaded.aiSearchCtx.negativeKeywords } : {}),
+                ...(loaded.aiSearchCtx.excludedBuyerTypes.length ? { excludedBuyerTypes: loaded.aiSearchCtx.excludedBuyerTypes } : {}),
+                ...(loaded.aiSearchCtx.aiDirectivesText ? { aiDirectives: loaded.aiSearchCtx.aiDirectivesText } : {}),
+                globalDiscoveryPlan: compactGlobalPlan,
+              };
               const result = await gateway.discoverBuyers({
                 company: loaded.company,
                 profile: loaded.profile,
                 marketAnalysis: loaded.market,
                 mode: input.mode,
-                criteria,
+                criteria: enrichedSupplementCriteria,
                 targetCount,
                 publicEvidence: supplementContext['publicEvidence'],
                 publicTerms: supplementContext['publicTerms'],
@@ -1583,7 +1781,19 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
             );
           }),
         }));
-        const { leads, review } = addProcurement(modelLeads as unknown as DiscoveryLeadInput[], notices);
+        const { leads: rawLeads, review } = addProcurement(modelLeads as unknown as DiscoveryLeadInput[], notices);
+        const harvestedSeeds = (Array.isArray(completed['globalSeeds']) ? completed['globalSeeds'] : []) as GlobalBuyerSeed[];
+        const discoveryCoverage = (
+          Array.isArray(completed['discoveryCoverage']) ? completed['discoveryCoverage'] : []
+        ) as GlobalDiscoveryCoverageItem[];
+        const leads =
+          rawLeads.length > 0 && (harvestedSeeds.length > 0 || shouldRunDiscoveryAuthorityVerify)
+            ? await verifyDiscoveryLeadsWithAuthority(rawLeads, harvestedSeeds, {
+                ...(deps.globalDiscoveryFetch ? { fetchFn: deps.globalDiscoveryFetch } : {}),
+                ...(deps.globalDiscoveryDns ? { dnsResolver: deps.globalDiscoveryDns } : {}),
+                skipNetworkProbe: !shouldRunDiscoveryAuthorityVerify,
+              })
+            : rawLeads;
         if (!leads.length && criteria['targetCompany'])
           throw new AppError(422, 'BUYER_NOT_RECONFIRMED', '本次补查没有找到能确认仍为同一家企业的证据');
         const result = await repository.createDiscoveryJob(p, {
@@ -1594,6 +1804,8 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
           criteria: {
             ...criteria,
             publicProcurement: notices,
+            globalDiscoveryPlan: compactGlobalPlan,
+            ...(discoveryCoverage.length ? { discoveryCoverage } : {}),
             ...(arr(completed['procurementCoverage']).length ? { procurementCoverage: completed['procurementCoverage'] } : {}),
             ...(review.length ? { buyerScopeReview: review } : {}),
             ...(typeof completed['sourceWarning'] === 'string' ? { sourceWarning: completed['sourceWarning'] } : {}),
@@ -1830,7 +2042,11 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
         const drafts = await repository.listOutreachDrafts(p, input.customerId);
         return { customer, channel, profile, company, claims: approved, drafts };
       });
-      const language = input.targetLanguage ?? inferOutreachLanguage(loaded.customer.countryCode ?? 'CN');
+      const outreachAiCtx = await buildOutreachReplyAiContext(repository, p, input.companyId, input.customerId, input.product).catch(
+        () => null,
+      );
+      const language =
+        input.targetLanguage ?? outreachAiCtx?.overrideLanguage ?? inferOutreachLanguage(loaded.customer.countryCode ?? 'CN');
       if (input.reuseCurrent) {
         const previous = loaded.drafts.find((d) => d.channelId === input.channelId && ['DRAFT', 'REVIEWED', 'COPIED'].includes(d.status));
         if (previous && previous.targetLanguage.toLowerCase() === language.toLowerCase()) {
@@ -1847,7 +2063,9 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
           company: loaded.company,
           customer: loaded.customer,
           channel: loaded.channel,
-          profile: businessProfile(loaded.profile, loaded.claims),
+          profile: outreachAiCtx
+            ? attachAiDirectivesToProfile(businessProfile(loaded.profile, loaded.claims), outreachAiCtx.directivesPayload)
+            : businessProfile(loaded.profile, loaded.claims),
           approvedClaims: loaded.claims,
           targetLanguage: language,
         } as never),
@@ -1945,8 +2163,11 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
         return { draft: loaded.existing, reused: true };
       }
       await ctx.step('consume-quota', async () => charge(p, 'AI_ACTION'));
-      // 回复语言窄映射（对齐旧 conversations.js inferLanguage）：只有确凿市场才本地化，否则英文。
-      const targetLanguage = input.targetLanguage ?? inferReplyLanguage(loaded.customer.countryCode ?? '');
+      const replyAiCtx = await buildOutreachReplyAiContext(repository, p, input.companyId, loaded.customer.id, input.product).catch(
+        () => null,
+      );
+      // 优先遵循人工或分国打法明确锁定的语种，否则回退窄映射（对齐既有语义）。
+      const targetLanguage = input.targetLanguage ?? replyAiCtx?.overrideLanguage ?? inferReplyLanguage(loaded.customer.countryCode ?? '');
       const generated = await ctx.step('call-model', async () =>
         gateway.generateConversationReply({
           company: loaded.company,
@@ -1955,7 +2176,9 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
           customer: loaded.customer,
           channel: loaded.channel,
           channels: loaded.channels,
-          profile: businessProfile(loaded.profile, loaded.approved),
+          profile: replyAiCtx
+            ? attachAiDirectivesToProfile(businessProfile(loaded.profile, loaded.approved), replyAiCtx.directivesPayload)
+            : businessProfile(loaded.profile, loaded.approved),
           approvedClaims: loaded.approved,
           targetLanguage,
         } as never),
@@ -2155,16 +2378,28 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
           eligible.find((item) => item.verificationStatus !== 'UNVERIFIED') ??
           eligible[0] ??
           null;
+        const profileObj = obj(customer.profile);
         const rawSignal =
-          typeof obj(customer.profile)['currentSignal'] === 'string' ? String(obj(customer.profile)['currentSignal']).trim() : '';
+          typeof profileObj['currentSignal'] === 'string' && String(profileObj['currentSignal']).trim()
+            ? String(profileObj['currentSignal']).trim()
+            : Array.isArray(profileObj['projectAndPurchaseSignals'])
+              ? (profileObj['projectAndPurchaseSignals'] as Array<Record<string, unknown>>)
+                  .map((s) => String(s?.['summary'] ?? s?.['title'] ?? s?.['signal'] ?? '').trim())
+                  .filter(Boolean)
+                  .slice(0, 2)
+                  .join('；')
+              : '';
         const knownEnterpriseSignal = rawSignal ? { text: rawSignal, observedAt: null, source: 'customer_profile' } : null;
         const approved = currentOnly ? claimsForCustomer(loaded.approved, customer).filter((claim) => !claim.sensitive) : loaded.approved;
         const feedback = responseStrategy(lastMessage);
         const reviewOnly = feedback && feedback.action !== 'reply';
+        const followUpAiCtx = await buildOutreachReplyAiContext(repository, p, input.companyId, customer.id).catch(() => null);
         const generated = obj(
           await gateway.generateFollowUpAnalysis({
             company: loaded.company,
-            profile: businessProfile(loaded.profile, approved),
+            profile: followUpAiCtx
+              ? attachAiDirectivesToProfile(businessProfile(loaded.profile, approved), followUpAiCtx.directivesPayload)
+              : businessProfile(loaded.profile, approved),
             approvedClaims: approved,
             customer,
             conversation,
@@ -2368,16 +2603,18 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
         return { customer, company, profile, conversation, messages, claims: claims.filter((claim) => claim.status === 'APPROVED') };
       });
       await ctx.step('consume-quota', async () => charge(p, 'AI_ACTION'));
-      const generated = await ctx.step('call-model', async () =>
-        gateway.assessOpportunity({
+      const generated = await ctx.step('call-model', async () => {
+        const aiCtx = await buildOutreachReplyAiContext(repository, p, input.companyId, input.customerId).catch(() => null);
+        const baseProf = loaded.profile ? businessProfile(loaded.profile, loaded.claims) : null;
+        return gateway.assessOpportunity({
           company: loaded.company,
-          profile: loaded.profile ? businessProfile(loaded.profile, loaded.claims) : null,
+          profile: baseProf ? (aiCtx ? attachAiDirectivesToProfile(baseProf, aiCtx.directivesPayload) : baseProf) : null,
           approvedClaims: loaded.claims,
           customer: loaded.customer,
           conversation: loaded.conversation,
           messages: loaded.messages,
-        } as never),
-      );
+        } as never);
+      });
       return ctx.step('persist-if-create', async () => {
         const row = obj(generated);
         const eligible = Boolean(row['eligible']);
@@ -2555,16 +2792,18 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
         }
       });
       await ctx.step('consume-quota', async () => charge(p, 'AI_ACTION'));
-      const generated = await ctx.step('call-model', async () =>
-        gateway.analyzeReview({
+      const generated = await ctx.step('call-model', async () => {
+        const aiDirectives = await buildCompanyAiExecutionContext(repository, p, input.companyId).catch(() => null);
+        return gateway.analyzeReview({
           company: loaded.company,
           period: { start: periodStart, end: periodEnd },
           metrics: loaded.aggregate.metrics,
           buyerSegments: loaded.aggregate.buyerSegments,
           channelPerformance: loaded.aggregate.channelPerformance,
           rawStageLosses: loaded.aggregate.rawStageLosses,
-        } as never),
-      );
+          ...(aiDirectives ? { aiDirectives } : {}),
+        } as never);
+      });
       const validated = await ctx.step('validate', async () => {
         const parsed = schemas.reviewAnalysisSchema.safeParse(generated);
         if (!parsed.success) throw invalidModelOutput('复盘分析', parsed.error.issues);
@@ -2695,10 +2934,12 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
         return approved;
       });
       await ctx.step('consume-quota', async () => charge(p, 'AI_ACTION'));
-      const generated = await ctx.step('call-model', async () =>
-        gateway.generateContent({
+      const generated = await ctx.step('call-model', async () => {
+        const aiDirectives = await buildCompanyAiExecutionContext(repository, p, input.companyId).catch(() => null);
+        const baseProf = businessProfile(loaded.profile, approvedClaims);
+        return gateway.generateContent({
           company: loaded.company,
-          profile: businessProfile(loaded.profile, approvedClaims),
+          profile: aiDirectives ? attachAiDirectivesToProfile(baseProf, aiDirectives) : baseProf,
           approvedClaims,
           assets: loaded.assets,
           format: loaded.spec.format,
@@ -2706,8 +2947,8 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
           audience: loaded.spec.audience,
           targetLanguage: loaded.spec.targetLanguage,
           operatorBrief: loaded.spec.operatorBrief,
-        } as never),
-      );
+        } as never);
+      });
       const persisted = await ctx.step('validate-persist', async () => {
         const parsed = schemas.contentGenerationSchema.safeParse(generated);
         if (!parsed.success) throw invalidModelOutput('内容生成', parsed.error.issues);

@@ -325,13 +325,13 @@ export function ThreadRail({
         ) : null}
 
         <nav className="rail-primary" aria-label="核心工作台">
-          <Link to={scoped('/assessment')} className="rail-nav-link" onClick={onCloseMobile}>
+          <Link to={scoped('/assessment')} className="rail-nav-link" title="外贸能力评估" onClick={onCloseMobile}>
             <SafetyCertificateOutlined /> 能力评估
           </Link>
-          <Link to={scoped('/inbox')} className="rail-nav-link" onClick={onCloseMobile}>
+          <Link to={scoped('/inbox')} className="rail-nav-link" title="客户与询盘" onClick={onCloseMobile}>
             <MessageOutlined /> 客户与询盘
           </Link>
-          <Link to={scoped('/quotation')} className="rail-nav-link" onClick={onCloseMobile}>
+          <Link to={scoped('/quotation')} className="rail-nav-link" title="报价与订单" onClick={onCloseMobile}>
             <FileTextOutlined /> 报价与订单
           </Link>
         </nav>
@@ -491,25 +491,27 @@ export function ThreadRail({
 
         <div className="rail-footer">
           <div className="rail-more-group">
-            <button type="button" className="rail-more-toggle" aria-expanded={showMorePages} onClick={toggleMorePages}>
-              <span>资料与看板</span>
-              <RightOutlined className={`rail-more-chevron${showMorePages ? ' open' : ''}`} />
-            </button>
-            {showMorePages ? (
+            {!collapsed ? (
+              <button type="button" className="rail-more-toggle" aria-expanded={showMorePages} onClick={toggleMorePages}>
+                <span>资料与看板</span>
+                <RightOutlined className={`rail-more-chevron${showMorePages ? ' open' : ''}`} />
+              </button>
+            ) : null}
+            {collapsed || showMorePages ? (
               <div className="rail-more-links">
-                <Link to={scoped('/library')} className="rail-nav-link" onClick={onCloseMobile}>
+                <Link to={scoped('/library')} className="rail-nav-link" title="企业资料库" onClick={onCloseMobile}>
                   <DatabaseOutlined /> 企业资料库
                 </Link>
-                <Link to={scoped('/market')} className="rail-nav-link" onClick={onCloseMobile}>
+                <Link to={scoped('/market')} className="rail-nav-link" title="全球市场与找客" onClick={onCloseMobile}>
                   <GlobalOutlined /> 全球市场报告
                 </Link>
-                <Link to={scoped('/portfolio')} className="rail-nav-link" onClick={onCloseMobile}>
+                <Link to={scoped('/portfolio')} className="rail-nav-link" title="客户总表" onClick={onCloseMobile}>
                   <TeamOutlined /> 客户总表
                 </Link>
               </div>
             ) : null}
           </div>
-          <Link to={scoped('/settings')} className="rail-nav-link" onClick={onCloseMobile}>
+          <Link to={scoped('/settings')} className="rail-nav-link" title="托管设置" onClick={onCloseMobile}>
             <SettingOutlined /> 托管设置
           </Link>
           <button

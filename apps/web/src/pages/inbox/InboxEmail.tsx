@@ -24,6 +24,10 @@ type ReplyDraft = {
   localizedText: string;
   chineseText: string;
   status: string;
+  rationale?: string[];
+  warnings?: string[];
+  missingInformation?: string[];
+  recommendedNextAction?: string;
 };
 type Triage = {
   status: string;
@@ -128,7 +132,7 @@ export function InboxEmailControls({ companyId, onChanged }: { companyId: string
       },
     });
   return (
-    <section aria-label="企业邮箱" className="inbox-queue-tools">
+    <section aria-label="企业邮箱" className="inbox-queue-tools inbox-email-controls">
       <Space wrap>
         {state.canSync ? (
           <Button size="small" loading={starting || Boolean(runId)} onClick={() => void start()}>
@@ -144,7 +148,7 @@ export function InboxEmailControls({ companyId, onChanged }: { companyId: string
       </Space>
       {state.incomplete && <p role="alert">上次同步只读到部分邮件。请再次同步，系统会从保留的进度继续。</p>}
       {!!state.senders?.length && (
-        <details>
+        <details className="inbox-email-unmatched">
           <summary>{state.senders.length} 个发件地址待认领</summary>
           <p>请先核对发件人身份，在对应客户下登记并确认邮箱，再同步。多个客户共用的地址需要人工核对。</p>
           {state.senders.map((s) => (
@@ -154,7 +158,7 @@ export function InboxEmailControls({ companyId, onChanged }: { companyId: string
           ))}
         </details>
       )}
-      <small role="status">{result}</small>
+      {result ? <small role="status">{result}</small> : null}
     </section>
   );
 }
@@ -269,6 +273,24 @@ export function InboxReplyDrafts({
           </p>
           <div className="rg-draft-body">{draft.localizedText}</div>
           {draft.chineseText !== draft.localizedText && <p>{draft.chineseText}</p>}
+          {draft.warnings?.length ? (
+            <div style={{ fontSize: 12, color: 'var(--seal-red)', marginBottom: 6 }}>
+              <strong>AI 风险提醒：</strong>
+              {draft.warnings.join('；')}
+            </div>
+          ) : null}
+          {draft.missingInformation?.length ? (
+            <div style={{ fontSize: 12, color: 'var(--warning)', marginBottom: 6 }}>
+              <strong>待补信息：</strong>
+              {draft.missingInformation.join('；')}
+            </div>
+          ) : null}
+          {draft.rationale?.length ? (
+            <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 8 }}>
+              <strong>AI 拟稿依据：</strong>
+              {draft.rationale.slice(0, 3).join('；')}
+            </div>
+          ) : null}
           {!blocked && draft.status === 'DRAFT' && rights.canReview && (
             <Button size="small" loading={busy === draft.id} onClick={() => void action(draft, 'review-draft')}>
               复核通过

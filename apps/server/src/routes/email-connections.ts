@@ -10,6 +10,7 @@ import * as nodeDns from 'node:dns/promises';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { AppError, autopilotPolicySchema, type Principal } from '@firefly/shared';
+import { classifyInboundIntent, effectiveDailySendCap } from '@firefly/domain';
 import { assertCurrentClaimBasis } from '../db/profile-facts.js';
 import { assertReplyCurrent, draftMatchesLatest } from '../workflows/reply-basis.js';
 import { scheduleOutboundFollowUp } from '../workflows/outbound-follow-up.js';
@@ -19,6 +20,7 @@ import {
   extractMailThreadHeaders,
   loadStoredSmtpMailbox,
   loadUnifiedMailStats,
+  recordUnifiedMailBounce,
   recordUnifiedMailSend,
   sendViaSmtpMailbox,
   syncImapMailbox,
@@ -409,7 +411,11 @@ export async function syncCompanyInbox(context: EmailConnectionRoutesContext, pr
     const smtp = await loadStoredSmtpMailbox(repository, principal, companyId);
     if (smtp?.enabled && smtp.status !== 'DISABLED' && smtp.imapHost) {
       const syncedAt = new Date().toISOString();
-      const res = await syncImapMailbox(repository, context.env, principal, companyId, context.imapTransport ?? defaultImapTransport);
+      const policyRows = await repository.listWorkspaceRecords(principal, companyId, 'AUTOPILOT_POLICY', 'primary');
+      const policy = autopilotPolicySchema.parse(policyRows.find((r) => r.recordKey === 'primary')?.data ?? {});
+      const res = await syncImapMailbox(repository, context.env, principal, companyId, context.imapTransport ?? defaultImapTransport, {
+        autoCaptureColdRfq: policy.autoCaptureColdRfq,
+      });
       await repository.appendAudit(principal, {
         action: 'email_connection.inbox_synced',
         entityType: 'company',
@@ -498,14 +504,23 @@ export async function syncCompanyInbox(context: EmailConnectionRoutesContext, pr
   let imported = 0;
   let unmatched = 0;
   const failures: string[] = [];
+  const policyRows = await repository.listWorkspaceRecords(principal, companyId, 'AUTOPILOT_POLICY', 'primary');
+  const zohoPolicy = autopilotPolicySchema.parse(policyRows.find((r) => r.recordKey === 'primary')?.data ?? {});
+  const today = businessDate(new Date(), await businessZone(repository, principal, companyId));
   for (const mail of mails.values()) {
     const externalReference = 'zoho:' + String(mail.messageId);
     if (known.has(externalReference)) continue;
-    const match = customerChannels.get(normalizedAddress(mail.fromAddress));
+    const fromAddr = normalizedAddress(mail.fromAddress);
+    const match = customerChannels.get(fromAddr);
     if (!match) {
+      // 识别 Zoho 收件箱中的 mailer-daemon / postmaster 硬退信，触发统一熔断计数而不永久滞留 pending
+      const bounceProbe = `${fromAddr}\n${String(mail.subject ?? '')}\n${String(mail.summary ?? '')}`;
+      if (/^(?:mailer-daemon|postmaster)@/i.test(fromAddr) || classifyInboundIntent(bounceProbe).intent === 'HARD_BOUNCE') {
+        await recordUnifiedMailBounce(repository, principal, companyId, zohoPolicy.bounceCircuitThresholdPct, today);
+        continue;
+      }
       keep(mail);
-      const address = normalizedAddress(mail.fromAddress);
-      unclaimed.set(address, (unclaimed.get(address) ?? 0) + 1);
+      unclaimed.set(fromAddr, (unclaimed.get(fromAddr) ?? 0) + 1);
       unmatched += 1;
       continue;
     }
@@ -565,8 +580,9 @@ export async function syncCompanyInbox(context: EmailConnectionRoutesContext, pr
   const syncedAt = new Date().toISOString();
   const incomplete = paused || next !== 1;
   const senders = [...unclaimed].map(([address, count]) => ({ address, count }));
+  const cappedPending = [...pending].sort((a, b) => b.receivedTime - a.receivedTime).slice(0, 200);
   const updated = await repository.writeWorkspaceRevision(principal, companyId, 'MAILBOX_SYNC', key, Number(state?.data['revision'] ?? 0), {
-    pending,
+    pending: cappedPending,
     next,
     incomplete,
     syncedAt,
@@ -606,7 +622,12 @@ export async function sendReviewedCompanyEmail(
   if (!draft || (companyId && draft.companyId !== companyId)) throw notFound(kind === 'reply' ? '回复草稿' : '触达草稿');
   if (draft.channelType !== 'EMAIL') throw new AppError(409, 'EMAIL_DRAFT_REQUIRED', '只有邮件草稿可以通过企业邮箱发送');
   if (draft.status === 'SENDING') throw new AppError(409, 'ALREADY_DISPATCHING', '正在等待企业邮箱发送回执，请核对已发送邮件');
-  if (draft.status === 'EXECUTED' && draft.externalReference && draft.executionNote === '由企业邮箱连接器发送') {
+  if (
+    draft.status === 'EXECUTED' &&
+    draft.externalReference &&
+    (draft.executionNote === '由企业邮箱连接器发送' || draft.executionNote === '由通用企业邮箱发送')
+  ) {
+    const isSmtpSent = draft.executionNote === '由通用企业邮箱发送';
     const conversation = await repository.getCustomerConversation(principal, draft.customerId);
     if (conversation) {
       const message = await repository.createConversationMessage(principal, {
@@ -616,7 +637,7 @@ export async function sendReviewedCompanyEmail(
         channelId: draft.channelId,
         channelType: 'EMAIL',
         direction: 'OUTBOUND',
-        origin: 'ZOHO_API',
+        origin: isSmtpSent ? 'SMTP_API' : 'ZOHO_API',
         originalText: draft.localizedText,
         chineseText: draft.chineseText,
         externalReference: draft.externalReference,
@@ -624,7 +645,7 @@ export async function sendReviewedCompanyEmail(
       });
       await scheduleOutboundFollowUp(repository, principal, conversation, message, draft.id);
     }
-    return { draft, sentBySystem: true, provider: 'ZOHO' };
+    return { draft, sentBySystem: true, provider: isSmtpSent ? 'SMTP' : 'ZOHO' };
   }
   if (draft.status !== 'REVIEWED') throw new AppError(409, 'OUTREACH_REVIEW_REQUIRED', '邮件必须先完成人工复核才能发送');
   await assertCurrentClaimBasis(repository, principal, draft.companyId, draft.evidenceClaimIds ?? [], true);
@@ -657,7 +678,8 @@ export async function sendReviewedCompanyEmail(
   ) {
     throw new AppError(409, 'EMAIL_PREVIEW_CHANGED', '发件信息与预览不一致，请重新检查草稿');
   }
-  await assertContact(repository, principal, draft, kind);
+  const contactCheckKind: 'outreach' | 'reply' | 'quotation' = kind === 'reply' && draft.modelProvider === 'quotation' ? 'quotation' : kind;
+  await assertContact(repository, principal, draft, contactCheckKind);
 
   // 通用 SMTP 统一发信分支（支持 /inbox 与对话 send_reviewed_email，共享锁、预热上限与线程头）
   if (!zohoReady && smtpReady && smtpMailbox) {
@@ -676,7 +698,7 @@ export async function sendReviewedCompanyEmail(
           });
     };
     const reservedSmtp = await repository.atomic(principal, 'delivery:' + draft.customerId, async () => {
-      await assertContact(repository, principal, draft, kind);
+      await assertContact(repository, principal, draft, contactCheckKind);
       const pending = await transitionSmtp('REVIEWED', 'SENDING');
       if (pending) {
         await repository.updateWorkspaceRecord(principal, draft.companyId, 'DISPATCH', draftId, {
@@ -758,9 +780,21 @@ export async function sendReviewedCompanyEmail(
   }
 
   const today = businessDate(new Date(), await businessZone(repository, principal, draft.companyId));
-  const mailStats = await loadUnifiedMailStats(repository, principal, draft.companyId, today);
+  const [mailStats, zohoPolicyRows] = await Promise.all([
+    loadUnifiedMailStats(repository, principal, draft.companyId, today),
+    repository.listWorkspaceRecords(principal, draft.companyId, 'AUTOPILOT_POLICY', 'primary'),
+  ]);
   if (mailStats.circuitOpen) {
     throw new AppError(409, 'MAIL_CIRCUIT_OPEN', mailStats.circuitReason || '发信健康熔断已触发，请先核查退信并重置熔断后再发信');
+  }
+  const zohoPolicy = autopilotPolicySchema.parse(zohoPolicyRows.find((r) => r.recordKey === 'primary')?.data ?? {});
+  const zohoDailyCap = effectiveDailySendCap(zohoPolicy, today);
+  if (mailStats.sentToday >= zohoDailyCap) {
+    throw new AppError(
+      429,
+      'DAILY_SEND_CAP_REACHED',
+      `今日发信已达上限（${mailStats.sentToday}/${zohoDailyCap} 封），系统已自动暂缓以保护发件域名信誉`,
+    );
   }
   const { accessToken, activeConnection } = await activeAccessToken(context, principal, connection!);
   const transition = (from: string, to: string, receipt?: string) => {
@@ -775,7 +809,7 @@ export async function sendReviewedCompanyEmail(
   if (outreachDraft && conversation.lastMessageAt)
     throw new AppError(409, 'EXISTING_CONVERSATION', '客户已有往来，请从统一会话准备后续回复');
   const reserved = await repository.atomic(principal, 'delivery:' + draft.customerId, async () => {
-    await assertContact(repository, principal, draft, kind);
+    await assertContact(repository, principal, draft, contactCheckKind);
     const pending = await transition('REVIEWED', 'SENDING');
     if (pending)
       await repository.updateWorkspaceRecord(principal, draft.companyId, 'DISPATCH', draftId, {
@@ -795,7 +829,7 @@ export async function sendReviewedCompanyEmail(
       throw new AppError(409, 'EXISTING_CONVERSATION', '客户已有往来，请从统一会话准备后续回复');
     }
     await assertCurrentClaimBasis(repository, principal, draft.companyId, draft.evidenceClaimIds ?? [], true);
-    await assertContact(repository, principal, draft, kind, draft.id);
+    await assertContact(repository, principal, draft, contactCheckKind, draft.id);
     const [currentChannels, currentConnection] = await Promise.all([
       repository.listCustomerChannels(principal, draft.customerId),
       repository.getEmailConnection(principal, draft.companyId),
@@ -822,6 +856,8 @@ export async function sendReviewedCompanyEmail(
     await repository.updateWorkspaceRecord(principal, draft.companyId, 'DISPATCH', draftId, { state: 'UNCERTAIN' });
     await repository.appendAudit(principal, { action: 'email.receipt_missing', entityType: kind + '_draft', entityId: draftId });
   };
+  const zohoPriorMsgs = replyDraft ? await repository.listConversationMessages(principal, conversation.id) : [];
+  const zohoThreadHeaders = replyDraft ? extractMailThreadHeaders(zohoPriorMsgs) : {};
   let response: Response;
   try {
     response = await fetchFn(`${zohoMailBaseUrl(context.env)}/api/accounts/${activeConnection.providerAccountId}/messages`, {
@@ -835,6 +871,7 @@ export async function sendReviewedCompanyEmail(
         subject: draft.subject ?? '',
         content: draft.localizedText,
         mailFormat: 'plaintext',
+        ...(zohoThreadHeaders.inReplyTo ? { inReplyTo: zohoThreadHeaders.inReplyTo } : {}),
       }),
     });
   } catch {
@@ -1036,11 +1073,18 @@ export async function registerEmailConnectionRoutes(
     const zohoConnected = connection?.status === 'CONNECTED';
     const smtpConnected = Boolean(smtp?.enabled && smtp.status !== 'DISABLED' && smtp.imapHost);
     const key = 'zoho-' + connection?.providerAccountId;
+    const canSeeSenders = ['OWNER', 'ADMIN', 'OPERATOR'].includes(request.user.role);
     const sync =
-      zohoConnected && ['OWNER', 'ADMIN', 'OPERATOR'].includes(request.user.role)
+      zohoConnected && canSeeSenders
         ? (await repository.listWorkspaceRecords(request.user, companyId, 'MAILBOX_SYNC', key)).find((r) => r.recordKey === key)
         : null;
-    const senders = zohoConnected ? (sync?.data['senders'] ?? []) : smtpConnected ? (smtp?.unmatchedSenders ?? []) : [];
+    const senders = !canSeeSenders
+      ? []
+      : zohoConnected
+        ? (sync?.data['senders'] ?? [])
+        : smtpConnected
+          ? (smtp?.unmatchedSenders ?? [])
+          : [];
     return {
       senders,
       incomplete: sync?.data['incomplete'] ?? false,

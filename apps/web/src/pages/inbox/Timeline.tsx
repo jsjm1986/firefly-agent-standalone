@@ -111,7 +111,7 @@ function MessageCard({ message }: { message: TimelineMessage }) {
         <div className="inbox-msg-original">
           {showOriginal ? (
             <>
-              <p lang="en">{message.originalText}</p>
+              <p>{message.originalText}</p>
               <button type="button" className="inbox-text-action" onClick={() => setShowOriginal(false)}>
                 收起原文
               </button>

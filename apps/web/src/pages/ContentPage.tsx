@@ -357,7 +357,7 @@ export function ContentPage() {
                       <span className={`int-status int-status-${STATUS_TONE[project.status] ?? 'off'}`}>
                         {zhOf(STATUS_ZH, project.status)}
                       </span>
-                      <span className="lib-row-go">详情 ›</span>
+                      <span className="lib-row-go">详情</span>
                     </button>
                   </li>
                 ))}

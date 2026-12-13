@@ -1096,6 +1096,17 @@ export function leadTableBlock(leads: LeadCompany[], reviewRecords: WorkspaceRec
       const reach = score(lead.reachabilityScore);
       const profile = rec(lead.profile);
       const quality = rec(profile['sourceQuality']);
+      const auth = rec(profile['authorityVerification']);
+      const authBadge =
+        auth['entityStatus'] === 'INACTIVE'
+          ? '⚠ 官方库显示主体异常'
+          : auth['lei']
+            ? `T1 LEI 已核（${String(auth['authorityScore'] ?? '')}分）`
+            : auth['highestTier'] === 'T1_OFFICIAL'
+              ? `T1 官方库核验（${String(auth['authorityScore'] ?? '')}分）`
+              : auth['mxVerified'] === true
+                ? `MX 邮局已核${auth['httpAlive'] === true ? '·官网存活' : ''}`
+                : undefined;
       const unverified = quality['identity'] === 'TO_CONFIRM';
       const signal = excerpt(profile['currentSignal'] ?? profile['businessSummary'], 96);
       const review = buyerReviewOf(reviewRecords, lead.discoveryJobId, lead.id);
@@ -1122,6 +1133,7 @@ export function leadTableBlock(leads: LeadCompany[], reviewRecords: WorkspaceRec
         country: countryZh(lead.countryCode),
         website: text(lead.domain),
         matchReason: [
+          authBadge,
           scoreText,
           unverified ? '企业主体待核实' : undefined,
           quality['procurement'] === 'HISTORICAL_OR_UNDATED' ? '历史或未注明日期的采购线索' : undefined,

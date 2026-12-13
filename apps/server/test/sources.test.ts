@@ -209,18 +209,26 @@ describe('企业资料库 API', () => {
     await app.close();
   });
 
-  it('旧系统语义：资料写入只要求已认证，VIEWER 也可导入文本资料', async () => {
+  it('权限边界：VIEWER 不可导入企业资料，OPERATOR 可以导入文本资料', async () => {
     const { app, repository } = await createDeterministicTestApp();
     const user = await registerUser(app);
     const company = await repository.createCompany(principalOf(user), { legalName: '角色测试制造有限公司', displayName: '角色测试' });
     const viewer = app.jwt.sign({ tenantId: user.principal.tenantId, userId: randomUUID(), email: 'viewer@example.com', role: 'VIEWER' });
-    const response = await app.inject({
+    const denied = await app.inject({
       method: 'POST',
       url: `/api/v1/companies/${company.id}/sources/text`,
       headers: auth(viewer),
       payload: { kind: 'other', title: '观察者导入', text: longText },
     });
-    expect(response.statusCode).toBe(201);
+    expect(denied.statusCode).toBe(403);
+    const operator = app.jwt.sign({ tenantId: user.principal.tenantId, userId: randomUUID(), email: 'op@example.com', role: 'OPERATOR' });
+    const allowed = await app.inject({
+      method: 'POST',
+      url: `/api/v1/companies/${company.id}/sources/text`,
+      headers: auth(operator),
+      payload: { kind: 'other', title: '业务员导入', text: longText },
+    });
+    expect(allowed.statusCode).toBe(201);
     await app.close();
   });
 });

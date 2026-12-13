@@ -77,13 +77,23 @@ export function buyerUtcOffsetHours(countryCode?: string): number {
   return COUNTRY_UTC_OFFSET[countryCode.toUpperCase()] ?? 0;
 }
 
-/** 判定给定时刻是否处于目标买家当地时间工作日 09:00–17:00。 */
+const SUN_THU_WORKWEEK_COUNTRIES = new Set(['SA', 'QA', 'KW', 'OM', 'BH', 'EG', 'JO']);
+
+function isBuyerWorkday(day: number, countryCode?: string): boolean {
+  const code = countryCode?.trim().toUpperCase();
+  if (code && SUN_THU_WORKWEEK_COUNTRIES.has(code)) {
+    return day >= 0 && day <= 4; // 周日至周四
+  }
+  return day >= 1 && day <= 5; // 周一至周五
+}
+
+/** 判定给定时刻是否处于目标买家当地时间工作日 09:00–17:00（中东国家按周日至周四）。 */
 export function isBuyerWorkHours(countryCode?: string, now = new Date()): boolean {
   const offsetMs = buyerUtcOffsetHours(countryCode) * 3_600_000;
   const local = new Date(now.getTime() + offsetMs);
   const day = local.getUTCDay(); // 0=Sun, 6=Sat
   const hour = local.getUTCHours();
-  return day >= 1 && day <= 5 && hour >= 9 && hour < 17;
+  return isBuyerWorkday(day, countryCode) && hour >= 9 && hour < 17;
 }
 
 /** 计算下一个买家当地工作日 09:30（ISO 字符串），当前已在工作时段内则返回 now。 */
@@ -92,10 +102,10 @@ export function nextBuyerWorkSlot(countryCode?: string, now = new Date()): strin
   const offsetMs = buyerUtcOffsetHours(countryCode) * 3_600_000;
   const local = new Date(now.getTime() + offsetMs);
   const candidate = new Date(Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate(), 9, 30, 0));
-  if (local.getUTCHours() >= 17 || (local.getUTCHours() >= 9 && (local.getUTCDay() === 0 || local.getUTCDay() === 6))) {
+  if (local.getUTCHours() >= 17 || (local.getUTCHours() >= 9 && !isBuyerWorkday(local.getUTCDay(), countryCode))) {
     candidate.setUTCDate(candidate.getUTCDate() + 1);
   }
-  while (candidate.getUTCDay() === 0 || candidate.getUTCDay() === 6) {
+  while (!isBuyerWorkday(candidate.getUTCDay(), countryCode)) {
     candidate.setUTCDate(candidate.getUTCDate() + 1);
   }
   return new Date(candidate.getTime() - offsetMs).toISOString();
@@ -171,7 +181,7 @@ const HARD_BOUNCE_RE =
   /(?:delivery status notification|undeliverable|mail delivery subsystem|mailer-daemon|550\s+5\.1\.1|user unknown|address not found|mailbox unavailable|permanent error|does not exist|退信|收件人不存在|无法投递)/i;
 
 const OPT_OUT_RE =
-  /(?:unsubscribe|remove\s+(?:me|us|my\s+email)|stop\s+(?:emailing|contacting|sending)|do\s+not\s+contact|opt[\s-]*out|no\s+longer\s+interested.*remove|退订|不要再联系|停止联系|请勿再发|取消订阅|dar\s+de\s+baja|descadastrar)/i;
+  /(?:unsubscribe|remove\s+(?:me|us|my\s+email)|stop\s+(?:emailing|contacting|sending)|do\s+not\s+contact|opt[\s-]*out|no\s+longer\s+interested.*remove|退订|不要再联系|停止联系|请勿再发|取消订阅|dar\s+de\s+baja|descadastrar|abmelden|hủy\s+đăng\s+ký|(?:^|\r?\n)\s*[「"'“”«]?(?:stop|baja|abmelden|停止|退订|descadastrar|hủy\s+đăng\s+ký)[」"'“”».,!?。！]*\s*(?=$|\r?\n))/iu;
 
 const OOO_RE =
   /(?:out\s+of\s+(?:the\s+)?office|automatic\s+reply|auto[\s-]*reply|on\s+(?:annual\s+)?leave|on\s+vacation|away\s+from\s+(?:the\s+)?office|currently\s+traveling|自动回复|休假中|不在办公室|出差中|ausente\s+da\s+empresa|fuera\s+de\s+la\s+oficina)/i;
@@ -202,19 +212,35 @@ function extractReturnDate(text: string, now = new Date()): string | undefined {
   if (en) {
     const mStr = (en[1] ?? en[5] ?? '').toLowerCase().slice(0, 3);
     const dayStr = en[2] ?? en[4];
-    const yearStr = en[3] ?? en[6] ?? String(now.getUTCFullYear());
+    const explicitYear = en[3] ?? en[6];
+    let yearNum = explicitYear ? Number(explicitYear) : now.getUTCFullYear();
     const mIdx = monthNames.indexOf(mStr);
     if (mIdx >= 0 && dayStr) {
-      const candidate = `${yearStr}-${String(mIdx + 1).padStart(2, '0')}-${dayStr.padStart(2, '0')}`;
-      if (!Number.isNaN(Date.parse(candidate + 'T00:00:00Z'))) return candidate;
+      let candidate = `${yearNum}-${String(mIdx + 1).padStart(2, '0')}-${dayStr.padStart(2, '0')}`;
+      const parsedMs = Date.parse(candidate + 'T00:00:00Z');
+      if (!Number.isNaN(parsedMs)) {
+        // 跨年休假修正：例如 12 月收到 "back on Jan 5" 未标年份时自动推进至次年
+        if (!explicitYear && parsedMs < now.getTime() - 14 * 86_400_000) {
+          yearNum += 1;
+          candidate = `${yearNum}-${String(mIdx + 1).padStart(2, '0')}-${dayStr.padStart(2, '0')}`;
+        }
+        return candidate;
+      }
     }
   }
   return undefined;
 }
 
 function stripQuotedLines(text: string): string {
-  const cut = text.split(/\r?\n(?:On .{10,120} wrote:|-----Original Message-----|From:\s|发件人：)/i)[0] ?? text;
-  return cut.trim();
+  const cut =
+    text.split(
+      /\r?\n(?:On .{10,160} wrote:|Em .{5,160} escreveu:|Am .{5,160} schrieb:|Le .{5,160} a écrit\s*:|-{3,}\s*Original Message\s*-{3,}|-{3,}\s*原始邮件\s*-{3,}|From:\s|De:\s|发件人[:：]|原始邮件[:：]?|---+\s*$|___+\s*$|—+\s*$|--\s*$)/im,
+    )[0] ?? text;
+  return cut
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*>/.test(line))
+    .join('\n')
+    .trim();
 }
 
 /** 确定性多语种来信意图分类，驱动全自动托管路由。 */
@@ -250,7 +276,9 @@ export function classifyInboundIntent(rawText: string, now = new Date()): Inboun
     }
   }
   if (RFQ_RE.test(text)) {
-    const qtyMatch = text.match(/\b(\d{1,3}(?:,\d{3})+|\d{2,7})\s*(pcs|pieces|sets|units|discs|tons?|mt|kg|件|片|套|台)\b/i);
+    const qtyMatch = text.match(
+      /(?<![A-Za-z0-9])(\d{1,3}(?:,\d{3})+|\d{1,7})\s*(pcs|pieces|sets|units|discs|tons?|mt|kg|件|片|套|台)(?=$|[\s,，.。;；!?！？/）)])/i,
+    );
     const termMatch = text.match(/\b(EXW|FCA|FOB|CFR|CIF|CPT|CIP)\b(?:\s+([A-Za-z][A-Za-z\s-]{2,30}))?/i);
     const sampleRequested = SAMPLE_RE.test(text);
     return {
@@ -308,11 +336,19 @@ export function prefillQuoteFromRfq(
   customerId: string,
   today: string,
   extracted?: InboundIntentResult['rfq'],
+  overrides?: {
+    term?: string;
+    currency?: string;
+    marginPct?: string;
+    paymentTerms?: string;
+    note?: string;
+  },
 ): {
   product: string;
   quantity: string;
   unit: string;
   currency: string;
+  estimatedCurrency: string;
   estimatedTotal: string | null;
   term: string;
   destination?: string;
@@ -332,7 +368,20 @@ export function prefillQuoteFromRfq(
   const pkgCount = Number(packages);
   const grossKg = (pkgCount * Number(matched.packageGrossKg || 20)).toFixed(2);
   const cbm = (pkgCount * Number(matched.packageCbm || 0.06)).toFixed(3);
-  const term = extracted?.term && ['EXW', 'FCA', 'FOB', 'CFR', 'CIF', 'CPT', 'CIP'].includes(extracted.term) ? extracted.term : 'EXW';
+  const allowedTerms = ['EXW', 'FCA', 'FOB', 'CFR', 'CIF', 'CPT', 'CIP'] as const;
+  type AllowedTerm = (typeof allowedTerms)[number];
+  const rawPreferredTerm = (overrides?.term || 'EXW').trim().toUpperCase().split('/')[0] ?? 'EXW';
+  const resolvedTerm: AllowedTerm = (allowedTerms as readonly string[]).includes(rawPreferredTerm)
+    ? (rawPreferredTerm as AllowedTerm)
+    : 'EXW';
+  const term = extracted?.term && (allowedTerms as readonly string[]).includes(extracted.term) ? extracted.term : resolvedTerm;
+  const allowedCurrencies = ['USD', 'CNY', 'EUR', 'GBP', 'JPY', 'AUD', 'SGD', 'MYR', 'AED'] as const;
+  const rawCurrency = (overrides?.currency || matched.currency).trim().toUpperCase();
+  const resolvedCurrency = (allowedCurrencies as readonly string[]).includes(rawCurrency) ? rawCurrency : matched.currency;
+  const resolvedMargin =
+    overrides?.marginPct && /^\d+(?:\.\d{1,2})?$/.test(overrides.marginPct.trim())
+      ? overrides.marginPct.trim()
+      : matched.defaultMarginPct || '18';
 
   const validUntilDate = new Date(Date.parse(today + 'T00:00:00Z') + 15 * 86_400_000).toISOString().slice(0, 10);
   const template = makeQuote({
@@ -343,11 +392,11 @@ export function prefillQuoteFromRfq(
   const base: QuoteInput = {
     ...template,
     customerId,
-    term: 'EXW',
-    currency: matched.currency,
+    term: resolvedTerm,
+    currency: resolvedCurrency as QuoteInput['currency'],
     date: today,
     validUntil: validUntilDate,
-    pricing: { mode: 'margin', rate: matched.defaultMarginPct || '18', scope: 'goods' },
+    pricing: { mode: 'margin', rate: resolvedMargin, scope: 'goods' },
     route: {
       mode: 'sea',
       origin: matched.loadingPort || 'Factory EXW',
@@ -370,7 +419,7 @@ export function prefillQuoteFromRfq(
         currency: matched.currency,
         source: '企业基础价目表（待老板复核确认）',
         validUntil: validUntilDate,
-        status: 'confirmed',
+        status: 'quoted',
       },
     ],
     cargo: {
@@ -383,26 +432,34 @@ export function prefillQuoteFromRfq(
     },
     conditions: {
       packingIncluded: true,
-      payment: matched.paymentTerms,
+      payment: overrides?.paymentTerms || matched.paymentTerms,
       leadTime: matched.leadTime,
-      exclusions: '运费、保险及目的港清关费用按最终确认贸易条款核定',
+      exclusions: overrides?.note || '运费、保险及目的港清关费用按最终确认贸易条款核定',
     },
-    notes: `由询盘自动按企业价目表预填 EXW 基准试算（客户提及条款：${term}${extracted?.destination ? ' ' + extracted.destination : ''}）。`,
+    notes: `由询盘自动按企业价目表与 AI 作业档案预填 ${resolvedTerm} 试算（客户提及条款：${term}${extracted?.destination ? ' ' + extracted.destination : ''}）。${overrides?.note ? ' ' + overrides.note : ''}`,
   };
 
   const evalResult = evaluate(base, { today });
+  const usedFallback = evalResult.computedTotal === null;
+  const fallbackTotal = usedFallback
+    ? evaluate({ ...base, term: 'EXW', currency: matched.currency as QuoteInput['currency'] }, { today }).computedTotal
+    : evalResult.computedTotal;
+  const effectiveCurrency = usedFallback ? matched.currency : resolvedCurrency;
+  const effectiveTerm = usedFallback ? 'EXW' : resolvedTerm;
+  const displayTotal = fallbackTotal ?? '待补全';
   return {
     product: matched.productName,
     quantity: qty,
     unit: matched.unit || 'pcs',
-    currency: matched.currency,
-    estimatedTotal: evalResult.computedTotal,
-    term: 'EXW',
+    currency: resolvedCurrency,
+    estimatedCurrency: effectiveCurrency,
+    estimatedTotal: fallbackTotal,
+    term: resolvedTerm,
     ...(extracted?.destination ? { destination: extracted.destination } : {}),
     note:
       term !== 'EXW'
-        ? `客户询及 ${term}，已先按企业价目表完成 EXW 确定性试算（${matched.currency} ${evalResult.computedTotal ?? '待补全'}），点击进入报价构建器补填海运/保险后即可生成正式版本与 PDF。`
-        : `已按企业价目表完成 EXW 确定性试算（${matched.currency} ${evalResult.computedTotal ?? '待补全'}），点击进入报价构建器确认即可生成正式版本与 PDF。`,
+        ? `客户询及 ${term}，已先按企业价目表完成 ${effectiveTerm} 确定性试算（${effectiveCurrency} ${displayTotal}），点击进入报价构建器补填海运/保险后即可生成正式版本与 PDF。`
+        : `已按企业价目表完成 ${effectiveTerm} 确定性试算（${effectiveCurrency} ${displayTotal}），点击进入报价构建器确认即可生成正式版本与 PDF。`,
     input: base,
   };
 }

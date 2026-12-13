@@ -16,6 +16,7 @@ import {
   SchemaFormBlock,
   WorkflowProgressBlock,
 } from './generic';
+import { ChartBlockBlock, ComparisonMatrixBlock, EditableTableBlock } from './universal-cards';
 import { ClaimReviewListBlock, CompanyProfileSummaryBlock, EvidenceListBlock } from './profile';
 import { MarketComparisonTableBlock, TargetMarketSelectorBlock } from './market';
 import { CustomerCardBlock, CustomerDetailPanelBlock, CustomerTableBlock, LeadTableBlock } from './customers';
@@ -29,7 +30,7 @@ import { SourceIntakeBlock } from './source-intake';
 export type RegistryImplementation = ComponentType<any>;
 
 export const componentImplementations: Record<string, RegistryImplementation> = {
-  // 通用（11）
+  // 通用（14）
   MarkdownText: MarkdownTextBlock,
   KeyValueGrid: KeyValueGridBlock,
   MetricRow: MetricRowBlock,
@@ -41,6 +42,9 @@ export const componentImplementations: Record<string, RegistryImplementation> = 
   ActionBar: ActionBarBlock,
   DataTable: DataTableBlock,
   SchemaForm: SchemaFormBlock,
+  ComparisonMatrix: ComparisonMatrixBlock,
+  ChartBlock: ChartBlockBlock,
+  EditableTable: EditableTableBlock,
   // 业务
   CompanyProfileSummary: CompanyProfileSummaryBlock,
   ClaimReviewList: ClaimReviewListBlock,

@@ -26,7 +26,7 @@ import {
   type LlmAssessmentOverlay,
   type LlmIndicatorEvaluation,
 } from '@firefly/domain';
-import { FallbackChatProvider, type ChatProvider } from '@firefly/harness';
+import { FakeChatProvider, FallbackChatProvider, type ChatProvider } from '@firefly/harness';
 import type { ServerEnv } from '../env.js';
 import type { Principal, Repository } from '../db/types.js';
 import { loadStoredSmtpMailbox } from '../mail/smtp-imap.js';
@@ -239,7 +239,7 @@ async function runLlmEvidenceAnalysis(
   deps: TradeAssessmentDeps,
   context: AssessmentContextInput,
 ): Promise<{ overlay: LlmAssessmentOverlay; provider: string; model: string } | null> {
-  if (!deps.chatProvider || deps.env.MODEL_PROVIDER === 'fake') return null;
+  if (!deps.chatProvider || deps.env.MODEL_PROVIDER === 'fake' || deps.chatProvider instanceof FakeChatProvider) return null;
 
   const perSourceBudget = Math.max(800, Math.min(4500, Math.floor(24_000 / Math.max(1, context.sources.length))));
   const sourceSnippets = context.sources.slice(0, 12).map((s) => ({
@@ -350,20 +350,33 @@ export async function runTradeCapabilityAssessment(
     });
   }
 
-  const [sources, latestProfile, marketAnalyses, priceCatalog, smtp, zoho, policy, customers, tradeOrderRecs, members, existingVersions] =
-    await Promise.all([
-      repo.listSources(p, companyId),
-      repo.getLatestProfile(p, companyId),
-      repo.listMarketAnalyses(p, companyId),
-      getPriceCatalog(repo, p, companyId),
-      loadStoredSmtpMailbox(repo, p, companyId),
-      repo.getEmailConnection(p, companyId).catch(() => null),
-      getAutopilotPolicy(repo, p, companyId),
-      repo.listCustomers(p, companyId),
-      repo.listWorkspaceRecords(p, companyId, 'TRADE_ORDER'),
-      repo.listTenantMembers(p).catch(() => []),
-      listTradeAssessments(repo, p, companyId),
-    ]);
+  const [
+    sources,
+    latestProfile,
+    marketAnalyses,
+    frontierRecs,
+    aiOppRecs,
+    priceCatalog,
+    smtp,
+    zoho,
+    policy,
+    customers,
+    tradeOrderRecs,
+    members,
+  ] = await Promise.all([
+    repo.listSources(p, companyId),
+    repo.getLatestProfile(p, companyId),
+    repo.listMarketAnalyses(p, companyId),
+    repo.listWorkspaceRecords(p, companyId, 'DISCOVERY_FRONTIER'),
+    repo.listWorkspaceRecords(p, companyId, 'AI_MARKET_OPPORTUNITIES'),
+    getPriceCatalog(repo, p, companyId),
+    loadStoredSmtpMailbox(repo, p, companyId),
+    repo.getEmailConnection(p, companyId).catch(() => null),
+    getAutopilotPolicy(repo, p, companyId),
+    repo.listCustomers(p, companyId),
+    repo.listWorkspaceRecords(p, companyId, 'TRADE_ORDER'),
+    repo.listTenantMembers(p).catch(() => []),
+  ]);
 
   const [approvedClaims, latestProfileClaims] = await Promise.all([
     loadBusinessClaims(repo, p, companyId),
@@ -372,7 +385,7 @@ export async function runTradeCapabilityAssessment(
   const claims = [...new Map([...approvedClaims, ...latestProfileClaims].map((c) => [c.id, c])).values()];
   const readySources = sources.filter((s) => s.status === 'READY');
 
-  const marketReports = marketAnalyses.slice(0, 6).map((m) => {
+  const legacyMarketReports = marketAnalyses.slice(0, 6).map((m) => {
     const scope = (m.scope ?? {}) as Record<string, unknown>;
     const analysis = (m.analysis ?? {}) as Record<string, unknown>;
     const countries = Array.isArray(scope['countries']) ? scope['countries'].map(String) : [];
@@ -380,12 +393,31 @@ export async function runTradeCapabilityAssessment(
     const summary = typeof analysis['executiveSummary'] === 'string' ? analysis['executiveSummary'] : null;
     return { countries, product, summary };
   });
+  const frontierMarketReports = frontierRecs
+    .filter((r) => typeof r.data['countryCode'] === 'string' && String(r.data['countryCode']).trim().length === 2)
+    .slice(0, 6)
+    .map((r) => ({
+      countries: [String(r.data['countryCode']).toUpperCase()],
+      product: typeof r.data['productName'] === 'string' ? String(r.data['productName']) : null,
+      summary: `AI 探索前沿（已探明 ${Number(r.data['roundCount'] ?? 0)} 轮）`,
+    }));
+  const oppCountries = aiOppRecs.flatMap((r) => {
+    const list = Array.isArray(r.data['recommendedMarkets']) ? (r.data['recommendedMarkets'] as Array<Record<string, unknown>>) : [];
+    return list.map((m) => String(m['countryCode'] ?? '').toUpperCase()).filter((c) => c.length === 2);
+  });
+  const marketReports = [
+    ...legacyMarketReports,
+    ...frontierMarketReports,
+    ...(oppCountries.length > 0 && legacyMarketReports.length === 0 && frontierMarketReports.length === 0
+      ? [{ countries: [...new Set(oppCountries)].slice(0, 6), product: null, summary: 'AI 需求驱动推荐市场' }]
+      : []),
+  ].slice(0, 8);
 
   const realCustomers = customers.filter((c) => c.profile?.['sourceType'] !== 'EXERCISE' && !(c.domain ?? '').endsWith('.invalid'));
   const priceCatalogHasHsCode = priceCatalog.some((item) => Boolean(item.hsCode && item.hsCode.trim().length >= 4));
   const priceCatalogCurrencies = [...new Set(priceCatalog.map((item) => item.currency))];
   const priceCatalogMinMoq = priceCatalog.length ? Math.min(...priceCatalog.map((item) => item.moq)) : null;
-  const mailReady = Boolean((smtp?.enabled && smtp.status !== 'DISABLED') || zoho?.status === 'CONNECTED');
+  const mailReady = Boolean((smtp?.enabled && smtp.status !== 'DISABLED' && !smtp.circuitOpen) || zoho?.status === 'CONNECTED');
 
   const context: AssessmentContextInput = {
     company: {
@@ -424,35 +456,38 @@ export async function runTradeCapabilityAssessment(
   };
 
   const llmAnalysis = await runLlmEvidenceAnalysis(deps, context);
-  const nextVersion = (existingVersions[0]?.version ?? 0) + 1;
-  const assessment = computeTradeCapabilityAssessment({
-    id: randomUUID(),
-    version: nextVersion,
-    assessedAt: new Date().toISOString(),
-    modelProvider: llmAnalysis?.provider ?? 'deterministic',
-    modelName: llmAnalysis?.model ?? 'sichuan-six-force-v1',
-    context,
-    llmOverlay: llmAnalysis?.overlay ?? null,
-  });
+  return repo.atomic(p, 'trade-assessment:' + companyId, async () => {
+    const existingVersions = await listTradeAssessments(repo, p, companyId);
+    const nextVersion = (existingVersions[0]?.version ?? 0) + 1;
+    const assessment = computeTradeCapabilityAssessment({
+      id: randomUUID(),
+      version: nextVersion,
+      assessedAt: new Date().toISOString(),
+      modelProvider: llmAnalysis?.provider ?? 'deterministic',
+      modelName: llmAnalysis?.model ?? 'sichuan-six-force-v1',
+      context,
+      llmOverlay: llmAnalysis?.overlay ?? null,
+    });
 
-  const recordKey = `${VERSION_PREFIX}${String(nextVersion).padStart(4, '0')}`;
-  await repo.updateWorkspaceRecord(p, companyId, ASSESSMENT_RECORD_KIND, recordKey, assessment as unknown as Record<string, unknown>);
-  await repo.appendAudit(p, {
-    action: 'TRADE_CAPABILITY_ASSESSED',
-    entityType: 'company',
-    entityId: companyId,
-    after: {
-      assessmentId: assessment.id,
-      version: assessment.version,
-      mode: assessment.mode,
-      totalScore: assessment.totalScore,
-      grade: assessment.grade,
-      industry: assessment.industry,
-      bottlenecks: assessment.bottlenecks.map((b) => b.code),
-      redlineTriggered: assessment.redlineTriggered,
-    },
-  });
+    const recordKey = `${VERSION_PREFIX}${String(nextVersion).padStart(4, '0')}`;
+    await repo.updateWorkspaceRecord(p, companyId, ASSESSMENT_RECORD_KIND, recordKey, assessment as unknown as Record<string, unknown>);
+    await repo.appendAudit(p, {
+      action: 'TRADE_CAPABILITY_ASSESSED',
+      entityType: 'company',
+      entityId: companyId,
+      after: {
+        assessmentId: assessment.id,
+        version: assessment.version,
+        mode: assessment.mode,
+        totalScore: assessment.totalScore,
+        grade: assessment.grade,
+        industry: assessment.industry,
+        bottlenecks: assessment.bottlenecks.map((b) => b.code),
+        redlineTriggered: assessment.redlineTriggered,
+      },
+    });
 
-  const versions = [assessment, ...existingVersions];
-  return { assessment, versions, supplement };
+    const versions = [assessment, ...existingVersions];
+    return { assessment, versions, supplement };
+  });
 }

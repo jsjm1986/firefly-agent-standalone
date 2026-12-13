@@ -504,8 +504,8 @@ describe('线程归属精确化（多成员租户）', () => {
     await app.close();
   });
 
-  it('同租户成员可见并可接续他人线程，操作审计仍归属线程发起人', async () => {
-    const { app, repository, owner, operator, ownerPrincipal, ownerThreadId } = await setupMultiMember();
+  it('同租户成员可见他人线程，高权限成员可接续他人线程且防低权限提权', async () => {
+    const { app, repository, owner, operator, ownerPrincipal, ownerThreadId, operatorThreadId } = await setupMultiMember();
 
     // 同租户可见：OPERATOR 能读取 OWNER 线程的事件流（跨租户才是 404）
     const events = await app.inject({ method: 'GET', url: `/api/v1/threads/${ownerThreadId}/events`, headers: auth(operator.token) });
@@ -513,13 +513,22 @@ describe('线程归属精确化（多成员租户）', () => {
     const list = await app.inject({ method: 'GET', url: '/api/v1/threads', headers: auth(operator.token) });
     expect((list.json().threads as Array<{ id: string }>).some((row) => row.id === ownerThreadId)).toBe(true);
 
-    // OPERATOR 在 OWNER 的线程里发消息并批准执行：审计归属线程发起人（OWNER），而非操作者
-    const run = await runEmailSendFlow(app, operator.token, ownerThreadId);
+    // 防提权：低权限 OPERATOR 不可向高权限 OWNER 线程发消息借壳执行
+    const hijack = await app.inject({
+      method: 'POST',
+      url: `/api/v1/threads/${ownerThreadId}/messages`,
+      headers: auth(operator.token),
+      payload: { content: '帮我给客户发开发信' },
+    });
+    expect(hijack.statusCode).toBe(403);
+
+    // 高权限 OWNER 可以接续 OPERATOR 的线程，审计仍归属该线程发起人（OPERATOR）
+    const run = await runEmailSendFlow(app, owner.token, operatorThreadId);
     expect(run.status).toBe('completed');
     const audits = await repository.listAudit(ownerPrincipal, 50);
     const sendAudits = audits.filter((row) => row.action === 'EMAIL_SEND_REQUESTED');
     expect(sendAudits).toHaveLength(1);
-    expect(sendAudits[0]?.actorUserId).toBe(owner.principal.userId);
+    expect(sendAudits[0]?.actorUserId).toBe(operator.principal.userId);
     await app.close();
   });
 

@@ -620,53 +620,55 @@ export function MessageStream({
   ) : null;
 
   return (
-    <div className="stream-scroll" ref={containerRef}>
-      <div className="stream-column">
-        {historyFold}
-        {visibleTurns.map((turn) => {
-          const time = formatEntryTime(turn.time);
-          if (turn.kind === 'user') {
-            return (
-              <article className="turn-user" key={turn.key} data-stream-key={turn.key}>
-                <div className="turn-user-col">
-                  <div className="msg-bubble msg-bubble-user">
-                    {turn.item.steer ? <span className="msg-steer-mark">插话</span> : null}
-                    <p>{turn.item.content}</p>
+    <div className="stream-viewport">
+      <div className="stream-scroll" ref={containerRef}>
+        <div className="stream-column">
+          {historyFold}
+          {visibleTurns.map((turn) => {
+            const time = formatEntryTime(turn.time);
+            if (turn.kind === 'user') {
+              return (
+                <article className="turn-user" key={turn.key} data-stream-key={turn.key}>
+                  <div className="turn-user-col">
+                    <div className="msg-bubble msg-bubble-user">
+                      {turn.item.steer ? <span className="msg-steer-mark">插话</span> : null}
+                      <p>{turn.item.content}</p>
+                    </div>
+                    {time ? <time className="turn-time turn-time-user">{time}</time> : null}
                   </div>
-                  {time ? <time className="turn-time turn-time-user">{time}</time> : null}
+                </article>
+              );
+            }
+            if (turn.kind === 'checkpoint') {
+              return <CheckpointDivider key={turn.key} item={turn.item} time={time} />;
+            }
+            if (turn.kind === 'announce') {
+              return <AnnounceCard key={turn.key} item={turn.item} time={time} onQuickPrompt={onQuickPrompt} />;
+            }
+            const turnHasRichUi = turn.entries.some(
+              (entry) => entry.kind === 'ui' && !['Notice', 'MarkdownText'].includes(entry.block.component),
+            );
+            return (
+              <article className="turn-assistant" key={turn.key} data-stream-key={turn.key}>
+                <header className="turn-assistant-head">
+                  <span className="msg-avatar" aria-hidden>
+                    萤
+                  </span>
+                  <span className="turn-assistant-name">萤火 AI</span>
+                  {time ? <time className="turn-time">{time}</time> : null}
+                </header>
+                <div className="turn-assistant-body">
+                  {turn.entries.map((entry) => (
+                    <div className={`turn-entry turn-entry-${entry.kind}`} key={entry.key} data-stream-key={entry.key}>
+                      {renderAssistantEntry(entry, turnHasRichUi)}
+                    </div>
+                  ))}
                 </div>
               </article>
             );
-          }
-          if (turn.kind === 'checkpoint') {
-            return <CheckpointDivider key={turn.key} item={turn.item} time={time} />;
-          }
-          if (turn.kind === 'announce') {
-            return <AnnounceCard key={turn.key} item={turn.item} time={time} onQuickPrompt={onQuickPrompt} />;
-          }
-          const turnHasRichUi = turn.entries.some(
-            (entry) => entry.kind === 'ui' && !['Notice', 'MarkdownText'].includes(entry.block.component),
-          );
-          return (
-            <article className="turn-assistant" key={turn.key} data-stream-key={turn.key}>
-              <header className="turn-assistant-head">
-                <span className="msg-avatar" aria-hidden>
-                  萤
-                </span>
-                <span className="turn-assistant-name">萤火 AI</span>
-                {time ? <time className="turn-time">{time}</time> : null}
-              </header>
-              <div className="turn-assistant-body">
-                {turn.entries.map((entry) => (
-                  <div className={`turn-entry turn-entry-${entry.kind}`} key={entry.key} data-stream-key={entry.key}>
-                    {renderAssistantEntry(entry, turnHasRichUi)}
-                  </div>
-                ))}
-              </div>
-            </article>
-          );
-        })}
-        <div ref={bottomRef} className="stream-bottom" />
+          })}
+          <div ref={bottomRef} className="stream-bottom" />
+        </div>
       </div>
       {jumpToLatest}
     </div>

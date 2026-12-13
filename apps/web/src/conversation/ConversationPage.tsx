@@ -145,27 +145,77 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
     window.addEventListener('ff-rail-collapse', onCollapse);
     return () => window.removeEventListener('ff-rail-collapse', onCollapse);
   }, []);
-  const railDrag = useRef<{ startX: number; startWidth: number } | null>(null);
+  const clampRailForViewport = useCallback((desired: number, ctxW: number, ctxOpen: boolean) => {
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1440;
+    const inFlowCtx = ctxOpen && vw > 1100 ? ctxW : 0;
+    const maxAllowed = Math.max(200, Math.min(400, vw - inFlowCtx - 560));
+    return Math.min(maxAllowed, Math.max(200, desired));
+  }, []);
+  const clampContextForViewport = useCallback((desired: number, rW: number) => {
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1440;
+    const inFlowRail = vw > 768 ? rW : 0;
+    const maxAllowed = vw > 1100 ? Math.max(CONTEXT_MIN_WIDTH, Math.min(CONTEXT_MAX_WIDTH, vw - inFlowRail - 560)) : CONTEXT_MAX_WIDTH;
+    return Math.min(maxAllowed, Math.max(CONTEXT_MIN_WIDTH, clampContextWidth(desired)));
+  }, []);
+
+  const railDrag = useRef<{ startX: number; startWidth: number; cleanup?: () => void } | null>(null);
+  const contextDrag = useRef<{ startX: number; startWidth: number; width: number; cleanup?: () => void } | null>(null);
+  const [contextWidth, setContextWidth] = useState(initialContextWidth);
+
+  const railWidthRef = useRef(railWidth);
+  const contextWidthRef = useRef(contextWidth);
+  const contextOpenRef = useRef(contextOpen);
+  railWidthRef.current = railWidth;
+  contextWidthRef.current = contextWidth;
+  contextOpenRef.current = contextOpen;
+
+  const persistContextWidth = (width: number) => {
+    try {
+      localStorage.setItem('firefly-context-width', String(width));
+    } catch {
+      /* 隐私模式下静默 */
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      railDrag.current?.cleanup?.();
+      contextDrag.current?.cleanup?.();
+    };
+  }, []);
+
   const beginRailResize = (event: ReactMouseEvent<HTMLDivElement>) => {
-    if (railWidth <= 100) return;
+    if (railWidthRef.current <= 100) return;
     event.preventDefault();
-    railDrag.current = { startX: event.clientX, startWidth: railWidth };
+    railDrag.current?.cleanup?.();
+    const startX = event.clientX;
+    const startWidth = railWidthRef.current;
     document.body.classList.add('rail-resizing');
-    const onMove = (e: MouseEvent) => {
-      if (!railDrag.current) return;
-      const next = Math.min(400, Math.max(200, railDrag.current.startWidth + e.clientX - railDrag.current.startX));
+    const onMove = (e: PointerEvent | MouseEvent) => {
+      const next = clampRailForViewport(startWidth + e.clientX - startX, contextWidthRef.current, contextOpenRef.current);
       setRailWidth(next);
     };
-    const onUp = () => {
+    const cleanup = () => {
       document.body.classList.remove('rail-resizing');
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
-      setRailWidth((w) => {
-        localStorage.setItem('firefly-rail-width', String(w));
-        return w;
-      });
+    };
+    const onUp = () => {
+      cleanup();
+      try {
+        localStorage.setItem('firefly-rail-width', String(railWidthRef.current));
+      } catch {
+        /* 隐私模式下静默 */
+      }
       railDrag.current = null;
     };
+    railDrag.current = { startX, startWidth, cleanup };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
   };
@@ -174,10 +224,10 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
     if (railWidth <= 100) return;
     const step = event.shiftKey ? 48 : 16;
     let next: number | null = null;
-    if (event.key === 'ArrowRight') next = Math.min(400, railWidth + step);
-    if (event.key === 'ArrowLeft') next = Math.max(200, railWidth - step);
+    if (event.key === 'ArrowRight') next = clampRailForViewport(railWidth + step, contextWidth, contextOpen);
+    if (event.key === 'ArrowLeft') next = clampRailForViewport(railWidth - step, contextWidth, contextOpen);
     if (event.key === 'Home') next = 200;
-    if (event.key === 'End') next = 400;
+    if (event.key === 'End') next = clampRailForViewport(400, contextWidth, contextOpen);
     if (next === null) return;
     event.preventDefault();
     setRailWidth(next);
@@ -189,43 +239,56 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
   };
 
   /* ---------- 右侧上下文宽度：与左轨同一套「拖拽极值 + 持久化」机制 ---------- */
-  const [contextWidth, setContextWidth] = useState(initialContextWidth);
-  const contextDrag = useRef<{ startX: number; startWidth: number; width: number } | null>(null);
-  const persistContextWidth = (width: number) => {
-    try {
-      localStorage.setItem('firefly-context-width', String(width));
-    } catch {
-      /* 隐私模式下静默 */
-    }
-  };
+  useEffect(() => {
+    const syncViewportClamp = () => {
+      if (window.innerWidth <= 1100) return;
+      setContextWidth((cw) => clampContextForViewport(cw, railWidthRef.current));
+      setRailWidth((rw) => (rw <= 100 ? rw : clampRailForViewport(rw, contextWidthRef.current, contextOpenRef.current)));
+    };
+    syncViewportClamp();
+    window.addEventListener('resize', syncViewportClamp);
+    return () => window.removeEventListener('resize', syncViewportClamp);
+  }, [clampContextForViewport, clampRailForViewport]);
+
   const beginContextResize = (event: ReactMouseEvent<HTMLDivElement>) => {
     event.preventDefault();
-    contextDrag.current = { startX: event.clientX, startWidth: contextWidth, width: contextWidth };
+    contextDrag.current?.cleanup?.();
+    const startX = event.clientX;
+    const startWidth = contextWidthRef.current;
     document.body.classList.add('context-resizing');
-    const onMove = (e: MouseEvent) => {
-      if (!contextDrag.current) return;
+    const onMove = (e: PointerEvent | MouseEvent) => {
       // 面板在右侧：鼠标向左拖是增宽，向右拖是收窄。
-      const next = clampContextWidth(contextDrag.current.startWidth + contextDrag.current.startX - e.clientX);
-      contextDrag.current.width = next;
+      const next = clampContextForViewport(startWidth + startX - e.clientX, railWidthRef.current);
+      if (contextDrag.current) contextDrag.current.width = next;
       setContextWidth(next);
     };
-    const onUp = () => {
+    const cleanup = () => {
       document.body.classList.remove('context-resizing');
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+    };
+    const onUp = () => {
+      cleanup();
       if (contextDrag.current) persistContextWidth(contextDrag.current.width);
       contextDrag.current = null;
     };
+    contextDrag.current = { startX, startWidth, width: startWidth, cleanup };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
   };
   const resizeContextByKeyboard = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     const step = event.shiftKey ? 48 : 16;
     let next: number | null = null;
-    if (event.key === 'ArrowLeft') next = clampContextWidth(contextWidth + step);
-    if (event.key === 'ArrowRight') next = clampContextWidth(contextWidth - step);
+    if (event.key === 'ArrowLeft') next = clampContextForViewport(contextWidth + step, railWidth);
+    if (event.key === 'ArrowRight') next = clampContextForViewport(contextWidth - step, railWidth);
     if (event.key === 'Home') next = CONTEXT_MIN_WIDTH;
-    if (event.key === 'End') next = CONTEXT_MAX_WIDTH;
+    if (event.key === 'End') next = clampContextForViewport(CONTEXT_MAX_WIDTH, railWidth);
     if (next === null) return;
     event.preventDefault();
     setContextWidth(next);
@@ -482,7 +545,7 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
   const hasItems = stream.items.length > 0;
   const guideUrgent = Boolean(pending?.kind === 'approval' || guide?.choices?.length);
   const guideKey = guide && activeThreadId ? guideCollapseKey(activeThreadId, guide.title) : null;
-  const [guideCollapsed, setGuideCollapsed] = useState(false);
+  const [guideCollapsed, setGuideCollapsed] = useState(() => hasItems && !guideUrgent);
   useEffect(() => {
     if (!guideKey) return;
     try {
@@ -552,6 +615,41 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
     [message],
   );
 
+  // 对话流内卡片动作统一收口：失败必须明确告知用户（绝不静默），成功后自动刷新侧栏进度本与托管条。
+  const handleStreamAction = useCallback(
+    async (action: Parameters<typeof dispatchAction>[0]) => {
+      try {
+        const res = await apiRequest<{ ok?: boolean; message?: string }>('/ui-actions', { method: 'POST', body: action });
+        if (['approve-claim', 'reject-claim', 'set-public-search-term'].includes(action.action)) {
+          window.dispatchEvent(new Event(PROFILE_FACTS_CHANGED));
+        }
+        setContextRefresh((value) => value + 1);
+        if (['agent-form-submit', 'agent-choice', 'agent-table-submit'].includes(action.action) && res?.message) {
+          message.success(res.message);
+        }
+        return true;
+      } catch (error) {
+        message.error(error instanceof Error ? error.message : '操作未能完成，请稍后重试');
+        return false;
+      }
+    },
+    [message],
+  );
+
+  // 后台工作流完成、主动汇报到达或本轮对话完成时自动刷新右侧进度本与顶部托管栏
+  const prevStreamRefreshKeyRef = useRef('');
+  useEffect(() => {
+    const completedWf = stream.items.filter((it) => it.kind === 'workflow' && it.status === 'completed').length;
+    const announces = stream.items.filter((it) => it.kind === 'announce').length;
+    const key = `${activeThreadId ?? ''}:${stream.runStatus ?? ''}:${completedWf}:${announces}`;
+    if (prevStreamRefreshKeyRef.current && prevStreamRefreshKeyRef.current !== key) {
+      if (stream.runStatus === 'completed' || completedWf > 0 || announces > 0) {
+        setContextRefresh((v) => v + 1);
+      }
+    }
+    prevStreamRefreshKeyRef.current = key;
+  }, [activeThreadId, stream.items, stream.runStatus]);
+
   const handlePrompt = useCallback(
     (text: string, autoSend = false) => {
       if (!canWrite || archived || !activeThreadId) return;
@@ -565,7 +663,11 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
   );
 
   const profileReady = Boolean(brief?.products.some((p) => p.ready));
-  const selectedMarketCount = brief?.markets.filter((m) => m.selected).length ?? 0;
+  const selectedMarketCount = Math.max(
+    brief?.markets.filter((m) => m.selected).length ?? 0,
+    brief?.marketPortfolio?.activeCount ?? 0,
+    brief?.marketPortfolio?.rolloutMode === 'GLOBAL_AUTO' ? 1 : 0,
+  );
   const hasOnlyStaleMarkets =
     Boolean(brief?.markets.length) && selectedMarketCount === 0 && Boolean(brief?.markets.every((m) => Boolean(m.reason)));
   const pendingApprovalCount = autopilot?.pendingApprovals.length ?? 0;
@@ -929,6 +1031,7 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
             companyId={selectedCompany}
             data={autopilot}
             canWrite={canWrite}
+            isAdmin={['OWNER', 'ADMIN'].includes(role)}
             onDataChange={setAutopilot}
             onPrompt={handlePrompt}
           />
@@ -978,7 +1081,7 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
                   </button>
                 </div>
               ) : (
-                <div className="conv-business-guide">
+                <div className={`conv-business-guide${hasItems && !hasBlockingGuide ? ' conv-business-guide-compact' : ''}`}>
                   <BusinessGuideCard
                     key={guide.title}
                     guide={guide}
@@ -994,7 +1097,7 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
                   />
                 </div>
               )
-            ) : !guide && stream.items.length === 0 && canWrite && !contextOpen && guideResult?.error ? (
+            ) : !guide && !welcomeDossier && stream.items.length === 0 && canWrite && !contextOpen && guideResult?.error ? (
               <div className="stream-empty">
                 <CompanyOnboardingCard />
               </div>
@@ -1002,16 +1105,17 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
             <MessageStream
               items={stream.items}
               threadId={activeThreadId}
-              dispatchAction={dispatchAction}
+              dispatchAction={handleStreamAction}
               onApprovalDecided={markApprovalDecided}
               onQuickPrompt={canWrite && !archived ? handlePrompt : undefined}
               welcome={welcomeDossier}
             />
             {!canWrite && (
-              <div className="inbox-queue-tools" role="status">
-                当前权限仅支持查看{role === 'REVIEWER' ? '和复核' : ''}。请将对话交给运营或管理员处理。
+              <div className="conv-readonly-bar" role="status">
+                <span>当前权限仅支持查看{role === 'REVIEWER' ? '和复核' : ''}。请将对话交给运营或管理员处理。</span>
                 <button
-                  className="rg-btn"
+                  type="button"
+                  className="rg-btn rg-btn-sm"
                   onClick={() =>
                     navigator.clipboard
                       .writeText(window.location.origin + conversationUrl(selectedCompany, activeThreadId))

@@ -30,6 +30,7 @@ export {
   reconstructMessages,
   reconstructMessagesWithCheckpoint,
   slimOlderToolResults,
+  translateEvent,
   truncateAtTurnBoundary,
 } from './runtime.js';
 export type {

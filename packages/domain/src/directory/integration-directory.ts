@@ -172,16 +172,20 @@ export function integrations(
       const openai = def.id === 'openai';
       const configured = openai
         ? ['openai', 'hybrid'].includes(env.MODEL_PROVIDER ?? '') && !!env.OPENAI_API_KEY
-        : env.MODEL_PROVIDER === 'hybrid' && !!env.DEEPSEEK_API_KEY;
+        : ['deepseek', 'hybrid', 'openai'].includes(env.MODEL_PROVIDER ?? '') && !!env.DEEPSEEK_API_KEY;
       status = configured ? 'CONFIGURED' : 'NOT_CONFIGURED';
       operations = configured ? def.operations : [];
-      detail = configured ? '已配置平台模型服务，按工作区业务任务调用。' : '平台管理员可在服务端配置模型。';
+      detail = configured
+        ? !openai && env.MODEL_PROVIDER === 'openai'
+          ? '已配置为 OpenAI 额度耗尽自动容灾备选模型。'
+          : '已配置平台模型服务，按工作区业务任务调用。'
+        : '平台管理员可在服务端配置模型。';
     } else if (def.id === 'comtrade') {
       status = 'AVAILABLE';
       operations = def.operations;
       detail = '已接入公共年度统计；报告显示实际数据期和最近成功提取日期。';
     } else if (def.id === 'ted' || def.id === 'pncp') {
-      const enabled = ['openai', 'hybrid'].includes(env.MODEL_PROVIDER ?? '');
+      const enabled = ['openai', 'deepseek', 'hybrid'].includes(env.MODEL_PROVIDER ?? '');
       status = enabled ? 'AVAILABLE' : 'NOT_CONFIGURED';
       operations = enabled ? def.operations : [];
       detail = enabled ? '随市场研究和获客附加公告、采购项及原文出处。' : '当前环境使用演练数据。';

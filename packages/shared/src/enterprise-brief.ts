@@ -1,4 +1,5 @@
 import type { TradeAssessmentBriefSummary } from './trade-assessment.js';
+import type { MarketPortfolioPriority, MarketPortfolioSource, MarketRolloutMode } from './discovery-frontier.js';
 
 /** 工作区的当前业务依据。原文和待复核项不能混入已核准事实。 */
 export type EnterpriseBrief = {
@@ -47,6 +48,19 @@ export type EnterpriseBrief = {
   leads: Array<{ product: string; country: string; jobId: string; date: string; simulated: boolean; count: number }>;
   hints: { buyers: string[]; pastMarkets: string[]; gaps: string[]; boundaries: string[] };
   assessment?: TradeAssessmentBriefSummary | null;
+  marketPortfolio?: {
+    rolloutMode: MarketRolloutMode;
+    focusRegions: string[];
+    activeCount: number;
+    pausedCount: number;
+    excludedCount: number;
+    activeCountries: Array<{
+      code: string;
+      name: string;
+      priority: MarketPortfolioPriority;
+      source: MarketPortfolioSource;
+    }>;
+  };
 };
 
 export type BuyerPlan = {

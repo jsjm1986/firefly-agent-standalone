@@ -8,10 +8,12 @@
  * 数据双路径（api/portfolio.ts）：customer-portfolio 服务端聚合优先，
  * 端点未就绪时以 workspace/open 快照本地同口径聚合（页面如实标注降级态）。
  */
-import { ReloadOutlined, TeamOutlined } from '@ant-design/icons';
-import { Input, Pagination, Select, Tag } from 'antd';
+import { ReloadOutlined, SafetyCertificateOutlined, TeamOutlined } from '@ant-design/icons';
+import { App, Drawer, Input, Pagination, Select, Tag } from 'antd';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { BUYER_FRESHNESS_LABELS, BUYER_SOURCE_TIER_LABELS, type BuyerIntelligenceSummaryItem } from '@firefly/shared';
+import { apiRequest } from '../api/client';
 import { resetEndpointProbe } from '../api/endpoint-probe';
 import {
   ACCOUNT_QUEUES,
@@ -30,6 +32,8 @@ import { formatSmartTime } from '../utils/time';
 import { TodayBusiness } from './TodayBusiness';
 import { PageShell } from './PageShell';
 import { BusinessGuideCard, useBusinessGuide } from '../conversation/business-guide';
+import { BuyerAiBriefPanel } from '../components/BuyerAiBriefPanel';
+import { conversationUrl, useWorkspace } from '../WorkspaceScope';
 
 const VIEW_TABS: Array<{
   key: PortfolioView;
@@ -101,9 +105,20 @@ function progressOf(row: PortfolioRow): { title: string; detail: string } {
 }
 
 export function PortfolioPage() {
+  const { message } = App.useApp();
   const navigate = useNavigate();
+  const { role } = useWorkspace();
+  const canWrite = ['OWNER', 'ADMIN', 'OPERATOR'].includes(role);
   const [params] = useSearchParams();
   const companyParam = params.get('company') ?? undefined;
+  const [aiBriefCustomer, setAiBriefCustomer] = useState<{ id: string; legalName: string } | null>(null);
+  const [intelMap, setIntelMap] = useState<Map<string, BuyerIntelligenceSummaryItem>>(new Map());
+  const [intelCounts, setIntelCounts] = useState<{ stale: number; neverChecked: number; withAlerts: number }>({
+    stale: 0,
+    neverChecked: 0,
+    withAlerts: 0,
+  });
+  const [refreshingBatch, setRefreshingBatch] = useState(false);
   const [guideRefresh, setGuideRefresh] = useState(0);
   const guide = useBusinessGuide({ companyId: companyParam, refreshKey: guideRefresh })?.guide;
   const [workspace, setWorkspace] = useState<PortfolioWorkspace | null>(null);
@@ -164,6 +179,57 @@ export function PortfolioPage() {
       });
   }, [workspace, query]);
 
+  const loadIntelSummary = useCallback(async (cid: string) => {
+    try {
+      const res = await apiRequest<{
+        items: BuyerIntelligenceSummaryItem[];
+        counts: { stale: number; neverChecked: number; withAlerts: number };
+      }>(`/companies/${encodeURIComponent(cid)}/customers/intelligence/summary`);
+      setIntelMap(new Map((res.items ?? []).map((item) => [item.customerId, item])));
+      setIntelCounts({
+        stale: res.counts?.stale ?? 0,
+        neverChecked: res.counts?.neverChecked ?? 0,
+        withAlerts: res.counts?.withAlerts ?? 0,
+      });
+    } catch {
+      setIntelMap(new Map());
+    }
+  }, []);
+
+  useEffect(() => {
+    if (workspace?.companyId) void loadIntelSummary(workspace.companyId);
+  }, [workspace?.companyId, loadIntelSummary]);
+
+  const refreshStaleIntel = useCallback(async () => {
+    if (!workspace?.companyId || refreshingBatch) return;
+    setRefreshingBatch(true);
+    try {
+      const res = await apiRequest<{
+        refreshed: number;
+        message?: string;
+        summary?: { items: BuyerIntelligenceSummaryItem[]; counts: { stale: number; neverChecked: number; withAlerts: number } };
+      }>(`/companies/${encodeURIComponent(workspace.companyId)}/customers/intelligence/refresh-batch`, {
+        method: 'POST',
+        body: { onlyStale: true, limit: 5 },
+      });
+      if (res.summary) {
+        setIntelMap(new Map((res.summary.items ?? []).map((item) => [item.customerId, item])));
+        setIntelCounts({
+          stale: res.summary.counts?.stale ?? 0,
+          neverChecked: res.summary.counts?.neverChecked ?? 0,
+          withAlerts: res.summary.counts?.withAlerts ?? 0,
+        });
+      } else {
+        await loadIntelSummary(workspace.companyId);
+      }
+      message.success(res.message || `已刷新 ${res.refreshed} 家客户权威情报`);
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '批量刷新权威情报失败');
+    } finally {
+      setRefreshingBatch(false);
+    }
+  }, [workspace?.companyId, refreshingBatch, loadIntelSummary, message]);
+
   /* ---------- 搜索防抖 ---------- */
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -217,14 +283,32 @@ export function PortfolioPage() {
       subtitle="查看谁在等回复、哪些客户需要跟进。点开客户即可接着处理。"
       wide
       actions={
-        <button
-          type="button"
-          className="rg-btn rg-btn-sm"
-          onClick={() => void bootWorkspace(true)}
-          disabled={boot === 'loading' || loading}
-        >
-          <ReloadOutlined spin={boot === 'loading' || loading} /> 刷新
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {canWrite && workspace?.companyId ? (
+            <button
+              type="button"
+              className="rg-btn rg-btn-sm"
+              onClick={() => void refreshStaleIntel()}
+              disabled={refreshingBatch || boot === 'loading'}
+              title="按分层周期批量刷新未核验或已过期的潜在客户权威档案（GLEIF LEI / 招采 / 官网 / DNS / 新闻）"
+            >
+              <SafetyCertificateOutlined />{' '}
+              {refreshingBatch
+                ? '正在核验…'
+                : intelCounts.stale + intelCounts.neverChecked > 0
+                  ? `刷新过期权威档案（${intelCounts.stale + intelCounts.neverChecked}）`
+                  : '复核权威档案'}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="rg-btn rg-btn-sm"
+            onClick={() => void bootWorkspace(true)}
+            disabled={boot === 'loading' || loading}
+          >
+            <ReloadOutlined spin={boot === 'loading' || loading} /> 刷新
+          </button>
+        </div>
       }
     >
       {guide ? <BusinessGuideCard key={guide.title} guide={guide} /> : null}
@@ -352,14 +436,34 @@ export function PortfolioPage() {
               {data.items.map((row) => {
                 const progress = progressOf(row);
                 const owner = memberName(row.customer.ownerUserId);
+                const intel = intelMap.get(row.customer.id);
                 return (
-                  <li key={row.customer.id}>
+                  <li key={row.customer.id} className="pf-row-item">
                     <button type="button" className="pf-row" onClick={() => openCustomer(row)}>
                       <span className="pf-row-customer">
                         <strong>{row.customer.legalName}</strong>
                         <small>
                           {countryNameZh(row.customer.countryCode)}
                           {row.customer.buyerType ? ` · ${row.customer.buyerType}` : ''}
+                          {intel ? (
+                            <span className="pf-intel-meta">
+                              {' · '}
+                              {intel.highestTier ? BUYER_SOURCE_TIER_LABELS[intel.highestTier] : '待核验'}
+                              {intel.authorityScore > 0 ? ` ${intel.authorityScore}分` : ''}
+                              {' · '}
+                              <span
+                                className={
+                                  intel.freshnessStatus === 'FRESH'
+                                    ? 'pf-intel-fresh'
+                                    : intel.freshnessStatus === 'STALE' || intel.freshnessStatus === 'NEVER_CHECKED'
+                                      ? 'pf-intel-stale'
+                                      : ''
+                                }
+                              >
+                                {BUYER_FRESHNESS_LABELS[intel.freshnessStatus]}
+                              </span>
+                            </span>
+                          ) : null}
                         </small>
                       </span>
                       <span className="pf-row-stage">
@@ -370,6 +474,11 @@ export function PortfolioPage() {
                           <Tag color={CUSTOMER_STAGE_TONE[row.work.queue] ?? 'default'}>{zhOf(CUSTOMER_STAGE_ZH, row.work.queue)}</Tag>
                         ) : null}
                         {row.needsAction ? <Tag color="#96621c">需处理</Tag> : null}
+                        {intel && intel.riskAlertCount > 0 ? (
+                          <Tag color="#b7392f" title={intel.topRiskAlert}>
+                            权威预警
+                          </Tag>
+                        ) : null}
                       </span>
                       <span className="pf-row-activity">
                         {row.lastActivityAt ? (
@@ -391,8 +500,14 @@ export function PortfolioPage() {
                       </span>
                       <span className="pf-row-owner">
                         <strong>{owner || '未分配'}</strong>
-                        <small>负责人</small>
                       </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="pf-row-brief-btn"
+                      onClick={() => setAiBriefCustomer({ id: row.customer.id, legalName: row.customer.legalName })}
+                    >
+                      AI 作业档案
                     </button>
                   </li>
                 );
@@ -406,12 +521,29 @@ export function PortfolioPage() {
               <p>{summary.all ? '当前筛选没有客户' : '还没有客户入库'}</p>
               <small>{summary.all ? '调整筛选条件或搜索词后重试。' : '从候选买家中确认入库，或在对话里告诉助手要录入的已有客户。'}</small>
               {!summary.all && !guide?.action ? (
-                <Link to="/" className="rg-btn rg-btn-sm rg-btn-primary">
+                <Link to={conversationUrl(workspace?.companyId)} className="rg-btn rg-btn-sm rg-btn-primary">
                   去对话开始获客
                 </Link>
               ) : null}
             </div>
           ) : null}
+
+          <Drawer
+            title={aiBriefCustomer ? `${aiBriefCustomer.legalName} · 单客 AI 作业档案` : '单客 AI 作业档案'}
+            open={Boolean(aiBriefCustomer)}
+            onClose={() => setAiBriefCustomer(null)}
+            size="large"
+            destroyOnHidden
+          >
+            {aiBriefCustomer && workspace?.companyId ? (
+              <BuyerAiBriefPanel
+                companyId={workspace.companyId}
+                customerId={aiBriefCustomer.id}
+                canWrite={canWrite}
+                onIntelRefreshed={() => void loadIntelSummary(workspace.companyId)}
+              />
+            ) : null}
+          </Drawer>
 
           {/* 分页 */}
           {data && data.total > data.pageSize ? (

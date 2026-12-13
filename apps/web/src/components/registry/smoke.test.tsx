@@ -530,6 +530,7 @@ describe('客户域冒烟', () => {
     });
     const text = textOf(view.container);
     expect(text).toContain('需求');
+    expect(text).toContain('记录人：操作员');
     expect(text).not.toContain('mem-01');
     expect(text).toContain('需要 U120BP 的 CIF 汉堡报价');
     expect(text).toContain('已验证');
@@ -1084,6 +1085,160 @@ describe('防御性渲染', () => {
     const adopt = [...view.container.querySelectorAll('button')].find((button) => button.textContent === '采纳');
     await click(adopt);
     expect(view.actions[0]).toMatchObject({ action: 'decide-review-action', payload: { actionId: 'ra-x', decision: 'APPLIED' } });
+    await view.unmount();
+  });
+});
+
+describe('跨行业通用动态 AI2UI 组件渲染与交互闭环', () => {
+  it('ComparisonMatrix：渲染推荐标记、高亮维度并点击派发 agent-choice', async () => {
+    const view = await renderBlock('ComparisonMatrix', {
+      title: '欧盟与东南亚认证准入方案对比',
+      subtitle: '按设备类出口口径整理',
+      selectAction: 'agent-choice',
+      options: [
+        {
+          key: 'de',
+          title: '德国（CE + MDR）',
+          badge: '高毛利',
+          recommended: true,
+          summary: '准入周期长但粘性高',
+          actionLabel: '优先攻德国',
+          payload: { countryCode: 'DE' },
+        },
+        {
+          key: 'my',
+          title: '马来西亚（MDA）',
+          badge: '首单快',
+          summary: '英语沟通顺畅',
+          actionLabel: '优先攻马来',
+          payload: { countryCode: 'MY' },
+        },
+      ],
+      criteria: [
+        { key: 'cycle', label: '认证周期', values: { de: '6–9 个月', my: '2–3 个月' }, highlightOptionKey: 'my' },
+        { key: 'margin', label: '预期毛利', values: { de: '38%', my: '26%' }, highlightOptionKey: 'de' },
+      ],
+    });
+    const text = textOf(view.container);
+    expect(text).toContain('欧盟与东南亚认证准入方案对比');
+    expect(text).toContain('推荐');
+    expect(text).toContain('高毛利');
+    const pickBtn = [...view.container.querySelectorAll('button')].find((b) => b.textContent?.includes('优先攻德国'));
+    await click(pickBtn);
+    expect(view.actions[0]).toMatchObject({
+      action: 'agent-choice',
+      payload: { choiceKey: 'de', choiceLabel: '德国（CE + MDR）', countryCode: 'DE' },
+    });
+    expect(textOf(view.container)).toContain('已选定');
+    await view.unmount();
+  });
+
+  it('ChartBlock：支持 horizontal_bar / bar / line / radar 四种纯 SVG 图表渲染', async () => {
+    const types = ['horizontal_bar', 'bar', 'line', 'radar'] as const;
+    for (const chartType of types) {
+      const view = await renderBlock('ChartBlock', {
+        title: `测试图表 · ${chartType}`,
+        subtitle: '单位：分',
+        chartType,
+        unit: '分',
+        primaryLegend: '本企业',
+        secondaryLegend: '行业均值',
+        maxValue: 100,
+        series: [
+          { label: '市场开拓', value: 78, secondaryValue: 65, highlight: true },
+          { label: '产品适贸', value: 84, secondaryValue: 70 },
+          { label: '交付履约', value: 62, secondaryValue: 68 },
+          { label: '合规风控', value: 74, secondaryValue: 60 },
+        ],
+      });
+      const text = textOf(view.container);
+      expect(text).toContain(`测试图表 · ${chartType}`);
+      expect(text).toContain('市场开拓');
+      expect(text).toContain('本企业');
+      if (chartType !== 'horizontal_bar') {
+        expect(view.container.querySelector('svg')).not.toBeNull();
+      }
+      await view.unmount();
+    }
+  });
+
+  it('EditableTable：支持行内展示、新增空行并提交 agent-table-submit 回执', async () => {
+    const view = await renderBlock('EditableTable', {
+      title: '批量核对询盘型号与出厂底价',
+      subtitle: '请核对 USD 单价与起订量',
+      allowAddRow: true,
+      submitAction: 'agent-table-submit',
+      submitLabel: '确认并回传报价表',
+      contextPayload: { customerName: 'Nordic Grid AB' },
+      columns: [
+        { key: 'sku', title: '型号', editable: false },
+        { key: 'price', title: '底价(USD)', editable: true, type: 'number' },
+        {
+          key: 'term',
+          title: '条款',
+          editable: true,
+          type: 'select',
+          options: [
+            { value: 'FOB', label: 'FOB' },
+            { value: 'CIF', label: 'CIF' },
+          ],
+        },
+        { key: 'ready', title: '现货', editable: true, type: 'checkbox' },
+      ],
+      rows: [{ sku: 'U160BL', price: 24.5, term: 'FOB', ready: true }],
+    });
+    expect(textOf(view.container)).toContain('批量核对询盘型号与出厂底价');
+    const addBtn = [...view.container.querySelectorAll('button')].find((b) => b.textContent?.includes('新增一行'));
+    await click(addBtn);
+    expect(view.container.querySelectorAll('tbody tr').length).toBe(2);
+    const submitBtn = [...view.container.querySelectorAll('button')].find((b) => b.textContent?.includes('确认并回传报价表'));
+    await click(submitBtn);
+    expect(view.actions[0]).toMatchObject({
+      action: 'agent-table-submit',
+      payload: {
+        title: '批量核对询盘型号与出厂底价',
+        customerName: 'Nordic Grid AB',
+      },
+    });
+    expect(textOf(view.container)).toContain('已确认并提交 2 行数据');
+    await view.unmount();
+  });
+
+  it('SchemaForm：支持 description、multiselect 与结构化提交回执', async () => {
+    const view = await renderBlock('SchemaForm', {
+      title: '目标国准入自查表',
+      description: '勾选已有证书，助手将自动匹配可直发国家。',
+      submitAction: 'agent-form-submit',
+      submitLabel: '提交给助手',
+      contextPayload: { topic: 'cert_check' },
+      fields: [
+        {
+          name: 'certs',
+          label: '已有认证',
+          type: 'multiselect',
+          defaultValue: ['CE'],
+          options: [
+            { value: 'CE', label: '欧盟 CE' },
+            { value: 'UL', label: '北美 UL' },
+          ],
+        },
+        { name: 'moq', label: '起订量', type: 'number', defaultValue: 500 },
+      ],
+    });
+    expect(textOf(view.container)).toContain('目标国准入自查表');
+    expect(textOf(view.container)).toContain('勾选已有证书');
+    const submitBtn = [...view.container.querySelectorAll('button')].find((b) => b.textContent?.includes('提交给助手'));
+    await click(submitBtn);
+    expect(view.actions[0]).toMatchObject({
+      action: 'agent-form-submit',
+      payload: {
+        topic: 'cert_check',
+        formTitle: '目标国准入自查表',
+        certs: ['CE'],
+        moq: 500,
+      },
+    });
+    expect(textOf(view.container)).toContain('已提交');
     await view.unmount();
   });
 });

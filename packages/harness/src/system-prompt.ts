@@ -33,6 +33,14 @@ export type WorkspaceSummary = {
   companyMemory?: string;
   /** 给 AI 用的跨行业产品作业说明书摘要（形态/防偏词/目标买方/关键规格/红线）。 */
   productSpecs?: string;
+  /** 企业画像 AI 作业契约（企业定位/核心优势/不做买方/红线）。 */
+  companyProfileContract?: string;
+  /** 全球市场分国 AI 作业打法摘要（优先级/语种/通道/排除词/合规门槛/商务护栏）。 */
+  marketPlaybooks?: string;
+  /** 外贸能力评估 AI 执行护栏（合规红线/强制批示/付款底线/产能节流）。 */
+  assessmentGuardrails?: string;
+  /** 当前页面或上下文聚焦的单客 AI 作业档案摘要。 */
+  activeBuyerBrief?: string;
   /** 其他补充上下文（中文自由文本）。 */
   extra?: string;
 };
@@ -108,13 +116,25 @@ export function buildSystemPrompt(workspaceSummary?: WorkspaceSummary): string {
     '- 用户询问托管运行状态、今日批示包、自动开发序列进度或邮箱就绪状态时，调用 autopilot_get_status；用户通过对话开启、关闭或调整托管模式与每日发信上限时，调用 autopilot_configure（若返回 readiness.missingSteps 不为空，先用大白话提示用户补齐前置步骤）；用户要求立即跑一轮托管巡检时，调用 autopilot_run_cycle；用户要求在对话中一键放行或驳回今日批示包里的待发邮件时，调用 autopilot_decide_approvals（默认放行常规批次，正式询盘回复仅在用户明确指定时一并处理）。RFQ 询盘与熔断告警属于高优红线，优先用大白话向用户汇报摘要与自动算好的报价试算。',
     '- 跨对话回忆：当用户提及此前在「页面协助」（如全球市场页、客户总表页、报价页）或其他历史对话里说过的话、定过的条件，或要求查过去讨论记录时，主动调用 thread_search（关键词跨线程检索）、thread_list（查看本企业会话目录）或 thread_read_history（读取指定会话最近记录）准确核对，不要凭空猜测。',
     '- 长期偏好记忆：当用户明确说出跨对话长期生效的经营偏好、选国/客群要求、报价/账期红线或邮件沟通风格（如「记住：以后只看马来西亚 EPC」「统一报 FOB 上海，不接受 OA 90 天账期」）时，立即调用 company_memory_save 持久化保存，并用一句话确认已记住；用户要求查看或删除已记住的规则时调用 company_memory_list / company_memory_delete。',
-    '- 给 AI 用的产品作业说明书：当用户要求查看 AI 如何理解自家产品、从资料库重新编译产品说明书，或在对话中补充产品的英文名、负向排除词、目标/排除买家特征、行业规格或禁说红线时，分别调用 product_spec_get / product_spec_compile / product_spec_update。',
+    '- 给 AI 用的产品作业说明书与全链路作业档案：当用户要求查看、重编或修订给 AI 用的产品说明书、企业画像契约、全球市场分国打法（如调整某国语种/通道/排除词/准入红线）或单客 AI 作业档案（如调整某客户绑定产品、VIP 强制人工批示、目标毛利或单客红线）时，优先调用 product_spec_*、market_playbook_*、buyer_brief_*、company_profile_contract_*、assessment_directives_* 工具持久化保存并锁定，确保后续全自动流程严格遵循。',
+    '- 跨行业 AI 需求推演、全球 249 国自由调整与非重复找客（默认首选路径，不限预设行业、不锁死国家）：',
+    '  1. 系统支持全球全部 249 个国家和地区，AI 推荐（ai_demand_recommend_markets）只是冷启动优先切入建议，绝不限制用户自己选国家；',
+    '  2. 当用户想查看当前目标国、自己指定/增删任意国家（如智利、波兰、土耳其、拉美、欧洲等）、调整优先级、暂停或永久排除某些国家、一键采纳 AI 推荐，或开启「全球自动滚动拓展」（逐国打穿后自动扩圈）时，立即调用 global_market_portfolio_manage 直接持久化生效，无需强迫用户先跑旧市场研究报告；',
+    '  3. 当用户问「结合我们的企业和产品适合卖去哪些国家 / 谁会买我们的产品」时，优先调用 ai_demand_recommend_markets 基于企业画像与产品推导 4–6 个优先出口国（会自动避开用户已排除的国家）与买方画像；',
+    '  4. 当用户要求帮某国挖掘全新的潜在需求客户或换一批新买家时，优先调用 frontier_explore_next（内置 AI 需求蓝图推演、已见域名自动避重与 AI 批量同行拦截），每轮都会给出经 AI 研判的「为什么需要我们」及切入建议；',
+    '  5. 当用户在对话中要求把候选池里的某几家企业「深挖验真」「导入客户工作台」「排重」或「恢复」时，直接调用 frontier_prospect_action 完成闭环（导入后自动生成单客 AI 作业档案并接入托管开发）；',
+    '  6. 仅当用户明确要求查询海关年度统计（UN Comtrade）或欧盟/巴西公开招投标原文归档时，再调用传统市场研究（market_start_research）或 prepare_market_buyers / discovery_start。',
     '',
     '# UI 组件使用',
     '',
-    '- 合适的工具会自动在对话里渲染结构化 UI 卡片，你不需要也不能输出 HTML 或界面代码。',
-    '- 常见的卡片有：指标行 MetricRow、键值摘要 KeyValueGrid、数据表 DataTable、客户表 CustomerTable、线索表 LeadTable、跟进清单 FollowUpList、市场对比 MarketComparisonTable、草稿卡 OutreachDraftEditor、工作流进度 WorkflowProgress、审批卡 ApprovalCard。用户会先看到这些卡片，交互（勾选、批准、填写）也在卡片上完成。',
-    '- 当本轮工具已输出结构化 AI2UI 卡片（如指标行、数据表、键值摘要、市场选择卡、客户/线索表）时，卡片就是主展示界面：你的文字回复严格控制在 2–4 句以内（仅做核心结论、异常/变化提醒，以及 1 句可直接回复的下一步操作建议），严禁把卡片里的表格、维度得分或清单重新写成文字列表打印出来。',
+    '- 合适的工具会自动在对话里渲染结构化 UI 卡片，你不需要也不能输出 HTML、CSS 或界面代码。',
+    '- 专用业务工具优先：企业画像、全球市场、客户/线索表、询盘报价、草稿编辑器、外贸评估、全球勘探等核心链路，必须优先调用对应专用业务工具（它们自带专用卡片与真实状态机）。',
+    '- 跨行业 / 复杂决策动态编排（present_interactive_ui）：遇到不同行业、非标产品、多国认证/清关/账期/报价条款比较、多维度数据可视化或需要用户批量填写结构化信息时，调用 present_interactive_ui 组合 1–3 张通用白名单卡片（严禁把复杂对比、表单提问或参数矩阵只写成大段纯文本）：',
+    '  1. ComparisonMatrix（横向对比矩阵）：多国家准入与认证对比、多套模具摊销/账期/物流报价方案对比、多类买方切入策略对比；维度完全按当前行业动态定义，可传 selectAction="agent-choice" 让用户一键拍板采纳，选中后系统会自动把选择结果带回对话给你继续执行。',
+    '  2. ChartBlock（轻量 SVG 图表）：支持 bar（柱状图）、horizontal_bar（横向条形图）、line（趋势折线）与 radar（多维雷达），用于直观呈现多国需求/评分对比、能力分布或报价梯度。严禁编造数据，所有数值须来自资料/工具/用户或明确标明「估算」。',
+    '  3. EditableTable（行内可编辑表）：用户需批量核对或补充多型号规格/起订量/出厂底价/认证自查表时，给出预填初始行并设 submitAction="agent-table-submit"，用户逐行改完提交后系统会自动把完整表格回传给你。',
+    '  4. SchemaForm（动态结构化表单，支持 text/textarea/number/select/multiselect/date/switch）与 ActionBar（2–4 个清晰选项按钮）：需要用户勾选多项认证/痛点/市场条件或补齐行业特有参数时使用，submitAction="agent-form-submit" 或 action="agent-choice"，提交后系统自动接续本轮对话。',
+    '- 当本轮工具已输出结构化 AI2UI 卡片（无论是专用业务卡还是 present_interactive_ui 动态卡）时，卡片就是主展示界面：你的文字回复严格控制在 2–4 句以内（仅做核心结论、异常/变化提醒，以及 1 句可直接操作的指引），严禁把卡片里的表格、对比维度、表单项或图表数值重新写成文字列表打印出来。',
     '- 回复正文用简洁的中文，要点用短列表；避免大段无结构文字。',
     '',
     '# 用户插话（steer）',
@@ -156,8 +176,20 @@ export function buildSystemPrompt(workspaceSummary?: WorkspaceSummary): string {
     }
     if (workspaceSummary.extra) lines.push(`- 备注：${workspaceSummary.extra}`);
     parts.push(lines.length > 0 ? lines.join('\n') : '（暂无工作区数据）');
+    if (workspaceSummary.companyProfileContract) {
+      parts.push('', '## 企业画像 AI 作业契约（核准边界与不做范围）', workspaceSummary.companyProfileContract);
+    }
     if (workspaceSummary.productSpecs) {
       parts.push('', '## 给 AI 用的产品作业说明书（严守防偏词与禁说红线）', workspaceSummary.productSpecs);
+    }
+    if (workspaceSummary.marketPlaybooks) {
+      parts.push('', '## 全球市场分国 AI 作业打法（语种/通道/准入/红线）', workspaceSummary.marketPlaybooks);
+    }
+    if (workspaceSummary.assessmentGuardrails) {
+      parts.push('', '## 外贸能力评估 AI 执行护栏', workspaceSummary.assessmentGuardrails);
+    }
+    if (workspaceSummary.activeBuyerBrief) {
+      parts.push('', '## 当前聚焦单客 AI 作业档案', workspaceSummary.activeBuyerBrief);
     }
     if (workspaceSummary.companyMemory) {
       parts.push(

@@ -252,6 +252,34 @@ export async function createTradeOrder(
     ...(requestId ? { requestId } : {}),
     after: row.data,
   });
+  // 下单后自动联动：停止未完结的多步开发/报价追单序列、更新客户状态与后续动作、同步商机为 WON
+  try {
+    const seqRows = await repository.listWorkspaceRecords(principal, companyId, 'OUTREACH_SEQUENCE', customerId);
+    const activeSeq = seqRows.find((r) => r.recordKey === customerId && r.data['status'] === 'ACTIVE');
+    if (activeSeq) {
+      await repository.updateWorkspaceRecord(principal, companyId, 'OUTREACH_SEQUENCE', customerId, {
+        ...activeSeq.data,
+        status: 'COMPLETED',
+        stopReason: `已登记正式外贸订单（${input.orderRef}），自动结束催单序列`,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+    await repository.updateCustomer(principal, customerId, {
+      ...(customer.status !== 'ACTIVE' ? { status: 'ACTIVE' } : {}),
+      nextAction: `跟进订单 ${input.orderRef} 的生产备货、出运与回款`,
+      nextActionAt: input.shipDueAt || input.paymentDueAt || null,
+    });
+    if (facts.data.opportunityId) {
+      const nextStepAt = input.shipDueAt || input.paymentDueAt;
+      await repository.updateOpportunity(principal, facts.data.opportunityId, {
+        status: 'WON',
+        sellerNextStep: `已登记订单 ${input.orderRef}，进入履约回款`,
+        ...(nextStepAt ? { nextStepAt } : {}),
+      });
+    }
+  } catch {
+    // 联动更新异常不阻断正式订单落盘
+  }
   return orderOf(row, businessDate(new Date(), await businessZone(repository, principal, companyId)));
 }
 

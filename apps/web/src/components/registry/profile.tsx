@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
  * 企业画像域组件：CompanyProfileSummary / ClaimReviewList / EvidenceList。
  */
 import { CheckOutlined, CloseOutlined, LinkOutlined } from '@ant-design/icons';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { formatMaybeTime } from '../../utils/time';
 import { useUiAction } from './context';
 import { BlockShell, ConfidenceTag } from './shared';
@@ -106,6 +106,15 @@ function ClaimRow({ claim, interactive }: { claim: Claim; interactive: boolean }
   const [publishedTerm, setPublishedTerm] = useState(claim.publicSearchTerm ?? '');
   const [searchTerm, setSearchTerm] = useState(claim.publicSearchTerm ?? '');
   const [savingSearchTerm, setSavingSearchTerm] = useState(false);
+
+  useEffect(() => {
+    setLocalStatus(claim.status ?? 'pending');
+  }, [claim.status]);
+  useEffect(() => {
+    setPublishedTerm(claim.publicSearchTerm ?? '');
+    setSearchTerm(claim.publicSearchTerm ?? '');
+  }, [claim.publicSearchTerm]);
+
   const status = interactive ? localStatus : (claim.status ?? 'pending');
 
   const decide = async (decision: 'approved' | 'rejected') => {

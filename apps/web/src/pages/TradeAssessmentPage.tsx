@@ -7,7 +7,7 @@
  *   T1–T8 堵点与四川经信/商务政策适配、首单路径与 12 个月路线图、8 题快答一键升级及正式 PDF 报告导出。
  */
 import { DownloadOutlined, EditOutlined, ReloadOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
-import { App } from 'antd';
+import { App, Drawer } from 'antd';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
@@ -23,6 +23,7 @@ import { useWorkspace } from '../WorkspaceScope';
 import { apiRequest, getToken } from '../api/client';
 import { formatFullTime } from '../utils/time';
 import { PageShell } from './PageShell';
+import { AssessmentDirectivesPanel } from '../components/AssessmentDirectivesPanel';
 
 type AssessmentStateResponse = {
   latest: TradeCapabilityAssessment | null;
@@ -170,6 +171,7 @@ export function TradeAssessmentPage() {
   const [state, setState] = useState<AssessmentStateResponse | null>(null);
   const [selectedId, setSelectedId] = useState<string>('');
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [busy, setBusy] = useState<'run' | 'save' | 'export' | null>(null);
   const [showSupplement, setShowSupplement] = useState(false);
   const [indicatorFilter, setIndicatorFilter] = useState<'ALL' | 'EVIDENCE' | 'MISSING'>('ALL');
@@ -213,6 +215,7 @@ export function TradeAssessmentPage() {
       return;
     }
     setLoading(true);
+    setLoadError('');
     try {
       const res = await apiRequest<AssessmentStateResponse>(`/companies/${encodeURIComponent(companyId)}/trade-assessment`);
       setState(res);
@@ -221,7 +224,9 @@ export function TradeAssessmentPage() {
       }
       hydrateForm(res.supplement);
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '读取外贸能力评估失败');
+      const msg = err instanceof Error ? err.message : '读取外贸能力评估失败';
+      setLoadError(msg);
+      message.error(msg);
     } finally {
       setLoading(false);
     }
@@ -383,7 +388,7 @@ export function TradeAssessmentPage() {
       ) : null}
       {current ? (
         <button type="button" className="rg-btn" disabled={busy !== null} onClick={() => void exportFormalReport()}>
-          <DownloadOutlined /> {busy === 'export' ? '导出中…' : '导出《一企一档》PDF'}
+          <DownloadOutlined /> {busy === 'export' ? '导出中…' : '导出报告（可打印 PDF）'}
         </button>
       ) : null}
       {canWrite ? (
@@ -413,221 +418,229 @@ export function TradeAssessmentPage() {
         </div>
       ) : (
         <div className="ta-layout">
-          {/* 极简 8 题补充快答抽屉 */}
-          {showSupplement && canWrite ? (
-            <section className="hs-block ta-supplement-panel">
-              <div className="hs-block-head">
-                <div>
-                  <h2>补充快答（8 题 · 约 1 分钟升级为完整深度诊断）</h2>
-                  <p>企业画册与认证通常不含外贸实绩、海关备案、外贸团队与资金账期信息；勾选后立即重算六力得分并生成新版本《一企一档》。</p>
+          {/* 极简 8 题补充快答侧抽屉（独立吸顶/吸底，不再插入顶部打乱当前滚动位置） */}
+          <Drawer
+            open={showSupplement && canWrite}
+            title="补充快答（8 题 · 约 1 分钟升级为完整深度诊断）"
+            size="min(700px, 100vw)"
+            onClose={() => setShowSupplement(false)}
+            footer={
+              <div className="ta-drawer-footer">
+                <button type="submit" form="ta-supplement-form" className="rg-btn rg-btn-primary" disabled={busy !== null}>
+                  {busy === 'save' ? '正在重算升级…' : '保存快答并立即升级重算报告'}
+                </button>
+                <button type="button" className="rg-btn" onClick={() => setShowSupplement(false)}>
+                  取消
+                </button>
+              </div>
+            }
+          >
+            <p className="ta-supplement-intro">
+              企业画册与认证通常不含外贸实绩、海关备案、外贸团队与资金账期信息；勾选后立即重算六力得分并生成新版本《一企一档》。
+            </p>
+            <form id="ta-supplement-form" onSubmit={(e) => void saveSupplementAndRerun(e)}>
+              <div className="hs-form-grid">
+                <label className="hs-field">
+                  <span>1. 所属四川重点优势产业</span>
+                  <select
+                    value={form.industry ?? ''}
+                    onChange={(e) => {
+                      const val = (e.target.value || undefined) as SichuanIndustryCode | undefined;
+                      setForm((prev) => ({ ...prev, industry: val }));
+                      setSelectedIndustry(val ?? '');
+                    }}
+                  >
+                    <option value="">自动识别（按资料库内容匹配）</option>
+                    {Object.values(SICHUAN_INDUSTRY_PROFILES).map((p) => (
+                      <option key={p.code} value={p.code}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="hs-field">
+                  <span>2. 上年度外贸进出口实绩规模</span>
+                  <select
+                    value={form.annualExportBand ?? ''}
+                    onChange={(e) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        annualExportBand: (e.target.value || undefined) as TradeAssessmentSupplement['annualExportBand'],
+                      }))
+                    }
+                  >
+                    <option value="">请选择</option>
+                    {ANNUAL_EXPORT_OPTIONS.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="hs-field">
+                  <span>3. 进出口经营权与海关备案状态</span>
+                  <select
+                    value={form.customsAndLicense ?? ''}
+                    onChange={(e) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        customsAndLicense: (e.target.value || undefined) as TradeAssessmentSupplement['customsAndLicense'],
+                      }))
+                    }
+                  >
+                    <option value="">请选择</option>
+                    {CUSTOMS_OPTIONS.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="hs-field">
+                  <span>4. 外贸岗位与团队配置</span>
+                  <select
+                    value={form.tradeTeamSetup ?? ''}
+                    onChange={(e) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        tradeTeamSetup: (e.target.value || undefined) as TradeAssessmentSupplement['tradeTeamSetup'],
+                      }))
+                    }
+                  >
+                    <option value="">请选择</option>
+                    {TEAM_OPTIONS.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="hs-field">
+                  <span>5. 企业负责人出海意愿与战略承诺</span>
+                  <select
+                    value={form.leadershipCommitment ?? ''}
+                    onChange={(e) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        leadershipCommitment: (e.target.value || undefined) as TradeAssessmentSupplement['leadershipCommitment'],
+                      }))
+                    }
+                  >
+                    <option value="">请选择</option>
+                    {COMMITMENT_OPTIONS.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="hs-field">
+                  <span>6. 现有产能富余度与小单柔性</span>
+                  <select
+                    value={form.capacitySpare ?? ''}
+                    onChange={(e) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        capacitySpare: (e.target.value || undefined) as TradeAssessmentSupplement['capacitySpare'],
+                      }))
+                    }
+                  >
+                    <option value="">请选择</option>
+                    {CAPACITY_OPTIONS.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="hs-field">
+                  <span>7. 财务账期承受度与出口信保准备</span>
+                  <select
+                    value={form.financeRiskReadiness ?? ''}
+                    onChange={(e) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        financeRiskReadiness: (e.target.value || undefined) as TradeAssessmentSupplement['financeRiskReadiness'],
+                      }))
+                    }
+                  >
+                    <option value="">请选择</option>
+                    {FINANCE_OPTIONS.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="hs-field">
+                  <span>8. 出口管制与两用物项合规自检</span>
+                  <select
+                    value={form.exportControlRisk ?? ''}
+                    onChange={(e) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        exportControlRisk: (e.target.value || undefined) as TradeAssessmentSupplement['exportControlRisk'],
+                      }))
+                    }
+                  >
+                    <option value="">请选择</option>
+                    {CONTROL_OPTIONS.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              <div className="ta-honors-field">
+                <span className="ta-honors-label">企业梯度荣誉资质（可多选，衔接经信梯度培育体系）</span>
+                <div className="ta-honors-list">
+                  {ENTERPRISE_HONOR_OPTIONS.map((code) => {
+                    const active = (form.enterpriseHonors ?? []).includes(code);
+                    return (
+                      <button
+                        key={code}
+                        type="button"
+                        className={`hs-preset-btn${active ? ' active' : ''}`}
+                        onClick={() => toggleHonor(code)}
+                      >
+                        {ENTERPRISE_HONOR_LABELS[code]}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
-              <form onSubmit={(e) => void saveSupplementAndRerun(e)}>
-                <div className="hs-form-grid">
-                  <label className="hs-field">
-                    <span>1. 所属四川重点优势产业</span>
-                    <select
-                      value={form.industry ?? ''}
-                      onChange={(e) => {
-                        const val = (e.target.value || undefined) as SichuanIndustryCode | undefined;
-                        setForm((prev) => ({ ...prev, industry: val }));
-                        setSelectedIndustry(val ?? '');
-                      }}
-                    >
-                      <option value="">自动识别（按资料库内容匹配）</option>
-                      {Object.values(SICHUAN_INDUSTRY_PROFILES).map((p) => (
-                        <option key={p.code} value={p.code}>
-                          {p.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="hs-field">
-                    <span>2. 上年度外贸进出口实绩规模</span>
-                    <select
-                      value={form.annualExportBand ?? ''}
-                      onChange={(e) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          annualExportBand: (e.target.value || undefined) as TradeAssessmentSupplement['annualExportBand'],
-                        }))
-                      }
-                    >
-                      <option value="">请选择</option>
-                      {ANNUAL_EXPORT_OPTIONS.map((o) => (
-                        <option key={o.value} value={o.value}>
-                          {o.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="hs-field">
-                    <span>3. 进出口经营权与海关备案状态</span>
-                    <select
-                      value={form.customsAndLicense ?? ''}
-                      onChange={(e) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          customsAndLicense: (e.target.value || undefined) as TradeAssessmentSupplement['customsAndLicense'],
-                        }))
-                      }
-                    >
-                      <option value="">请选择</option>
-                      {CUSTOMS_OPTIONS.map((o) => (
-                        <option key={o.value} value={o.value}>
-                          {o.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="hs-field">
-                    <span>4. 外贸岗位与团队配置</span>
-                    <select
-                      value={form.tradeTeamSetup ?? ''}
-                      onChange={(e) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          tradeTeamSetup: (e.target.value || undefined) as TradeAssessmentSupplement['tradeTeamSetup'],
-                        }))
-                      }
-                    >
-                      <option value="">请选择</option>
-                      {TEAM_OPTIONS.map((o) => (
-                        <option key={o.value} value={o.value}>
-                          {o.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="hs-field">
-                    <span>5. 企业负责人出海意愿与战略承诺</span>
-                    <select
-                      value={form.leadershipCommitment ?? ''}
-                      onChange={(e) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          leadershipCommitment: (e.target.value || undefined) as TradeAssessmentSupplement['leadershipCommitment'],
-                        }))
-                      }
-                    >
-                      <option value="">请选择</option>
-                      {COMMITMENT_OPTIONS.map((o) => (
-                        <option key={o.value} value={o.value}>
-                          {o.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="hs-field">
-                    <span>6. 现有产能富余度与小单柔性</span>
-                    <select
-                      value={form.capacitySpare ?? ''}
-                      onChange={(e) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          capacitySpare: (e.target.value || undefined) as TradeAssessmentSupplement['capacitySpare'],
-                        }))
-                      }
-                    >
-                      <option value="">请选择</option>
-                      {CAPACITY_OPTIONS.map((o) => (
-                        <option key={o.value} value={o.value}>
-                          {o.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="hs-field">
-                    <span>7. 财务账期承受度与出口信保准备</span>
-                    <select
-                      value={form.financeRiskReadiness ?? ''}
-                      onChange={(e) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          financeRiskReadiness: (e.target.value || undefined) as TradeAssessmentSupplement['financeRiskReadiness'],
-                        }))
-                      }
-                    >
-                      <option value="">请选择</option>
-                      {FINANCE_OPTIONS.map((o) => (
-                        <option key={o.value} value={o.value}>
-                          {o.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="hs-field">
-                    <span>8. 出口管制与两用物项合规自检</span>
-                    <select
-                      value={form.exportControlRisk ?? ''}
-                      onChange={(e) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          exportControlRisk: (e.target.value || undefined) as TradeAssessmentSupplement['exportControlRisk'],
-                        }))
-                      }
-                    >
-                      <option value="">请选择</option>
-                      {CONTROL_OPTIONS.map((o) => (
-                        <option key={o.value} value={o.value}>
-                          {o.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
 
-                <div className="ta-honors-field">
-                  <span className="ta-honors-label">企业梯度荣誉资质（可多选，衔接经信梯度培育体系）</span>
-                  <div className="ta-honors-list">
-                    {ENTERPRISE_HONOR_OPTIONS.map((code) => {
-                      const active = (form.enterpriseHonors ?? []).includes(code);
-                      return (
-                        <button
-                          key={code}
-                          type="button"
-                          className={`hs-preset-btn${active ? ' active' : ''}`}
-                          onClick={() => toggleHonor(code)}
-                        >
-                          {ENTERPRISE_HONOR_LABELS[code]}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
+              <div className="hs-form-grid ta-extra-grid">
+                <label className="hs-field">
+                  <span>已持有或办理中的国际认证（选填，如 CE / UL / IEC / FDA）</span>
+                  <input
+                    value={form.certificationsNote ?? ''}
+                    placeholder="例如：ISO 9001、IEC 60383 型式试验报告，计划申请 CE"
+                    onChange={(e) => setForm((prev) => ({ ...prev, certificationsNote: e.target.value }))}
+                  />
+                </label>
+                <label className="hs-field">
+                  <span>其他出海诉求或约束补充（选填）</span>
+                  <input
+                    value={form.extraNote ?? ''}
+                    placeholder="例如：希望优先开拓东南亚和拉美电力总包客户"
+                    onChange={(e) => setForm((prev) => ({ ...prev, extraNote: e.target.value }))}
+                  />
+                </label>
+              </div>
+            </form>
+          </Drawer>
 
-                <div className="hs-form-grid" style={{ marginTop: 12 }}>
-                  <label className="hs-field">
-                    <span>已持有或办理中的国际认证（选填，如 CE / UL / IEC / FDA）</span>
-                    <input
-                      value={form.certificationsNote ?? ''}
-                      placeholder="例如：ISO 9001、IEC 60383 型式试验报告，计划申请 CE"
-                      onChange={(e) => setForm((prev) => ({ ...prev, certificationsNote: e.target.value }))}
-                    />
-                  </label>
-                  <label className="hs-field">
-                    <span>其他出海诉求或约束补充（选填）</span>
-                    <input
-                      value={form.extraNote ?? ''}
-                      placeholder="例如：希望优先开拓东南亚和拉美电力总包客户"
-                      onChange={(e) => setForm((prev) => ({ ...prev, extraNote: e.target.value }))}
-                    />
-                  </label>
-                </div>
-
-                <div className="hs-footer">
-                  <button type="submit" className="rg-btn rg-btn-primary" disabled={busy !== null}>
-                    {busy === 'save' ? '正在重算升级…' : '保存快答并立即升级重算报告'}
-                  </button>
-                  <button type="button" className="rg-btn" onClick={() => setShowSupplement(false)}>
-                    取消
-                  </button>
-                </div>
-              </form>
-            </section>
-          ) : null}
-
-          {!current ? (
+          {loadError && !current ? (
+            <div className="page-error">
+              <p>{loadError}</p>
+              <button type="button" className="rg-btn rg-btn-sm" onClick={() => void load()}>
+                重试加载
+              </button>
+            </div>
+          ) : !current ? (
             <section className="hs-block ta-empty-card">
               <SafetyCertificateOutlined className="ta-empty-icon" />
               <h2>尚未生成《企业外贸能力诊断报告》</h2>
@@ -709,7 +722,7 @@ export function TradeAssessmentPage() {
                 </div>
               ) : null}
 
-              {/* 一、总评印章 + 三层递进结论 */}
+              {/* 一、总评印章 + 三层递进结论（首屏直达） */}
               <section className="hs-block ta-hero-block">
                 <div className={`ta-grade-seal${current.redlineTriggered ? ' ta-grade-seal-red' : ''}`}>
                   <span className="ta-grade-code">{current.grade} 类</span>
@@ -762,6 +775,15 @@ export function TradeAssessmentPage() {
                   </div>
                 </div>
               </section>
+
+              {/* 给 AI 用的外贸评估执行护栏（默认紧凑摘要条，点击可展开明细或编辑锁定） */}
+              <AssessmentDirectivesPanel
+                companyId={companyId}
+                canWrite={canWrite}
+                hasSupplement={Boolean(current.supplementSnapshot)}
+                versionKey={current.version}
+                defaultCollapsed
+              />
 
               {/* 二、六力模型雷达图 + 六维评分表 */}
               <section className="hs-block">

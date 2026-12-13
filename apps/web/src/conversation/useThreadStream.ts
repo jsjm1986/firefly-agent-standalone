@@ -129,33 +129,37 @@ export function useThreadStream(threadId: string | null, reloadNonce = 0) {
       }
     };
 
-    const openEvents = () => {
+    const openEvents = (initialLastEventId: number) => {
       if (cancelled) return;
-      sse = connectSse(`/v1/threads/${encodeURIComponent(threadId)}/stream`, {
-        onEvent: (payload) => {
-          if (generationRef.current !== generation) return;
-          if (!isRecord(payload) || typeof payload.type !== 'string') return;
-          if (resyncing) {
-            queuedEvents.push(payload);
-            return;
-          }
-          setStream((previous) => applyAgentEvent(previous, payload as never));
+      sse = connectSse(
+        `/v1/threads/${encodeURIComponent(threadId)}/stream`,
+        {
+          onEvent: (payload) => {
+            if (generationRef.current !== generation) return;
+            if (!isRecord(payload) || typeof payload.type !== 'string') return;
+            if (resyncing) {
+              queuedEvents.push(payload);
+              return;
+            }
+            setStream((previous) => applyAgentEvent(previous, payload as never));
+          },
+          onOpen: () => {
+            if (generationRef.current !== generation) return;
+            setNotice('');
+            if (interruptedOnce) void resync();
+          },
+          onInterrupted: () => {
+            if (generationRef.current !== generation) return;
+            interruptedOnce = true;
+            setNotice('实时连接中断，正在重连…');
+          },
+          onClose: (reason) => {
+            if (generationRef.current !== generation) return;
+            setNotice(reason);
+          },
         },
-        onOpen: () => {
-          if (generationRef.current !== generation) return;
-          setNotice('');
-          if (interruptedOnce) void resync();
-        },
-        onInterrupted: () => {
-          if (generationRef.current !== generation) return;
-          interruptedOnce = true;
-          setNotice('实时连接中断，正在重连…');
-        },
-        onClose: (reason) => {
-          if (generationRef.current !== generation) return;
-          setNotice(reason);
-        },
-      });
+        { initialLastEventId },
+      );
       sseRef.current = sse;
     };
 
@@ -164,9 +168,10 @@ export function useThreadStream(threadId: string | null, reloadNonce = 0) {
         const detail = await apiRequest<ThreadDetail | ThreadEvent[]>(`/threads/${encodeURIComponent(threadId)}/events`);
         if (cancelled || generationRef.current !== generation) return;
         const events = parseThreadEvents(detail);
+        const maxSeq = events.reduce((max, ev) => (ev.seq > max ? ev.seq : max), 0);
         setStream(applyHistoryEvents(events));
         setPhase('ready');
-        openEvents();
+        openEvents(maxSeq);
       } catch (cause) {
         if (cancelled || generationRef.current !== generation) return;
         setPhase('error');

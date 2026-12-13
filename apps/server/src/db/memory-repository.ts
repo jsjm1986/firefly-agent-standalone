@@ -596,19 +596,41 @@ export class MemoryRepository implements Repository {
       createdAt: now(),
     };
     this.profiles.set(profile.id, profile);
+    const seenLockedIds = new Set<string>();
     const claims: Claim[] = input.claims.map((item) => {
       const reviewed = inheritedReview(prior, item);
+      if (reviewed?.locked) seenLockedIds.add(reviewed.id);
       return {
         ...item,
         id: randomUUID(),
         tenantId: principal.tenantId,
         companyId: input.companyId,
         profileVersionId: profile.id,
+        category: reviewed?.locked ? reviewed.category : item.category,
+        claimText: reviewed?.locked ? reviewed.claimText : item.claimText,
+        sensitive: reviewed?.locked ? reviewed.sensitive : item.sensitive,
+        ...(reviewed?.locked && reviewed.product ? { product: reviewed.product } : {}),
+        locked: Boolean(reviewed?.locked),
         status: reviewed?.status ?? 'PENDING',
         ...(reviewed ? { inheritedFrom: reviewed.id } : {}),
         createdAt: now(),
       };
     });
+    const carriedKeys = new Set<string>();
+    for (const prev of prior) {
+      if (!prev.locked || prev.status !== 'APPROVED' || seenLockedIds.has(prev.id)) continue;
+      const dedupeKey = `${prev.category}|${prev.product ?? ''}|${prev.claimText}`;
+      if (carriedKeys.has(dedupeKey)) continue;
+      carriedKeys.add(dedupeKey);
+      claims.push({
+        ...prev,
+        id: randomUUID(),
+        profileVersionId: profile.id,
+        inheritedFrom: prev.id,
+        locked: true,
+        createdAt: now(),
+      });
+    }
     claims.forEach((claim) => this.claims.set(claim.id, claim));
     return { profile, claims };
   }
@@ -665,6 +687,31 @@ export class MemoryRepository implements Repository {
       decidedBy: principal.userId,
       decidedAt: now(),
     });
+    return updated;
+  }
+
+  async updateClaim(
+    principal: Principal,
+    companyId: string,
+    claimId: string,
+    patch: import('./types.js').UpdateClaimInput,
+  ): Promise<Claim | null> {
+    const existing = this.claims.get(claimId);
+    if (!existing || existing.tenantId !== principal.tenantId || existing.companyId !== companyId) return null;
+    if (existing.status === 'SUPERSEDED') throw new AppError(409, 'CLAIM_SUPERSEDED', '该事实已由后续批准的版本替代');
+    const updated: Claim = {
+      ...existing,
+      ...(patch.claimText !== undefined ? { claimText: patch.claimText.trim() } : {}),
+      ...(patch.category !== undefined ? { category: patch.category.trim() } : {}),
+      ...(patch.sensitive !== undefined ? { sensitive: patch.sensitive } : {}),
+      ...(patch.locked !== undefined ? { locked: patch.locked } : {}),
+      ...(patch.status !== undefined ? { status: patch.status } : {}),
+    };
+    if (patch.product !== undefined) {
+      if (patch.product?.trim()) updated.product = patch.product.trim();
+      else delete updated.product;
+    }
+    this.claims.set(claimId, updated);
     return updated;
   }
 

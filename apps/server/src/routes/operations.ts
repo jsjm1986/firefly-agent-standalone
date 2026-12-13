@@ -1,4 +1,5 @@
 import { researchProgress } from '../workflows/business-state.js';
+import { getGlobalMarketPortfolio } from '../workflows/global-market-portfolio.js';
 /**
  * 确定性运营端点（P1）：开发会话、套餐/订单、安玻案例准备、十步旅程聚合。
  * 路径语义对齐旧系统 routes/auth.js、billing.js、workspace-desk.js、companies.js。
@@ -108,32 +109,55 @@ export async function registerOperationRoutes(app: FastifyInstance, context: Ope
       repository.getLatestReviewSnapshot(request.user, companyId),
     ]);
     const claims = profile ? await repository.listClaims(request.user, profile.id) : [];
-    const progress = await researchProgress(repository, request.user, companyId);
+    const [progress, marketPortfolio] = await Promise.all([
+      researchProgress(repository, request.user, companyId),
+      getGlobalMarketPortfolio(repository, request.user, companyId).catch(() => null),
+    ]);
+    const portfolioActive = (marketPortfolio?.entries ?? []).filter((e) => e.status === 'ACTIVE');
+    const portfolioGlobalAuto = marketPortfolio?.rolloutMode === 'GLOBAL_AUTO';
     const market = progress.markets.find((m) => m.active.length) ?? progress.markets[0];
-    const marketDetail = !market
-      ? '等待研究'
-      : market.active.length
-        ? '已确认 ' + market.active.join('、')
-        : market.eligible.length
-          ? '已有可比较市场，请确认开发范围'
-          : market.countries.map((row) => row.code + ' ' + row.reason).join('，') || '已有报告，需补充市场证据';
+    const marketDetail = portfolioGlobalAuto
+      ? portfolioActive.length
+        ? `全球自动滚动拓展 · 当前重点 ${portfolioActive
+            .slice(0, 4)
+            .map((e) => e.countryNameZh)
+            .join('、')}`
+        : '已开启全球自动滚动拓展'
+      : portfolioActive.length
+        ? `已选定 ${portfolioActive
+            .slice(0, 4)
+            .map((e) => e.countryNameZh)
+            .join('、')}${portfolioActive.length > 4 ? ` 等 ${portfolioActive.length} 国` : ''}`
+        : !market
+          ? '等待研究或自由添加目标国'
+          : market.active.length
+            ? '已确认 ' + market.active.join('、')
+            : market.eligible.length
+              ? '已有可比较市场，请确认开发范围'
+              : market.countries.map((row) => row.code + ' ' + row.reason).join('，') || '已有报告，需补充市场证据';
     const approvedClaimCount = claims.filter((claim) => claim.status === 'APPROVED').length;
-    const outreachDrafts = (
-      await Promise.all(customers.map((customer) => repository.listOutreachDrafts(request.user, customer.id)))
-    ).flat();
+    const outreachDrafts: Awaited<ReturnType<Repository['listOutreachDrafts']>> = [];
+    for (let i = 0; i < customers.length; i += 6) {
+      const batch = customers.slice(i, i + 6);
+      const chunks = await Promise.all(batch.map((customer) => repository.listOutreachDrafts(request.user, customer.id)));
+      for (const rows of chunks) outreachDrafts.push(...rows);
+    }
     const executedOutreachCount = outreachDrafts.filter((draft) => draft.status === 'EXECUTED').length;
     const inboundConversationCount = conversations.filter((conversation) => conversation.latestInboundAt !== null).length;
     const activeCountries = new Map(progress.markets.filter((m) => m.active.length).map((m) => [m.reportId, new Set(m.active)]));
     const activeJobs = discoveryJobs.filter((job) => job.status === 'COMPLETED' && activeCountries.has(job.marketAnalysisId));
-    const discoveryCount = (
-      await Promise.all(
-        activeJobs.map(async (job) => {
+    let discoveryCount = 0;
+    for (let i = 0; i < activeJobs.length; i += 6) {
+      const batch = activeJobs.slice(i, i + 6);
+      const counts = await Promise.all(
+        batch.map(async (job) => {
           const countries = activeCountries.get(job.marketAnalysisId)!;
           const leads = await repository.listDiscoveryLeads(request.user, job.id);
           return leads.filter((lead) => countries.has(lead.countryCode)).length;
         }),
-      )
-    ).reduce((total, count) => total + count, 0);
+      );
+      discoveryCount += counts.reduce((total, count) => total + count, 0);
+    }
     const steps = addJourneyState([
       { code: 'LOGIN', label: '登录', view: 'profile', completed: true, count: 1, detail: '租户身份已验证' },
       {
@@ -148,8 +172,8 @@ export async function registerOperationRoutes(app: FastifyInstance, context: Ope
         code: 'MARKET',
         label: '市场分析',
         view: 'market',
-        completed: progress.marketReady,
-        count: progress.markets.length,
+        completed: progress.marketReady || portfolioActive.length > 0 || portfolioGlobalAuto,
+        count: Math.max(progress.markets.length, portfolioActive.length),
         detail: marketDetail,
       },
       {

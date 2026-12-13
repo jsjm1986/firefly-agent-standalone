@@ -15,6 +15,7 @@ import {
   useFactsForProduct,
 } from './profile-readiness.js';
 import { getLatestTradeAssessmentSummary } from './trade-assessment.js';
+import { getGlobalMarketPortfolio } from './global-market-portfolio.js';
 
 const obj = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
@@ -37,6 +38,7 @@ export async function enterpriseBrief(repo: Repository, p: Principal, companyId:
     gaps,
     { blocked },
     assessment,
+    marketPortfolio,
   ] = await Promise.all([
     researchState(repo, p, companyId),
     repo.listSourceIndex(p, companyId),
@@ -48,6 +50,7 @@ export async function enterpriseBrief(repo: Repository, p: Principal, companyId:
     repo.listWorkspaceRecords(p, companyId, 'PROFILE_GAP'),
     contactPolicies(repo, p, companyId),
     getLatestTradeAssessmentSummary(repo, p, companyId).catch(() => null),
+    getGlobalMarketPortfolio(repo, p, companyId).catch(() => null),
   ]);
   const sources = new Map(index.filter(enterpriseSource).map((s) => [s.id, s.title]));
   const backed = facts.filter((f) => hasFactSource(f) && sources.has(f.evidenceSourceId!));
@@ -180,6 +183,26 @@ export async function enterpriseBrief(repo: Repository, p: Principal, companyId:
       boundaries: scopeList(body['communicationBoundaries']).slice(0, 5),
     },
     assessment,
+    ...(marketPortfolio
+      ? {
+          marketPortfolio: {
+            rolloutMode: marketPortfolio.rolloutMode,
+            focusRegions: marketPortfolio.focusRegions,
+            activeCount: marketPortfolio.entries.filter((e) => e.status === 'ACTIVE').length,
+            pausedCount: marketPortfolio.entries.filter((e) => e.status === 'PAUSED').length,
+            excludedCount: marketPortfolio.entries.filter((e) => e.status === 'EXCLUDED').length,
+            activeCountries: marketPortfolio.entries
+              .filter((e) => e.status === 'ACTIVE')
+              .slice(0, 12)
+              .map((e) => ({
+                code: e.countryCode,
+                name: e.countryNameZh,
+                priority: e.priority,
+                source: e.source,
+              })),
+          },
+        }
+      : {}),
   };
 }
 

@@ -106,7 +106,7 @@ function formatCountryLabel(raw: string): string {
 }
 
 const NEGATED_CONTROL_RE =
-  /(?:不涉及|非|无|不含|未涉及|不存在|不属于|并非|免于|无涉|not\s+subject\s+to|not\s+involved\s+in|no\s+|non[-\s]?)(?:[^\n。；;，,!！]{0,16})(?:军工|导弹|核材料|两用物项|出口管制|制裁清单|涉军|restricted\s+military)/gi;
+  /(?:(?:不涉及|非|无|不含|未涉及|不存在|不属于|并非|免于|无涉|遵守|符合|通过|已完成|not\s+subject\s+to|not\s+involved\s+in|no\s+|non[-\s]?|compliant\s+with|compliance\s+with)(?:[^\n。；;，,!！]{0,16})(?:军工|导弹|核材料|两用物项|出口管制|制裁清单|涉军|restricted\s+military|export\s+control)|(?:出口管制|两用物项)(?:合规(?:自查|审查|管理|声明)?|核查通过))/gi;
 
 const EXPORT_TRACK_RECORD_RE =
   /(?:已?出口(?:至|到|过)|远销(?:至|到)?|销往(?:海外|欧美|东南亚|拉美|中东|非洲)|海外(?:供货|交付|中标|装机|运行|工程业绩)|出口业绩|出口实绩|exported\s+to|overseas\s+(?:delivery|deliveries|track\s+record|projects?\s+completed))/i;
@@ -684,11 +684,18 @@ export function computeTradeCapabilityAssessment(args: {
   });
 
   const totalScore = clampScore(dimensions.reduce((sum, d) => sum + d.weightedScore, 0));
-  // 若企业在 8 题补充快答中明确勾选 exportControlRisk === 'NONE'，防止 LLM 误读否定句（「不涉及两用物项」）而误触红线
+  // 若企业在 8 题补充快答中明确勾选 exportControlRisk === 'NONE' 或 'CONTROLLED'，以显式声明为准；
+  // 否则若 LLM 深度通读全文并明确给出了布尔判定（如识别「出口管制合规声明」并非涉军违禁），优先采信 LLM 语义判定。
   const redlineTriggered =
-    supplement?.exportControlRisk === 'NONE' ? false : Boolean(base.redlineTriggered || llmOverlay?.redlineTriggered);
+    supplement?.exportControlRisk === 'NONE'
+      ? false
+      : supplement?.exportControlRisk === 'CONTROLLED'
+        ? true
+        : typeof llmOverlay?.redlineTriggered === 'boolean'
+          ? llmOverlay.redlineTriggered
+          : Boolean(base.redlineTriggered);
   const redlineReason = redlineTriggered
-    ? (base.redlineReason ?? llmOverlay?.redlineReason ?? '命中合规一票否决警示，请优先完成出口管制与目标国法规核查。')
+    ? (llmOverlay?.redlineReason ?? base.redlineReason ?? '命中合规一票否决警示，请优先完成出口管制与目标国法规核查。')
     : null;
 
   let grade: AssessmentGrade = totalScore >= 80 ? 'A' : totalScore >= 61 ? 'B' : totalScore >= 41 ? 'C' : 'D';

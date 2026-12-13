@@ -156,8 +156,8 @@ function mergeMemoryItems(
 
     if (dupIndex >= 0) {
       const prior = next[dupIndex]!;
-      // 用户显式记住的优先级高于自动提炼；长度更完整或来源更高时原地更新。
-      const keepPrior = prior.source === 'user' && raw.source !== 'user' && prior.content.length >= content.length;
+      // 用户显式记住的条目严禁被 flush/dream 自动覆盖（无论新提取是否更长）；仅允许用户亲自更新。
+      const keepPrior = prior.source === 'user' && raw.source !== 'user';
       if (!keepPrior) {
         next[dupIndex] = {
           ...prior,
@@ -228,6 +228,46 @@ export async function saveCompanyMemoryItem(
   };
 }
 
+export async function updateCompanyMemoryItem(
+  repo: Repository,
+  principal: Principal,
+  companyId: string,
+  itemId: string,
+  patch: { category?: CompanyMemoryCategory; content?: string },
+): Promise<{ item: CompanyMemoryItem | null; snapshot: CompanyMemorySnapshot }> {
+  const current = await getCompanyMemory(repo, principal, companyId);
+  const index = current.items.findIndex((item) => item.id === itemId);
+  if (index < 0) return { item: null, snapshot: current };
+  const prior = current.items[index]!;
+  const content = patch.content !== undefined ? sanitizeContent(patch.content) : prior.content;
+  if (!isSafeMemoryText(content)) {
+    return { item: null, snapshot: current };
+  }
+  const updated: CompanyMemoryItem = {
+    ...prior,
+    category: patch.category ?? prior.category,
+    content,
+    source: 'user',
+    updatedAt: new Date().toISOString(),
+  };
+  const next = [...current.items];
+  next[index] = updated;
+  const saved = await repo.updateWorkspaceRecord(principal, companyId, COMPANY_MEMORY_KIND, COMPANY_MEMORY_KEY, {
+    items: next,
+    lastDreamAt: current.lastDreamAt,
+  });
+  await repo.appendAudit(principal, {
+    action: 'COMPANY_MEMORY_UPDATED',
+    entityType: 'company',
+    entityId: companyId,
+    after: { itemId, category: updated.category, content: updated.content.slice(0, 80) },
+  });
+  return {
+    item: updated,
+    snapshot: { items: next, lastDreamAt: current.lastDreamAt, updatedAt: saved.updatedAt },
+  };
+}
+
 export async function deleteCompanyMemoryItem(
   repo: Repository,
   principal: Principal,
@@ -255,10 +295,18 @@ export async function deleteCompanyMemoryItem(
   };
 }
 
-/** 渲染为注入 System Prompt / 托管拟稿的紧凑中文记忆块（严格 <= 900 字）。 */
-export function formatCompanyMemoryForPrompt(snapshot: CompanyMemorySnapshot): string {
-  if (!snapshot.items.length) return '';
+export function getCompanyMemoryPromptInfo(snapshot: CompanyMemorySnapshot): {
+  text: string;
+  charCount: number;
+  maxChars: number;
+  includedIds: string[];
+  truncatedCount: number;
+} {
+  if (!snapshot.items.length) {
+    return { text: '', charCount: 0, maxChars: MAX_PROMPT_CHARS, includedIds: [], truncatedCount: 0 };
+  }
   const lines: string[] = [];
+  const includedIds: string[] = [];
   let charCount = 0;
 
   for (const cat of COMPANY_MEMORY_CATEGORIES) {
@@ -273,10 +321,23 @@ export function formatCompanyMemoryForPrompt(snapshot: CompanyMemorySnapshot): s
       const line = `- ${item.content}`;
       if (charCount + line.length + 1 > MAX_PROMPT_CHARS) break;
       lines.push(line);
+      includedIds.push(item.id);
       charCount += line.length + 1;
     }
   }
-  return lines.join('\n');
+  const text = lines.join('\n');
+  return {
+    text,
+    charCount: text.length,
+    maxChars: MAX_PROMPT_CHARS,
+    includedIds,
+    truncatedCount: Math.max(0, snapshot.items.length - includedIds.length),
+  };
+}
+
+/** 渲染为注入 System Prompt / 托管拟稿的紧凑中文记忆块（严格 <= 900 字）。 */
+export function formatCompanyMemoryForPrompt(snapshot: CompanyMemorySnapshot): string {
+  return getCompanyMemoryPromptInfo(snapshot).text;
 }
 
 /** 确定性偏好提取器：捕获用户明确表达的长期约束、偏好与红线（不依赖 LLM 也能可靠工作）。 */

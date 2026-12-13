@@ -2,6 +2,7 @@
  * 全自动外贸托管（Autopilot）前后端共享契约与 Zod Schema。
  */
 import { z } from 'zod';
+import type { FullAutoReadiness } from './ai-dossiers.js';
 
 /** 托管自治模式：稳健批示（每日一键放行） / 全自动外发（命中红线仍拦截）。 */
 export const AUTOPILOT_MODES = ['SUPERVISED_BATCH', 'FULL_AUTOPILOT'] as const;
@@ -47,6 +48,18 @@ export const autopilotPolicySchema = z.object({
   autoFollowUpPostQuote: z.boolean().default(true),
   /** 陌生买家主动来询盘自动建档并秒推老板提醒。 */
   autoCaptureColdRfq: z.boolean().default(true),
+  /** 是否在后台巡检中按分层周期自动刷新过期潜在客户的权威情报档案（T1-T4）。 */
+  autoRefreshCustomerIntel: z.boolean().default(true),
+  /** 每日后台自动刷新客户权威档案上限（防外网限流）。 */
+  dailyIntelRefreshCap: z.number().int().min(0).max(50).default(10),
+  /** 客户权威档案分层自动保鲜天数：VIP/跟进中、待开发、休眠客户。 */
+  intelCadenceDays: z
+    .object({
+      vip: z.number().int().min(1).max(30).default(7),
+      active: z.number().int().min(1).max(60).default(14),
+      dormant: z.number().int().min(7).max(180).default(30),
+    })
+    .default({ vip: 7, active: 14, dormant: 30 }),
   /** 邮箱健康熔断状态（只读系统维护，人工可在邮箱页重置）。 */
   circuitOpen: z.boolean().optional(),
   circuitReason: z.string().max(400).optional(),
@@ -305,6 +318,10 @@ export type AutopilotDashboard = {
   lastCycle: AutopilotCycleSummary | null;
   notificationConfigured: boolean;
   priceCatalogCount: number;
+  /** 外贸能力评估建议的产能日发上限（若低于策略上限会自动封顶）。 */
+  assessmentDailyCap?: number | null;
+  /** 半自动 / 全自动就绪度体检与跨档案冲突清单。 */
+  autonomyReadiness?: FullAutoReadiness;
 };
 
 export const quickConfirmProfileSchema = z.object({

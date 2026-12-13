@@ -1,4 +1,4 @@
-import { quotationUrl } from '../WorkspaceScope';
+import { quotationUrl, useWorkspace } from '../WorkspaceScope';
 /**
  * 报价构建器（/quotation 与 /quotation/:id）。
  *
@@ -11,11 +11,11 @@ import { quotationUrl } from '../WorkspaceScope';
  * 路由说明：/quotation 为构建器（含版本列表），/quotation/:id 为版本详情 + 单证。
  * 深链参数：?customerId= 预选客户；?from=<versionId> 复制既有版本为新报价；?company= 指定企业。
  */
-import { Alert, Button, Select } from 'antd';
+import { Alert, Button, Drawer, Select } from 'antd';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import type { AutopilotApprovalItem, PriceCatalogItem } from '@firefly/shared';
-import { ApiError, apiRequest, getToken } from '../api/client';
+import { ApiError, apiRequest } from '../api/client';
 import { asArray, asString, isRecord, pick } from '../utils/parse';
 import { formatFullTime } from '../utils/time';
 import { CalculatePanel } from '../quotation/CalculatePanel';
@@ -33,6 +33,7 @@ import type {
 } from '../quotation/types';
 import { PageShell } from './PageShell';
 import { AssessmentLinkageNote } from '../components/AssessmentLinkageNote';
+import { BuyerAiBriefPanel } from '../components/BuyerAiBriefPanel';
 
 /* ---------- 解析工具 ---------- */
 
@@ -53,18 +54,6 @@ function parseCustomers(payload: unknown): CustomerLite[] {
     });
   }
   return customers;
-}
-
-function roleFromToken(): string {
-  try {
-    const token = getToken();
-    const part = token?.split('.')[1];
-    if (!part) return '';
-    const payload: unknown = JSON.parse(atob(part.replace(/-/g, '+').replace(/_/g, '/')));
-    return isRecord(payload) ? asString(payload.role) : '';
-  } catch {
-    return '';
-  }
 }
 
 type WorkspaceState =
@@ -98,6 +87,9 @@ function BuilderView({
   const [versions, setVersions] = useState<QuoteVersionSummary[]>([]);
   const [catalog, setCatalog] = useState<PriceCatalogItem[]>([]);
   const [prefillBanner, setPrefillBanner] = useState('');
+  const [versionsDrawerOpen, setVersionsDrawerOpen] = useState(false);
+  const [briefDrawerOpen, setBriefDrawerOpen] = useState(false);
+  const [aiPrefilling, setAiPrefilling] = useState(false);
   const [quote, setQuote] = useState<QuoteInput | null>(null);
   const [copiedOpportunityId, setCopiedOpportunityId] = useState('');
   const [calculation, setCalculation] = useState<QuoteEvaluation | null>(null);
@@ -113,10 +105,8 @@ function BuilderView({
   const idempotencyKeyRef = useRef<string>(crypto.randomUUID());
   const initKeyRef = useRef('');
 
-  const canWrite = (() => {
-    const role = roleFromToken();
-    return role ? ['OWNER', 'ADMIN', 'OPERATOR'].includes(role) : true;
-  })();
+  const { role } = useWorkspace();
+  const canWrite = role ? ['OWNER', 'ADMIN', 'OPERATOR'].includes(role) : true;
 
   const customerIdParam = searchParams.get('customerId') ?? '';
   const opportunityId = searchParams.get('opportunityId') || copiedOpportunityId;
@@ -264,6 +254,25 @@ function BuilderView({
     applyQuote(next, true);
   };
 
+  const runAiPrefillFromCustomer = async (): Promise<void> => {
+    if (!quote?.customerId || aiPrefilling) return;
+    setAiPrefilling(true);
+    try {
+      const res = await apiRequest<{ prefill: { input: QuoteInput }; message?: string }>(
+        `/companies/${encodeURIComponent(companyId)}/customers/${encodeURIComponent(quote.customerId)}/quote-prefill`,
+        { method: 'POST', body: {} },
+      );
+      if (res.prefill?.input) {
+        applyQuote({ ...res.prefill.input, customerId: quote.customerId }, true);
+        setPrefillBanner(res.message || '已结合单客 AI 作业档案、客户询盘与市场商务护栏自动预填报价。');
+      }
+    } catch (cause) {
+      setPrefillBanner(cause instanceof Error ? cause.message : 'AI 预填失败，请检查价目表或单客产品绑定');
+    } finally {
+      setAiPrefilling(false);
+    }
+  };
+
   /** 应用新报价内容：编辑入口统一走这里（幂等键同步轮换）。 */
   function applyQuote(next: QuoteInput, markEdited = true): void {
     idempotencyKeyRef.current = crypto.randomUUID();
@@ -402,36 +411,37 @@ function BuilderView({
     );
   }
 
+  const latestVersion = versions[0];
+
   return (
     <div className="quote-builder">
       <AssessmentLinkageNote companyId={companyId} target="quotationHint" />
-      {/* ---- 已保存版本 ---- */}
-      <section className="quote-section quote-versions-section">
-        <h3>已保存报价（{versions.length}）</h3>
+      {/* ---- 已保存版本单行摘要（点击抽屉浏览全部，不再以滚框埋压下方报价编辑器） ---- */}
+      <div className="quote-versions-strip">
+        <div className="quote-versions-strip-info">
+          <strong>已保存报价（{versions.length}）</strong>
+          {latestVersion ? (
+            <span>
+              最新 V{latestVersion.revision} · {latestVersion.customer?.name || '未命名客户'} · {latestVersion.term}{' '}
+              {latestVersion.currency} {latestVersion.total ?? '—'}（{formatFullTime(latestVersion.createdAt)}）
+            </span>
+          ) : (
+            <span>暂无已保存报价；下方保存后会自动生成不可变版本并生成 5 类外贸单证。</span>
+          )}
+        </div>
         {versions.length > 0 ? (
-          <ul className="quote-versions">
-            {versions.map((item) => (
-              <li key={item.id}>
-                <button type="button" className="quote-version-link" onClick={() => navigate(quotationUrl(companyId, item.id))}>
-                  <span className="quote-version-num">V{item.revision}</span>
-                  <div className="quote-version-main">
-                    <p>{item.customer?.name || '未命名客户'}</p>
-                    <small>
-                      {item.term} · {formatFullTime(item.createdAt)}
-                      {item.simulation ? ' · 演练' : ''}
-                    </small>
-                  </div>
-                  <b className="quote-version-total">
-                    {item.currency} {item.total ?? '—'} ›
-                  </b>
-                </button>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <div className="rg-empty">还没有保存过报价。每次保存会生成新版本，之前的报价仍可查看。</div>
-        )}
-      </section>
+          <div className="quote-builder-bar-actions">
+            {latestVersion ? (
+              <Button size="small" onClick={() => navigate(quotationUrl(companyId, latestVersion.id))}>
+                查看最新 V{latestVersion.revision}
+              </Button>
+            ) : null}
+            <Button size="small" onClick={() => setVersionsDrawerOpen(true)}>
+              全部历史版本（{versions.length}）
+            </Button>
+          </div>
+        ) : null}
+      </div>
 
       {/* ---- 构建器工具行 ---- */}
       <div className="quote-builder-bar">
@@ -448,6 +458,16 @@ function BuilderView({
           )}
         </div>
         <div className="quote-builder-bar-actions">
+          {selectedCustomer && !selectedCustomer.exercise ? (
+            <Button size="small" onClick={() => setBriefDrawerOpen(true)}>
+              客户 AI 档案与报价约束
+            </Button>
+          ) : null}
+          {selectedCustomer && !selectedCustomer.exercise && canWrite ? (
+            <Button size="small" type="primary" loading={aiPrefilling} onClick={() => void runAiPrefillFromCustomer()}>
+              AI 按客户询盘预填
+            </Button>
+          ) : null}
           {catalog.length > 0 && canWrite ? (
             <Select<string>
               size="small"
@@ -478,7 +498,7 @@ function BuilderView({
       {prefillBanner ? <Alert type="info" title={prefillBanner} showIcon closable onClose={() => setPrefillBanner('')} /> : null}
       {saveError && !calculation ? <Alert type="error" title={saveError} showIcon /> : null}
 
-      {/* ---- 表单 + 试算面板 ---- */}
+      {/* ---- 表单 + 试算面板（直达首屏） ---- */}
       <div className="quote-layout">
         <QuotationEditor
           value={quote}
@@ -500,6 +520,51 @@ function BuilderView({
           onSave={() => void save()}
         />
       </div>
+
+      <Drawer
+        open={versionsDrawerOpen}
+        title={`已保存报价版本（${versions.length}）`}
+        size="min(560px, 100vw)"
+        onClose={() => setVersionsDrawerOpen(false)}
+      >
+        <ul className="quote-versions">
+          {versions.map((item) => (
+            <li key={item.id}>
+              <button
+                type="button"
+                className="quote-version-link"
+                onClick={() => {
+                  setVersionsDrawerOpen(false);
+                  navigate(quotationUrl(companyId, item.id));
+                }}
+              >
+                <span className="quote-version-num">V{item.revision}</span>
+                <div className="quote-version-main">
+                  <p>{item.customer?.name || '未命名客户'}</p>
+                  <small>
+                    {item.term} · {formatFullTime(item.createdAt)}
+                    {item.simulation ? ' · 演练' : ''}
+                  </small>
+                </div>
+                <b className="quote-version-total">
+                  {item.currency} {item.total ?? '—'}
+                </b>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </Drawer>
+
+      <Drawer
+        open={briefDrawerOpen && Boolean(selectedCustomer && !selectedCustomer.exercise)}
+        title={selectedCustomer ? `${selectedCustomer.legalName} · AI 作业档案与报价约束` : '客户 AI 档案'}
+        size="min(780px, 100vw)"
+        onClose={() => setBriefDrawerOpen(false)}
+      >
+        {selectedCustomer && !selectedCustomer.exercise ? (
+          <BuyerAiBriefPanel companyId={companyId} customerId={selectedCustomer.id} canWrite={canWrite} />
+        ) : null}
+      </Drawer>
     </div>
   );
 }
@@ -512,10 +577,11 @@ export function QuotationPage() {
   const navigate = useNavigate();
   const [workspace, setWorkspace] = useState<WorkspaceState>({ kind: 'loading' });
 
+  const { role } = useWorkspace();
   const companyParam = searchParams.get('company') ?? '';
   const orderView = !id && searchParams.get('view') === 'orders';
   const catalogView = !id && searchParams.get('view') === 'catalog';
-  const canWrite = ['OWNER', 'ADMIN', 'OPERATOR'].includes(roleFromToken());
+  const canWrite = ['OWNER', 'ADMIN', 'OPERATOR'].includes(role);
 
   const load = useCallback(async () => {
     setWorkspace({ kind: 'loading' });

@@ -46,8 +46,11 @@ import {
   OpenAISourceContentExtractor,
   OpenAiModelGateway,
   SafeWebsiteSourceFetcher,
+  createDeepSeekWebTools,
   createPublicProcurement,
   seedAnboDemo,
+  type BuyerDnsResolver,
+  type DeepSeekWebTools,
   type FallbackNotice,
   type ModelGateway,
   type SourceContentExtractor,
@@ -95,8 +98,13 @@ import { registerAutopilotRoutes } from './routes/autopilot.js';
 import { registerTradeAssessmentRoutes } from './routes/trade-assessment.js';
 import { registerCompanyMemoryRoutes } from './routes/company-memory.js';
 import { registerProductSpecRoutes } from './routes/product-specs.js';
+import { registerAiDossierRoutes } from './routes/ai-dossiers.js';
 import { flushMemoryFromEvents, formatCompanyMemoryForPrompt, getCompanyMemory } from './workflows/company-memory.js';
 import { formatProductSpecsForAiPrompt, listProductAiSpecs } from './workflows/product-ai-spec.js';
+import { formatCompanyAiProfileCompact, getCompanyAiProfile } from './workflows/company-ai-profile.js';
+import { formatMarketPlaybooksForPrompt, listMarketAiPlaybooks } from './workflows/market-ai-playbook.js';
+import { formatAssessmentDirectivesCompact, getAssessmentAiDirectives } from './workflows/assessment-ai-directives.js';
+import { evaluateFullAutoReadiness } from './workflows/autonomy-readiness.js';
 import { announceToMainThread } from './workflows/announce.js';
 import type { ImapTransport, SmtpTransport } from './mail/smtp-imap.js';
 import type { EnrichmentClient } from './workflows/enrichment-pipeline.js';
@@ -120,6 +128,7 @@ export type BuildServerOptions = {
   runMigrations?: boolean;
   seedAnboDemo?: boolean;
   emailDns?: unknown;
+  dnsResolver?: BuyerDnsResolver;
   fetchFn?: typeof fetch;
   uploadStorage?: unknown;
   sourceContentExtractorOverride?: unknown;
@@ -129,6 +138,7 @@ export type BuildServerOptions = {
   imapTransport?: ImapTransport;
   enrichmentClient?: EnrichmentClient;
   pauseBetweenSends?: (ms: number) => Promise<void>;
+  deepseekWebTools?: DeepSeekWebTools;
 };
 
 export type BuiltServer = FastifyInstance & {
@@ -163,10 +173,10 @@ export function buildModelGateway(env: ServerEnv, onFallback?: (event: FallbackN
   const makeDeepSeek = () =>
     new OpenAiModelGateway(
       env.DEEPSEEK_API_KEY!,
-      env.DEEPSEEK_MODEL ?? 'deepseek-chat',
-      env.DEEPSEEK_MODEL ?? 'deepseek-chat',
+      env.DEEPSEEK_MODEL ?? 'deepseek-flash',
+      env.DEEPSEEK_MODEL ?? 'deepseek-flash',
       env.DEEPSEEK_BASE_URL ?? 'https://api.deepseek.com/v1',
-      env.DEEPSEEK_MODEL ?? 'deepseek-chat',
+      env.DEEPSEEK_MODEL ?? 'deepseek-flash',
       'deepseek',
       'DeepSeek',
     );
@@ -264,12 +274,18 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
   const harnessStore = options.harnessStore ?? (pool ? new PostgresHarnessStore(pool) : new MemoryHarnessStore());
   // hybrid 回退告警回调闭包引用后文的 app 与双向容灾实例：回调只在运行期触发，彼时均已完成初始化。
   let chatProviderRef: ChatProvider | undefined;
+  let sourceExtractorRef: SourceContentExtractor | undefined;
   const modelGateway =
     options.modelGateway ??
     buildModelGateway(env, (event) => {
       app.log.warn({ modelFallback: event }, 'model provider fallback');
-      if (event.errorCode === 'QUOTA_EXHAUSTED' && chatProviderRef instanceof FallbackChatProvider) {
-        chatProviderRef.markQuotaExhausted(event.message);
+      if (event.errorCode === 'QUOTA_EXHAUSTED') {
+        if (chatProviderRef instanceof FallbackChatProvider) {
+          chatProviderRef.markQuotaExhausted(event.message);
+        }
+        if (sourceExtractorRef instanceof FallbackSourceContentExtractor) {
+          sourceExtractorRef.markQuotaExhausted();
+        }
       }
     });
   const chatProvider =
@@ -277,9 +293,13 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
     buildChatProvider(env, {
       onFallback: (notice) => {
         app.log.warn({ chatFallback: notice }, 'OpenAI 对话额度不足，已自动切换至 DeepSeek');
+        const untilMs = Date.parse(notice.cooldownUntil);
+        const validUntil = Number.isFinite(untilMs) ? untilMs : undefined;
         if (modelGateway instanceof HybridModelGateway) {
-          const untilMs = Date.parse(notice.cooldownUntil);
-          modelGateway.markQuotaExhausted(notice.reason, Number.isFinite(untilMs) ? untilMs : undefined);
+          modelGateway.markQuotaExhausted(notice.reason, validUntil);
+        }
+        if (sourceExtractorRef instanceof FallbackSourceContentExtractor) {
+          sourceExtractorRef.markQuotaExhausted(validUntil);
         }
       },
       onRecover: (info) => {
@@ -287,6 +307,7 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
       },
     });
   chatProviderRef = chatProvider;
+  const realCompactionProvider = !options.chatProvider && !(chatProvider instanceof FakeChatProvider) ? chatProvider : undefined;
 
   const uploadStorage = new LocalUploadStorage(env.UPLOAD_DIR);
   const sourceStorage = (options.uploadStorage as UploadStorage | undefined) ?? uploadStorage;
@@ -310,13 +331,30 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
     : undefined;
   const sourceContentExtractor: SourceContentExtractor =
     (options.sourceContentExtractorOverride as SourceContentExtractor | undefined) ??
-    (openaiSourceExtractor && deepseekSourceExtractor
-      ? new FallbackSourceContentExtractor(openaiSourceExtractor, deepseekSourceExtractor, {
-          onFallback: (info) => app.log.warn({ sourceExtractorFallback: info }, 'OpenAI 资料解析额度不足，已自动切换至 DeepSeek'),
-        })
-      : (openaiSourceExtractor ?? deepseekSourceExtractor ?? new DisabledSourceContentExtractor()));
+    (env.MODEL_PROVIDER === 'deepseek'
+      ? (deepseekSourceExtractor ?? openaiSourceExtractor ?? new DisabledSourceContentExtractor())
+      : openaiSourceExtractor && deepseekSourceExtractor
+        ? new FallbackSourceContentExtractor(openaiSourceExtractor, deepseekSourceExtractor, {
+            onFallback: (info) => {
+              app.log.warn({ sourceExtractorFallback: info }, 'OpenAI 资料解析额度不足，已自动切换至 DeepSeek');
+              if (chatProviderRef instanceof FallbackChatProvider) chatProviderRef.markQuotaExhausted(info.reason);
+              if (modelGateway instanceof HybridModelGateway) modelGateway.markQuotaExhausted(info.reason);
+            },
+          })
+        : (openaiSourceExtractor ?? deepseekSourceExtractor ?? new DisabledSourceContentExtractor()));
+  sourceExtractorRef = sourceContentExtractor;
   const websiteSourceFetcher =
     (options.websiteSourceFetcherOverride as WebsiteSourceFetcherLike | undefined) ?? new SafeWebsiteSourceFetcher();
+  const deepseekWebTools: DeepSeekWebTools | undefined =
+    options.deepseekWebTools ??
+    (env.DEEPSEEK_API_KEY && env.NODE_ENV !== 'test' && env.MODEL_PROVIDER !== 'fake'
+      ? createDeepSeekWebTools({
+          apiKey: env.DEEPSEEK_API_KEY,
+          baseUrl: env.DEEPSEEK_BASE_URL ?? 'https://api.deepseek.com/v1',
+          model: env.DEEPSEEK_MODEL ?? 'deepseek-flash',
+          ...(options.fetchFn ? { fetchFn: options.fetchFn } : {}),
+        })
+      : undefined);
   const emailContext = {
     env,
     repository,
@@ -332,6 +370,8 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
     repository,
     modelGateway,
     uploadStorage: sourceStorage,
+    websiteReader: websiteSourceFetcher,
+    ...(deepseekWebTools ? { deepseekWebTools } : {}),
     ...(options.smtpTransport ? { smtpTransport: options.smtpTransport } : {}),
     ...(options.imapTransport ? { imapTransport: options.imapTransport } : {}),
     ...(options.enrichmentClient ? { enrichmentClient: options.enrichmentClient } : {}),
@@ -373,6 +413,9 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
     uploadStorage,
     websiteSourceFetcher,
     autopilot: autopilotDeps,
+    enableLiveGlobalDiscovery: env.NODE_ENV !== 'test' && env.MODEL_PROVIDER !== 'fake',
+    ...(deepseekWebTools ? { deepseekWebTools } : {}),
+    ...(realCompactionProvider ? { chatProvider: realCompactionProvider } : {}),
     ...(options.publicProcurement
       ? { publicProcurement: options.publicProcurement }
       : env.NODE_ENV !== 'test' && env.MODEL_PROVIDER !== 'fake'
@@ -431,11 +474,25 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
     syncInbox: (principal, companyId, requestId) => syncCompanyInbox(emailContext, principal, companyId, requestId),
     scheduleInbox: (principal, companyId, subscription, dueAt) =>
       scheduleCompanyInbox(workflowRunner!, principal, companyId, subscription, dueAt),
-    screenshotParser: new ConversationScreenshotParser(
-      env.DEEPSEEK_API_KEY,
-      env.DEEPSEEK_BASE_URL ?? 'https://api.deepseek.com/v1',
-      env.DEEPSEEK_MODEL_VISION ?? env.DEEPSEEK_MODEL ?? 'deepseek-chat',
-    ),
+    screenshotParser:
+      env.MODEL_PROVIDER === 'deepseek' || !env.OPENAI_API_KEY
+        ? new ConversationScreenshotParser(
+            env.DEEPSEEK_API_KEY,
+            env.DEEPSEEK_BASE_URL ?? 'https://api.deepseek.com/v1',
+            env.DEEPSEEK_MODEL_VISION ?? env.DEEPSEEK_MODEL ?? 'deepseek-chat',
+          )
+        : new ConversationScreenshotParser(
+            env.OPENAI_API_KEY,
+            env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1',
+            env.OPENAI_MODEL_VISION ?? 'gpt-4.1-mini',
+            env.DEEPSEEK_API_KEY
+              ? {
+                  apiKey: env.DEEPSEEK_API_KEY,
+                  baseUrl: env.DEEPSEEK_BASE_URL ?? 'https://api.deepseek.com/v1',
+                  model: env.DEEPSEEK_MODEL_VISION ?? env.DEEPSEEK_MODEL ?? 'deepseek-chat',
+                }
+              : undefined,
+          ),
   });
   // DATABASE_URL 缺失时回落内存仓储仅限非生产环境（生产 fail-fast 见函数入口）。
   let durableEngine: DurableEngine | undefined;
@@ -505,16 +562,34 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
     const companyId = thread.companyId ?? (await soleWorkspaceCompany(repository, principal))?.id;
     if (!companyId)
       return buildSystemPrompt({ extra: '本方企业尚未确定。空工作区可建立企业资料，多企业工作区按用户指定的本方企业开展业务。' });
-    const [brief, autopilotPolicy, priceCatalog, approvals, companyMemory, productSpecList] = await Promise.all([
+    const [
+      brief,
+      autopilotPolicy,
+      priceCatalog,
+      approvals,
+      companyMemory,
+      productSpecList,
+      companyAiProf,
+      marketPlaybookList,
+      assessmentDir,
+      autonomyReadiness,
+    ] = await Promise.all([
       enterpriseBrief(repository, principal, companyId),
       getAutopilotPolicy(repository, principal, companyId).catch(() => null),
       getPriceCatalog(repository, principal, companyId).catch(() => []),
       listApprovalItems(repository, principal, companyId).catch(() => []),
       getCompanyMemory(repository, principal, companyId).catch(() => ({ items: [], lastDreamAt: null, updatedAt: null })),
       listProductAiSpecs(repository, principal, companyId).catch(() => ({ specs: [], companyName: '', industry: '' })),
+      getCompanyAiProfile(repository, principal, companyId).catch(() => null),
+      listMarketAiPlaybooks(repository, principal, companyId).catch(() => ({ playbooks: [], activeTargets: [] })),
+      getAssessmentAiDirectives(repository, principal, companyId).catch(() => null),
+      evaluateFullAutoReadiness(repository, principal, companyId).catch(() => null),
     ]);
     const formattedMemory = formatCompanyMemoryForPrompt(companyMemory);
     const formattedProductSpecs = formatProductSpecsForAiPrompt(productSpecList.specs);
+    const formattedCompanyProfile = companyAiProf ? formatCompanyAiProfileCompact(companyAiProf.contract) : '';
+    const formattedMarketPlaybooks = formatMarketPlaybooksForPrompt(marketPlaybookList.playbooks);
+    const formattedAssessmentGuardrails = assessmentDir ? formatAssessmentDirectivesCompact(assessmentDir) : '';
     const label = (value: string) => value.replace(/[\r\n\t]/g, ' ').slice(0, 120);
     const selected = brief.markets.filter((m) => m.selected);
     const pendingApprovals = approvals.filter((item) => item.status === 'PENDING');
@@ -531,6 +606,19 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
           pendingApprovals.length > 0
             ? `待审批 ${pendingApprovals.length} 项${pendingRfqApprovals > 0 ? `（含 ${pendingRfqApprovals} 条询盘回复）` : ''}`
             : '当前无积压审批',
+          ...(autonomyReadiness
+            ? [
+                `全自动就绪度 ${autonomyReadiness.score}%（${autonomyReadiness.eligibleForFullAuto ? '已具备全自动条件' : '建议保持半自动人工批示'}）`,
+                ...(autonomyReadiness.conflicts.length > 0
+                  ? [
+                      `跨档案冲突 ${autonomyReadiness.conflicts.length} 项：${autonomyReadiness.conflicts
+                        .slice(0, 2)
+                        .map((c) => label(c.title))
+                        .join('；')}`,
+                    ]
+                  : []),
+              ]
+            : []),
         ].join(' · ')
       : '尚未配置';
     const pricingSummary =
@@ -567,14 +655,33 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
         .filter((p) => p.confirmed)
         .slice(0, 12)
         .map((p) => label(p.name) + (p.ready ? (p.uses.length ? '（' + label(p.uses[0]!) + '）' : '') : '（用途待核对）')),
-      targetMarkets: selected.slice(0, 12).map((m) => label(m.product) + ' · ' + m.country + (m.mode === 'simulated' ? '（模拟）' : '')),
+      targetMarkets: (() => {
+        const list: string[] = [];
+        if (brief.marketPortfolio) {
+          if (brief.marketPortfolio.rolloutMode === 'GLOBAL_AUTO') {
+            const scopeText = brief.marketPortfolio.focusRegions.length ? brief.marketPortfolio.focusRegions.join('、') : '全球不限大洲';
+            list.push(`【全球自动滚动拓展 · ${scopeText}】`);
+          }
+          for (const c of brief.marketPortfolio.activeCountries) {
+            list.push(`${c.name}（${c.code}${c.priority === 'HIGH' ? ' · 高优' : ''}）`);
+          }
+        }
+        for (const m of selected.slice(0, 12)) {
+          const item = label(m.product) + ' · ' + m.country + (m.mode === 'simulated' ? '（模拟）' : '');
+          if (!list.includes(item)) list.push(item);
+        }
+        return list.slice(0, 14);
+      })(),
       queueCounts: brief.queueCounts,
       pendingFollowUps: brief.counts.followUps,
       pendingClaims: brief.pendingCount,
       activeOpportunities: brief.counts.opportunities,
       autopilotStatus,
       pricingSummary,
+      ...(formattedCompanyProfile ? { companyProfileContract: formattedCompanyProfile } : {}),
       ...(formattedProductSpecs ? { productSpecs: formattedProductSpecs } : {}),
+      ...(formattedMarketPlaybooks ? { marketPlaybooks: formattedMarketPlaybooks } : {}),
+      ...(formattedAssessmentGuardrails ? { assessmentGuardrails: formattedAssessmentGuardrails } : {}),
       ...(formattedMemory ? { companyMemory: formattedMemory } : {}),
       ...(crossThreadContext ? { crossThreadContext } : {}),
       extra: [
@@ -594,7 +701,6 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
     });
   };
 
-  const realCompactionProvider = !options.chatProvider && !(chatProvider instanceof FakeChatProvider) ? chatProvider : undefined;
   const runtime = new AgentRuntime<ServerToolContext>({
     store: harnessStore,
     provider: withBuyerFileRead(chatProvider),
@@ -737,6 +843,17 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
   await registerProductSpecRoutes(app, {
     repository,
     ...(realCompactionProvider ? { chatProvider: realCompactionProvider } : {}),
+  });
+  await registerAiDossierRoutes(app, {
+    repository,
+    env,
+    websiteReader: websiteSourceFetcher,
+    announce: announceDeps,
+    ...(deepseekWebTools ? { deepseekWebTools } : {}),
+    ...(options.fetchFn ? { fetchFn: options.fetchFn } : {}),
+    ...(options.dnsResolver ? { dnsResolver: options.dnsResolver } : {}),
+    ...(options.enrichmentClient ? { enrichmentClient: options.enrichmentClient } : {}),
+    ...(!(chatProvider instanceof FakeChatProvider) ? { chatProvider } : {}),
   });
   await registerQuotationRoutes(app, { repository });
   await registerTradeDocumentRoutes(app, { repository });

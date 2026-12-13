@@ -26,12 +26,14 @@ const RETRY_BASE_MS = 1500;
 const RETRY_MAX_MS = 15000;
 const MAX_RETRIES = 8;
 
-/** 连接一路 SSE 端点。path 不含 /api 前缀以外的部分，如 /v1/threads/x/events。 */
-export function connectSse(path: string, handlers: SseHandlers): SseConnection {
+/** 连接一路 SSE 端点。path 不含 /api 前缀以外的部分，如 /v1/threads/x/stream。 */
+export function connectSse(path: string, handlers: SseHandlers, options?: { initialLastEventId?: number | string }): SseConnection {
   let closed = false;
   let abort: AbortController | null = null;
   let retries = 0;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastEventId: string | undefined =
+    options?.initialLastEventId !== undefined && options.initialLastEventId !== null ? String(options.initialLastEventId) : undefined;
 
   const clearRetry = () => {
     if (retryTimer !== null) {
@@ -59,6 +61,7 @@ export function connectSse(path: string, handlers: SseHandlers): SseConnection {
     const headers: Record<string, string> = { accept: 'text/event-stream' };
     const token = getToken();
     if (token) headers.authorization = `Bearer ${token}`;
+    if (lastEventId !== undefined) headers['last-event-id'] = lastEventId;
 
     let response: Response;
     try {
@@ -92,8 +95,9 @@ export function connectSse(path: string, handlers: SseHandlers): SseConnection {
     try {
       await readEventStream(
         response.body,
-        (data) => {
+        (data, eventId) => {
           if (closed) return;
+          if (eventId !== undefined && eventId !== '') lastEventId = eventId;
           try {
             handlers.onEvent(JSON.parse(data));
           } catch {
@@ -126,8 +130,12 @@ export function connectSse(path: string, handlers: SseHandlers): SseConnection {
   };
 }
 
-/** 解析 SSE 字节流：事件以空行分隔，data: 行可多条拼接。 */
-async function readEventStream(body: ReadableStream<Uint8Array>, onData: (data: string) => void, signal: AbortSignal): Promise<void> {
+/** 解析 SSE 字节流：事件以空行分隔，支持 id: 游标与多行 data: 拼接。 */
+async function readEventStream(
+  body: ReadableStream<Uint8Array>,
+  onData: (data: string, eventId?: string) => void,
+  signal: AbortSignal,
+): Promise<void> {
   const reader = body.getReader();
   const decoder = new TextDecoder('utf-8');
   let buffer = '';
@@ -135,13 +143,16 @@ async function readEventStream(body: ReadableStream<Uint8Array>, onData: (data: 
   const flushEvent = (rawEvent: string) => {
     const lines = rawEvent.split(/\r?\n/);
     const dataParts: string[] = [];
+    let eventId: string | undefined;
     for (const line of lines) {
       if (line.startsWith(':')) continue; // 心跳注释
-      if (line.startsWith('data:')) {
+      if (line.startsWith('id:')) {
+        eventId = line.slice(3).trim();
+      } else if (line.startsWith('data:')) {
         dataParts.push(line.slice(5).replace(/^ /, ''));
       }
     }
-    if (dataParts.length > 0) onData(dataParts.join('\n'));
+    if (dataParts.length > 0) onData(dataParts.join('\n'), eventId);
   };
 
   const stop = () => {

@@ -40,3 +40,6 @@ export * from './buyer-files.js';
 export * from './autopilot.js';
 export * from './trade-assessment.js';
 export * from './product-spec.js';
+export * from './ai-dossiers.js';
+export * from './buyer-intelligence.js';
+export * from './discovery-frontier.js';

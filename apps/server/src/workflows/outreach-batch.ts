@@ -9,6 +9,7 @@ import type { Customer, CustomerChannel, OutreachDraft, Repository } from '../db
 import { draftEvidenceIds, assertCurrentClaimBasis, businessProfile, claimsForCustomer, loadBusinessClaims } from '../db/profile-facts.js';
 import { activeWriter } from './source-intake.js';
 import type { WorkflowRunner } from './runner.js';
+import { attachAiDirectivesToProfile, buildOutreachReplyAiContext } from './ai-execution-context.js';
 
 export const OUTREACH_BATCH_WORKFLOW = 'outreach_batch';
 export const outreachBatchInput = z.object({
@@ -110,10 +111,10 @@ function demoOutreach(customer: Customer, channel: CustomerChannel, targetLangua
 }
 
 /** 旧 chooseBatchChannel：AUTO 按 EMAIL→LINKEDIN→WHATSAPP→FACEBOOK 优先级。 */
-function chooseBatchChannel(channels: CustomerChannel[], strategy: string): CustomerChannel | undefined {
+function chooseBatchChannel(channels: CustomerChannel[], strategy: string, preferredOrder?: string[]): CustomerChannel | undefined {
   if (strategy !== 'AUTO') return channels.find((channel) => channel.type === strategy);
-  const priority = ['EMAIL', 'LINKEDIN', 'WHATSAPP', 'FACEBOOK'];
-  return priority.map((type) => channels.find((channel) => channel.type === type)).find(Boolean);
+  const priority = preferredOrder?.length ? preferredOrder : ['EMAIL', 'LINKEDIN', 'WHATSAPP', 'FACEBOOK'];
+  return priority.map((type) => channels.find((channel) => channel.type === type)).find(Boolean) ?? channels[0];
 }
 
 export async function loadOutreachBatchBasis(repository: Repository, principal: Principal, companyId: string) {
@@ -175,9 +176,10 @@ export function defineOutreachBatch(repository: Repository, gateway: ModelGatewa
           }
           const channels = (await repository.listCustomerChannels(principal, customerId)).filter(verified);
           const selected = input.channels?.[customerId];
+          const batchAiCtx = await buildOutreachReplyAiContext(repository, principal, companyId, customerId).catch(() => null);
           const channel = selected
             ? channels.find((candidate) => candidate.id === selected)
-            : chooseBatchChannel(channels, input.channelStrategy);
+            : chooseBatchChannel(channels, input.channelStrategy, batchAiCtx?.overrideChannelOrder);
           if (channel) {
             try {
               await assertContact(repository, principal, { companyId, customerId, channelId: channel.id }, 'outreach');
@@ -207,7 +209,8 @@ export function defineOutreachBatch(repository: Repository, gateway: ModelGatewa
           continue;
         }
         const { customer, channel, draftId } = selection;
-        const targetLanguage = inferOutreachLanguage(customer.countryCode);
+        const batchAiCtx = await buildOutreachReplyAiContext(repository, principal, companyId, customer.id).catch(() => null);
+        const targetLanguage = batchAiCtx?.overrideLanguage ?? inferOutreachLanguage(customer.countryCode);
         const customerClaims = claimsForCustomer(claims, customer).filter((claim) => !claim.sensitive);
         if (!customerClaims.length) {
           skipped.push({
@@ -224,7 +227,9 @@ export function defineOutreachBatch(repository: Repository, gateway: ModelGatewa
               ? demoOutreach(customer, channel, targetLanguage)
               : await gateway.generateOutreachDraft({
                   company,
-                  profile: businessProfile(profile, customerClaims),
+                  profile: batchAiCtx
+                    ? attachAiDirectivesToProfile(businessProfile(profile, customerClaims), batchAiCtx.directivesPayload)
+                    : businessProfile(profile, customerClaims),
                   approvedClaims: customerClaims,
                   customer,
                   channel,

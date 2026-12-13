@@ -78,15 +78,43 @@ export function intakeRows(
           nextActionAt: null,
           tags: [],
           profile: {
-            sourceType: 'OWN',
+            sourceType: row.sourceType || 'OWN',
             sourceLabel: row.source || '自有客户',
             businessSummary: row.note || '',
             marketScope: row.marketScope || '',
+            ...(row.linkedProducts?.length ? { linkedProducts: [...new Set(row.linkedProducts.filter(Boolean))] } : {}),
+            ...(row.aiDemandReason ? { aiDemandReason: row.aiDemandReason } : {}),
+            ...(row.aiOutreachAngle ? { aiOutreachAngle: row.aiOutreachAngle } : {}),
           },
           contacts: [],
           createdAt: stamp,
           updatedAt: stamp,
         };
+    let profileUpdated = false;
+    if (existing) {
+      const nextProf: JsonObject = { ...customer.profile };
+      if (row.linkedProducts?.length) {
+        const prevProds = Array.isArray(nextProf.linkedProducts) ? (nextProf.linkedProducts as string[]) : [];
+        const merged = [...new Set([...prevProds, ...row.linkedProducts.filter(Boolean)])];
+        if (merged.length !== prevProds.length) {
+          nextProf.linkedProducts = merged;
+          profileUpdated = true;
+        }
+      }
+      if (row.aiDemandReason && nextProf.aiDemandReason !== row.aiDemandReason) {
+        nextProf.aiDemandReason = row.aiDemandReason;
+        profileUpdated = true;
+      }
+      if (row.aiOutreachAngle && nextProf.aiOutreachAngle !== row.aiOutreachAngle) {
+        nextProf.aiOutreachAngle = row.aiOutreachAngle;
+        profileUpdated = true;
+      }
+      if (row.note && !nextProf.businessSummary) {
+        nextProf.businessSummary = row.note;
+        profileUpdated = true;
+      }
+      if (profileUpdated) customer.profile = nextProf;
+    }
     const references = Array.isArray(customer.profile?.intakeReferences) ? (customer.profile.intakeReferences as JsonObject[]) : [];
     const website = domain ? (/^https?:\/\//i.test(row.domain ?? '') ? row.domain! : 'https://' + domain) : '';
     const reference = { source: row.source || '自有客户', website, marketScope: row.marketScope || '', note: row.note || '' };
@@ -119,7 +147,7 @@ export function intakeRows(
         whatsapp: null,
         verificationStatus: 'UNVERIFIED',
       });
-    if (!existing || (hasContact && !match) || newReference) {
+    if (!existing || (hasContact && !match) || newReference || profileUpdated) {
       customer.updatedAt = stamp;
       changes.set(customer.id, customer);
       if (existing) known[known.indexOf(existing)] = customer;

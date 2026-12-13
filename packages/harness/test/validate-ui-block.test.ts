@@ -7,7 +7,7 @@ import { componentRegistry, validateUiBlock } from '@firefly/shared';
 describe('组件注册表完整性', () => {
   it('契约 5.1 的组件全部注册', () => {
     const expected = [
-      // 通用 11
+      // 通用 14（基础 11 + 跨行业通用决策/图表/行内编辑 3）
       'MarkdownText',
       'KeyValueGrid',
       'MetricRow',
@@ -19,6 +19,9 @@ describe('组件注册表完整性', () => {
       'ActionBar',
       'DataTable',
       'SchemaForm',
+      'ComparisonMatrix',
+      'ChartBlock',
+      'EditableTable',
       // 业务
       'CompanyProfileSummary',
       'ClaimReviewList',
@@ -57,6 +60,8 @@ describe('组件注册表完整性', () => {
       'ErrorRecoveryCard',
       'ActionBar',
       'SchemaForm',
+      'ComparisonMatrix',
+      'EditableTable',
       'ClaimReviewList',
       'TargetMarketSelector',
       'LeadTable',
@@ -67,7 +72,16 @@ describe('组件注册表完整性', () => {
       'SourceIntake',
       'ProfileClarification',
     ];
-    const passive = ['MarkdownText', 'KeyValueGrid', 'MetricRow', 'Notice', 'DataTable', 'CompanyProfileSummary', 'MarketComparisonTable'];
+    const passive = [
+      'MarkdownText',
+      'KeyValueGrid',
+      'MetricRow',
+      'Notice',
+      'DataTable',
+      'ChartBlock',
+      'CompanyProfileSummary',
+      'MarketComparisonTable',
+    ];
     for (const name of interactive) {
       expect(componentRegistry.get(name)?.interactive, `${name} 应为 interactive`).toBe(true);
     }
@@ -88,6 +102,66 @@ describe('validateUiBlock', () => {
         props: { customers: [{ customerId: 'c1', companyName: 'X', stage: 'FOLLOW' }] },
       },
       { id: 'b4', component: 'MarkdownText', props: { content: '# 标题' } },
+      {
+        id: 'b5',
+        component: 'ComparisonMatrix',
+        props: {
+          title: '三种出口报价方案对比',
+          options: [
+            { key: 'a', title: '方案 A · EXW 模具单列', recommended: true },
+            { key: 'b', title: '方案 B · FOB 模具摊销' },
+          ],
+          criteria: [{ key: 'pay', label: '回款安全', values: { a: '高（30%+70%）', b: '中（OA 30天）' }, highlightOptionKey: 'a' }],
+          selectAction: 'agent-choice',
+        },
+      },
+      {
+        id: 'b6',
+        component: 'ChartBlock',
+        props: {
+          title: '目标国年度进口额',
+          chartType: 'horizontal_bar',
+          unit: '万美元',
+          series: [
+            { label: '德国', value: 4200, highlight: true },
+            { label: '墨西哥', value: 2650 },
+          ],
+        },
+      },
+      {
+        id: 'b7',
+        component: 'EditableTable',
+        props: {
+          title: '询盘型号底价核对',
+          columns: [
+            { key: 'sku', title: '型号', editable: false },
+            { key: 'price', title: 'EXW 单价 (USD)', editable: true, type: 'number' },
+            { key: 'ready', title: '有现货', editable: true, type: 'checkbox' },
+          ],
+          rows: [{ sku: 'U120B', price: 15.6, ready: true }],
+          submitAction: 'agent-table-submit',
+        },
+      },
+      {
+        id: 'b8',
+        component: 'SchemaForm',
+        props: {
+          title: '目标国准入认证核对',
+          fields: [
+            {
+              name: 'certs',
+              label: '已持有认证',
+              type: 'multiselect',
+              options: [
+                { value: 'CE', label: 'CE (欧盟)' },
+                { value: 'UL', label: 'UL (北美)' },
+              ],
+              defaultValue: ['CE'],
+            },
+          ],
+          submitAction: 'agent-form-submit',
+        },
+      },
     ];
     for (const block of cases) {
       const result = validateUiBlock(block);

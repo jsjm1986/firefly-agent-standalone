@@ -79,6 +79,7 @@ export function ImportDrawer({
   onImported: (customerId: string, lines: ImportMessageLine[], response: unknown) => void;
 }) {
   const [lines, setLines] = useState<Line[]>([blankLine()]);
+  const [screenshotChannel, setScreenshotChannel] = useState<string>('EMAIL');
   const [step, setStep] = useState<'edit' | 'preview'>('edit');
   const [errors, setErrors] = useState<Map<number, string>>(new Map());
   const [notice, setNotice] = useState('');
@@ -115,7 +116,14 @@ export function ImportDrawer({
     setChannels(undefined);
     void apiRequest<{ channels: Channel[] }>('/customers/' + customerId + '/verification', { signal: controller.signal })
       .then((data) => {
-        if (!controller.signal.aborted) setChannels(data.channels);
+        if (!controller.signal.aborted) {
+          setChannels(data.channels);
+          const preferred = data.channels.find((c) => IMPORT_CHANNEL_TYPES.includes(c.type as (typeof IMPORT_CHANNEL_TYPES)[number]));
+          if (preferred) {
+            setScreenshotChannel(preferred.type);
+            setLines((prev) => (prev.length === 1 && !prev[0]!.originalText ? [blankLine(preferred.type)] : prev));
+          }
+        }
       })
       .catch(() => {
         if (!controller.signal.aborted) setSubmitError('读取渠道失败，请重新打开录入窗口。');
@@ -170,7 +178,7 @@ export function ImportDrawer({
         return {
           key: crypto.randomUUID(),
           direction: message.direction,
-          channelType: 'EMAIL',
+          channelType: screenshotChannel,
           time: parsedTime,
           originalText: message.originalText,
           chineseText: message.chineseText,
@@ -240,6 +248,27 @@ export function ImportDrawer({
         if (!busy && !parseBusy) onClose();
       }}
       className="inbox-import-drawer"
+      footer={
+        step === 'edit' ? (
+          <div className="inbox-form-actions">
+            <Button disabled={busy} onClick={addLine} icon={<PlusOutlined />}>
+              再加一条往来
+            </Button>
+            <Button type="primary" disabled={busy || parseBusy || !lines.length || !channels} onClick={goPreview}>
+              预览并核对（{lines.length} 条）
+            </Button>
+          </div>
+        ) : (
+          <div className="inbox-form-actions">
+            <Button disabled={busy} onClick={() => setStep('edit')}>
+              返回修改
+            </Button>
+            <Button type="primary" loading={busy} onClick={() => void submit()}>
+              确认写入 {lines.length} 条往来
+            </Button>
+          </div>
+        )
+      }
     >
       {step === 'edit' ? (
         <div className="inbox-form">
@@ -252,18 +281,31 @@ export function ImportDrawer({
                 <p>上传 WhatsApp / LinkedIn / 邮件截图，解析后逐条核对再写入；也可以直接手工录入。</p>
               </div>
             </div>
-            <input
-              ref={fileRef}
-              type="file"
-              accept="image/png,image/jpeg,image/webp,image/gif"
-              disabled={busy || parseBusy}
-              aria-label="上传会话截图"
-              onChange={(event) => {
-                const file = event.target.files?.[0];
-                event.target.value = '';
-                if (file) void handleScreenshot(file);
-              }}
-            />
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginTop: 8 }}>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5 }}>
+                <span>截图来源渠道：</span>
+                <Select
+                  size="small"
+                  style={{ width: 128 }}
+                  value={screenshotChannel}
+                  disabled={busy || parseBusy}
+                  onChange={(value) => setScreenshotChannel(value)}
+                  options={channelOptions}
+                />
+              </label>
+              <input
+                ref={fileRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                disabled={busy || parseBusy}
+                aria-label="上传会话截图"
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = '';
+                  if (file) void handleScreenshot(file);
+                }}
+              />
+            </div>
             {parseBusy ? <p className="inbox-shot-status">正在读取截图…</p> : null}
           </section>
 
@@ -363,15 +405,6 @@ export function ImportDrawer({
               </label>
             </section>
           ))}
-
-          <div className="inbox-form-actions">
-            <Button disabled={busy} onClick={addLine} icon={<PlusOutlined />}>
-              再加一条往来
-            </Button>
-            <Button type="primary" disabled={busy || parseBusy || !lines.length || !channels} onClick={goPreview}>
-              预览并核对（{lines.length} 条）
-            </Button>
-          </div>
         </div>
       ) : (
         <div className="inbox-form">
@@ -394,14 +427,6 @@ export function ImportDrawer({
               </li>
             ))}
           </ul>
-          <div className="inbox-form-actions">
-            <Button disabled={busy} onClick={() => setStep('edit')}>
-              返回修改
-            </Button>
-            <Button type="primary" loading={busy} onClick={() => void submit()}>
-              确认写入 {lines.length} 条往来
-            </Button>
-          </div>
         </div>
       )}
     </Drawer>

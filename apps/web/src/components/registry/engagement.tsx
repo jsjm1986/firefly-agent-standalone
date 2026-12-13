@@ -2,10 +2,11 @@
  * 客户经营域组件：ConversationTimeline / OutreachDraftEditor / FollowUpList / TaskChecklist。
  */
 import { CheckOutlined, ClockCircleOutlined, CopyOutlined, EditOutlined, MailOutlined } from '@ant-design/icons';
+import { Link } from 'react-router-dom';
 import { App } from 'antd';
 import { apiRequest } from '../../api/client';
 import { useWorkspace } from '../../WorkspaceScope';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { formatMaybeTime } from '../../utils/time';
 import { DRAFT_STATUS_ZH } from '../../utils/zh';
 import { useUiAction } from './context';
@@ -179,8 +180,8 @@ function BasisDetail({ basis, draftId }: { basis: unknown; draftId?: string | un
                   <li key={id}>
                     {fact?.text ?? '该事实已不可用，请重新核对'}
                     {fact?.source && (
-                      <a
-                        href={
+                      <Link
+                        to={
                           '/library?' +
                           new URLSearchParams({
                             company: fact.company,
@@ -192,7 +193,7 @@ function BasisDetail({ basis, draftId }: { basis: unknown; draftId?: string | un
                       >
                         {' '}
                         查看原始依据
-                      </a>
+                      </Link>
                     )}
                   </li>
                 );
@@ -237,6 +238,11 @@ export function OutreachDraftEditorBlock(props: {
   const [draftBody, setDraftBody] = useState(props.body ?? '');
   const [busy, setBusy] = useState<string | null>(null);
   const [emailSent, setEmailSent] = useState(false);
+
+  // replaceBlockId 原地刷新草稿正文后同步编辑器草稿态（非编辑中时）
+  useEffect(() => {
+    if (!editing) setDraftBody(props.body ?? '');
+  }, [props.body, editing]);
 
   const act = async (action: string, payload?: Record<string, unknown>) => {
     if (!props.draftId || busy) return;

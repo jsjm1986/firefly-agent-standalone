@@ -24,7 +24,7 @@ export function researchTermField(claim: Claim): PublicResearchTerm['field'] | u
 
 export async function approvedResearchTerms(repository: Repository, p: Principal, companyId: string, facts: Claim[], product?: string) {
   const records = await repository.listWorkspaceRecords(p, companyId, PUBLIC_SEARCH_TERM);
-  const termsByFact = new Map(records.map((record) => [record.recordKey, record.data['text']]));
+  const termsByFact = new Map(records.map((record) => [record.recordKey, record.data['text'] ?? record.data['term']]));
   const selected = product
     ? [...new Map([...factsForProduct(facts, product), ...useFactsForProduct(facts, product)].map((c) => [c.id, c])).values()]
     : facts;

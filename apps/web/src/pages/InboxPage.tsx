@@ -352,7 +352,7 @@ export function InboxPage() {
                 {row.lastMessage
                   ? row.lastMessage.chineseText || row.lastMessage.originalText
                   : row.conversation?.lastMessageAt
-                    ? '（往来内容待读取接口落地）'
+                    ? '点击查看最新往来记录'
                     : '暂无消息'}
               </span>
               <span className="inbox-row-meta">
@@ -439,77 +439,79 @@ export function InboxPage() {
               ) : null}
             </div>
           </header>
-          {!blocked && selectedConversation?.state === 'CHECK_HISTORY' && (
-            <div className="inbox-queue-tools">最新消息和原会话状态不一致，请核对谁最后回复、是否已在站外联系，再决定下一步。</div>
-          )}
-          {blocked && (
-            <div className="inbox-queue-tools">
-              {blocked}
-              {selected.status === 'VERIFYING' && !['VIEWER', 'REVIEWER'].includes(role) && (
-                <button className="rg-btn" onClick={() => setMobilePane('ops')}>
-                  查看客户核验
-                </button>
-              )}
-            </div>
-          )}
-          {!blocked &&
-            data?.followUps
-              .filter(
-                (plan) =>
-                  plan.customerId === selected.id &&
-                  plan.status === 'OPEN' &&
-                  plan.reason !== 'REPLY_ACTION' &&
-                  Date.parse(plan.dueAt) <= Date.now(),
-              )
-              .sort((a, b) => Date.parse(a.dueAt) - Date.parse(b.dueAt))
-              .map((plan) => (
-                <section key={plan.id} className="inbox-queue-tools">
-                  <strong>到期跟进</strong> · {plan.recommendedAction || '核对上次沟通'} · {new Date(plan.dueAt).toLocaleString('zh-CN')}
-                </section>
-              ))}
-          {!blocked &&
-            data?.opportunities
-              ?.filter((o) => o.customerId === selected.id && ['ACTIVE', 'ON_HOLD'].includes(o.status))
-              .sort((a, b) =>
-                a.id === params.get('opportunityId') ? -1 : b.id === params.get('opportunityId') ? 1 : a.date.localeCompare(b.date),
-              )
-              .map((o) => (
-                <section key={o.id} className="inbox-queue-tools">
-                  <strong>{o.title}</strong>
-                  <div>
-                    {o.action} · {o.date && new Date(o.date).toLocaleString('zh-CN')} · {memberNameOf(data.members, o.owner)}
-                  </div>
-                  <Link
-                    className="rg-btn"
-                    to={
-                      '/quotation?' +
-                      new URLSearchParams({
-                        company: data.companyId,
-                        customerId: selected.id,
-                        opportunityId: o.id,
-                        ...(params.get('thread') ? { thread: params.get('thread')! } : {}),
-                      })
-                    }
-                  >
-                    为此商机报价
-                  </Link>
-                </section>
-              ))}
-          <Timeline
-            key={`timeline-${selected.id}`}
-            messages={selectedMessages}
-            total={conversationMap.get(selected.id)?.messageCount ?? 0}
-            customerId={selected.id}
-            readAvailable={readAvailable}
-            probing={false}
-          />
-          <InboxReplyDrafts
-            blocked={!!blocked}
-            key={`drafts-${selected.id}`}
-            customerId={selected.id}
-            revision={emailRevision}
-            onChanged={refreshEmail}
-          />
+          <div className="inbox-thread-scroll">
+            {!blocked && selectedConversation?.state === 'CHECK_HISTORY' && (
+              <div className="inbox-queue-tools">最新消息和原会话状态不一致，请核对谁最后回复、是否已在站外联系，再决定下一步。</div>
+            )}
+            {blocked && (
+              <div className="inbox-queue-tools">
+                {blocked}
+                {selected.status === 'VERIFYING' && !['VIEWER', 'REVIEWER'].includes(role) && (
+                  <button className="rg-btn" onClick={() => setMobilePane('ops')}>
+                    查看客户核验
+                  </button>
+                )}
+              </div>
+            )}
+            {!blocked &&
+              data?.followUps
+                .filter(
+                  (plan) =>
+                    plan.customerId === selected.id &&
+                    plan.status === 'OPEN' &&
+                    plan.reason !== 'REPLY_ACTION' &&
+                    Date.parse(plan.dueAt) <= Date.now(),
+                )
+                .sort((a, b) => Date.parse(a.dueAt) - Date.parse(b.dueAt))
+                .map((plan) => (
+                  <section key={plan.id} className="inbox-queue-tools">
+                    <strong>到期跟进</strong> · {plan.recommendedAction || '核对上次沟通'} · {new Date(plan.dueAt).toLocaleString('zh-CN')}
+                  </section>
+                ))}
+            {!blocked &&
+              data?.opportunities
+                ?.filter((o) => o.customerId === selected.id && ['ACTIVE', 'ON_HOLD'].includes(o.status))
+                .sort((a, b) =>
+                  a.id === params.get('opportunityId') ? -1 : b.id === params.get('opportunityId') ? 1 : a.date.localeCompare(b.date),
+                )
+                .map((o) => (
+                  <section key={o.id} className="inbox-queue-tools">
+                    <strong>{o.title}</strong>
+                    <div>
+                      {o.action} · {o.date && new Date(o.date).toLocaleString('zh-CN')} · {memberNameOf(data.members, o.owner)}
+                    </div>
+                    <Link
+                      className="rg-btn"
+                      to={
+                        '/quotation?' +
+                        new URLSearchParams({
+                          company: data.companyId,
+                          customerId: selected.id,
+                          opportunityId: o.id,
+                          ...(params.get('thread') ? { thread: params.get('thread')! } : {}),
+                        })
+                      }
+                    >
+                      为此商机报价
+                    </Link>
+                  </section>
+                ))}
+            <Timeline
+              key={`timeline-${selected.id}`}
+              messages={selectedMessages}
+              total={conversationMap.get(selected.id)?.messageCount ?? 0}
+              customerId={selected.id}
+              readAvailable={readAvailable}
+              probing={false}
+            />
+            <InboxReplyDrafts
+              blocked={!!blocked}
+              key={`drafts-${selected.id}`}
+              customerId={selected.id}
+              revision={emailRevision}
+              onChanged={refreshEmail}
+            />
+          </div>
         </>
       ) : (
         <div className="inbox-empty inbox-thread-empty">
@@ -524,6 +526,7 @@ export function InboxPage() {
   const opsPane = selected ? (
     <div className={`inbox-ops-wrap${mobilePane === 'ops' ? ' inbox-pane-active' : ''}`}>
       <OpsPanel
+        companyId={data?.companyId}
         customer={selected}
         members={data?.members ?? []}
         ownerName={memberNameOf(data?.members ?? [], selected.ownerUserId)}
@@ -553,6 +556,7 @@ export function InboxPage() {
       title="客户与询盘"
       subtitle="集中查看高意向询盘、托管多步序列进度、沟通时间线与报价直达。"
       wide
+      fixedViewport
       actions={
         <button type="button" className="rg-btn rg-btn-sm" onClick={() => void load(true)} disabled={refreshing || boot === 'loading'}>
           <ReloadOutlined spin={refreshing} /> 刷新
@@ -572,7 +576,7 @@ export function InboxPage() {
           <InboxOutlined />
           <p>{bootError}</p>
           <small>统一会话依附于企业工作区。</small>
-          <Link to="/" className="rg-btn rg-btn-sm">
+          <Link to={conversationUrl(companyParam)} className="rg-btn rg-btn-sm">
             返回对话
           </Link>
         </div>

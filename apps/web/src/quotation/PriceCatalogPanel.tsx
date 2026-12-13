@@ -37,16 +37,19 @@ export function PriceCatalogPanel({ companyId, canWrite }: { companyId: string; 
   const { message } = App.useApp();
   const [items, setItems] = useState<PriceCatalogItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [busy, setBusy] = useState(false);
   const [showPackaging, setShowPackaging] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
+    setLoadError('');
     try {
       const res = await apiRequest<{ items: PriceCatalogItem[] }>(`/companies/${encodeURIComponent(companyId)}/price-catalog`);
       setItems(res.items);
-    } catch {
+    } catch (cause) {
       setItems([]);
+      setLoadError(cause instanceof Error ? cause.message : '加载基础价目表失败，请稍后重试');
     } finally {
       setLoading(false);
     }
@@ -124,6 +127,13 @@ export function PriceCatalogPanel({ companyId, canWrite }: { companyId: string; 
         <div className="context-skeleton page-skeleton">
           <span />
           <span />
+        </div>
+      ) : loadError ? (
+        <div className="page-error">
+          <p>{loadError}</p>
+          <button type="button" className="rg-btn rg-btn-sm" onClick={() => void load()}>
+            重试
+          </button>
         </div>
       ) : items.length === 0 ? (
         <p className="settings-note">尚未维护基础价目表。点击右上角「新增产品行」录入标准出厂成本、毛利率和箱规。</p>

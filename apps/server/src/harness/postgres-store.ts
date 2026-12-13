@@ -167,7 +167,7 @@ export class PostgresHarnessStore implements HarnessStore {
                  t.*,
                  COALESCE(stats.message_count, 0)::int AS message_count,
                  COALESCE(stats.compacted_count, 0)::int AS compacted_count,
-                 first_msg.first_user_message
+                 last_msg.last_user_message
                FROM threads t
                LEFT JOIN LATERAL (
                  SELECT
@@ -177,17 +177,18 @@ export class PostgresHarnessStore implements HarnessStore {
                  WHERE e.thread_id = t.id AND e.tenant_id = t.tenant_id
                ) stats ON true
                LEFT JOIN LATERAL (
-                 SELECT LEFT(BTRIM(e.payload->>'content'), 80) AS first_user_message
+                 SELECT LEFT(BTRIM(e.payload->>'content'), 80) AS last_user_message
                  FROM thread_events e
                  WHERE e.thread_id = t.id
                    AND e.tenant_id = t.tenant_id
                    AND e.type IN ('user_message', 'steer')
                    AND COALESCE(BTRIM(e.payload->>'content'), '') <> ''
-                 ORDER BY e.seq ASC
+                 ORDER BY e.seq DESC
                  LIMIT 1
-               ) first_msg ON true
+               ) last_msg ON true
                WHERE t.tenant_id = $1
-               ORDER BY t.updated_at DESC`,
+               ORDER BY t.updated_at DESC
+               LIMIT 200`,
               [tenantId],
             )
           ).rows,
@@ -321,16 +322,24 @@ export class PostgresHarnessStore implements HarnessStore {
   }
 
   async findRunsByStatus(statuses: AgentRun['status'][]): Promise<AgentRun[]> {
+    if (statuses.length === 0) return [];
     const index = await this.pool.query('SELECT DISTINCT tenant_id FROM harness_run_index');
+    if (index.rows.length === 0) return [];
     const all: AgentRun[] = [];
-    for (const row of index.rows) {
-      const tenantId = String(row.tenant_id);
-      const rows = await this.tenantTx(
-        tenantId,
-        async (client) =>
-          (await client.query('SELECT * FROM agent_runs WHERE tenant_id=$1 AND status = ANY($2::text[])', [tenantId, statuses])).rows,
+    // 批量并发查询（每批最多 6 个租户），配合 idx_agent_runs_tenant_status 索引消除串行全表扫描
+    const tenantIds = index.rows.map((row) => String(row.tenant_id));
+    for (let i = 0; i < tenantIds.length; i += 6) {
+      const batch = tenantIds.slice(i, i + 6);
+      const chunks = await Promise.all(
+        batch.map((tenantId) =>
+          this.tenantTx(
+            tenantId,
+            async (client) =>
+              (await client.query('SELECT * FROM agent_runs WHERE tenant_id=$1 AND status = ANY($2::text[])', [tenantId, statuses])).rows,
+          ),
+        ),
       );
-      all.push(...rows.map(mapRun));
+      for (const rows of chunks) all.push(...rows.map(mapRun));
     }
     return all;
   }
@@ -437,8 +446,12 @@ function mapThread(row: Row): Thread {
       : undefined;
   const messageCount = row['message_count'] != null ? Number(row['message_count']) : undefined;
   const compactedCount = row['compacted_count'] != null ? Number(row['compacted_count']) : undefined;
-  const firstUserMessage =
-    typeof row['first_user_message'] === 'string' && row['first_user_message'].trim() ? row['first_user_message'].trim() : undefined;
+  const lastUserMessage =
+    typeof row['last_user_message'] === 'string' && row['last_user_message'].trim()
+      ? row['last_user_message'].trim()
+      : typeof row['first_user_message'] === 'string' && row['first_user_message'].trim()
+        ? row['first_user_message'].trim()
+        : undefined;
   return {
     id: String(row['id']),
     title: String(row['title'] ?? '新会话'),
@@ -450,7 +463,7 @@ function mapThread(row: Row): Thread {
     ...(typeof row['page_key'] === 'string' && row['page_key'] ? { pageKey: row['page_key'] } : {}),
     ...(category ? { category } : {}),
     ...(messageCount !== undefined && Number.isFinite(messageCount) ? { messageCount } : {}),
-    ...(firstUserMessage ? { lastUserMessage: firstUserMessage } : {}),
+    ...(lastUserMessage ? { lastUserMessage } : {}),
     ...(compactedCount !== undefined && Number.isFinite(compactedCount) && compactedCount > 0 ? { compactedCount } : {}),
     createdAt: iso(row['created_at']),
     updatedAt: iso(row['updated_at']),

@@ -12,7 +12,7 @@ import {
   MinusOutlined,
   WarningFilled,
 } from '@ant-design/icons';
-import { Button, DatePicker, Form, Input, InputNumber, Select, Switch } from 'antd';
+import { Button, Checkbox, DatePicker, Form, Input, InputNumber, Select, Switch } from 'antd';
 import { useState, type CSSProperties } from 'react';
 import { Markdown } from '../Markdown';
 import { ApprovalCardView } from '../ApprovalCardView';
@@ -225,27 +225,41 @@ export function ActionBarBlock(props: {
 }) {
   const { send } = useUiAction();
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [doneKey, setDoneKey] = useState<string | null>(null);
   const actions = props.actions ?? [];
-  const trigger = async (action: string, payload?: Record<string, unknown>) => {
-    if (busyAction) return;
-    setBusyAction(action);
-    await send(action, payload);
+  const trigger = async (key: string, action: string, label: string, payload?: Record<string, unknown>) => {
+    if (busyAction || doneKey) return;
+    setBusyAction(key);
+    const enrichedPayload = action === 'agent-choice' ? { choiceLabel: label, ...(payload ?? {}) } : payload;
+    const ok = await send(action, enrichedPayload);
     setBusyAction(null);
+    if (ok && action === 'agent-choice') setDoneKey(key);
   };
   return (
     <div className="rg-action-bar">
       {actions.map((item, index) => {
         const action = item.action ?? `action-${index}`;
+        const label = item.label ?? action;
+        const key = `${action}-${index}`;
+        const isDone = doneKey === key;
         const cls = item.style === 'primary' ? 'rg-btn rg-btn-primary' : item.style === 'danger' ? 'rg-btn rg-btn-ghost-danger' : 'rg-btn';
         return (
           <button
-            key={`${action}-${index}`}
+            key={key}
             type="button"
             className={cls}
-            disabled={busyAction !== null}
-            onClick={() => void trigger(action, item.payload)}
+            disabled={busyAction !== null || doneKey !== null}
+            onClick={() => void trigger(key, action, label, item.payload)}
           >
-            {busyAction === action ? '执行中…' : (item.label ?? action)}
+            {isDone ? (
+              <>
+                <CheckCircleFilled /> {label}
+              </>
+            ) : busyAction === key ? (
+              '执行中…'
+            ) : (
+              label
+            )}
           </button>
         );
       })}
@@ -272,19 +286,26 @@ export function DataTableBlock(props: {
 type SchemaField = {
   name?: string;
   label?: string;
-  type?: 'text' | 'textarea' | 'number' | 'select' | 'date' | 'switch';
+  type?: 'text' | 'textarea' | 'number' | 'select' | 'multiselect' | 'date' | 'switch';
   required?: boolean;
   options?: Array<{ value: string; label: string }>;
   placeholder?: string;
-  defaultValue?: string | number | boolean;
+  defaultValue?: string | number | boolean | string[];
   help?: string;
 };
 
-export function SchemaFormBlock(props: { title?: string; fields?: SchemaField[]; submitAction?: string; submitLabel?: string }) {
+export function SchemaFormBlock(props: {
+  title?: string;
+  description?: string;
+  fields?: SchemaField[];
+  submitAction?: string;
+  submitLabel?: string;
+  contextPayload?: Record<string, unknown>;
+}) {
   const { send } = useUiAction();
   const [form] = Form.useForm();
   const [busy, setBusy] = useState(false);
-  const [done, setDone] = useState(false);
+  const [submittedSummary, setSubmittedSummary] = useState<Array<{ label: string; value: string }> | null>(null);
   const fields = props.fields ?? [];
   const systemField = (field: SchemaField) =>
     Boolean(field.name && field.defaultValue !== undefined && ['customerId', 'companyId', 'threadId', 'draftId'].includes(field.name)) ||
@@ -301,34 +322,69 @@ export function SchemaFormBlock(props: { title?: string; fields?: SchemaField[];
   const submit = async (values: Record<string, unknown>) => {
     if (!props.submitAction || busy) return;
     setBusy(true);
-    const payload: Record<string, unknown> = {};
+    const payload: Record<string, unknown> = { ...(props.contextPayload ?? {}) };
+    if (props.title && props.submitAction === 'agent-form-submit') {
+      payload.formTitle = props.title;
+    }
+    const labelMap: Record<string, string> = {};
     for (const field of hiddenFields) {
       if (field.name && field.defaultValue !== undefined) payload[field.name] = field.defaultValue;
+    }
+    const receipt: Array<{ label: string; value: string }> = [];
+    for (const field of visibleFields) {
+      if (field.name && field.label) labelMap[field.name] = field.label;
     }
     for (const [key, value] of Object.entries(values)) {
       // DatePicker dayjs 对象转 ISO 字符串，undefined 不提交。
       if (value === undefined || value === null) continue;
+      let normalized: unknown;
       if (
         typeof value === 'object' &&
         value !== null &&
         'toISOString' in value &&
         typeof (value as { toISOString?: unknown }).toISOString === 'function'
       ) {
-        payload[key] = (value as { toISOString: () => string }).toISOString();
+        normalized = (value as { toISOString: () => string }).toISOString();
       } else {
-        payload[key] = value as unknown;
+        normalized = value as unknown;
       }
+      payload[key] = normalized;
+      const displayVal = Array.isArray(normalized)
+        ? normalized.join('、')
+        : typeof normalized === 'boolean'
+          ? normalized
+            ? '是'
+            : '否'
+          : String(normalized);
+      if (displayVal.trim()) {
+        receipt.push({ label: labelMap[key] ?? key, value: displayVal });
+      }
+    }
+    if (props.submitAction === 'agent-form-submit') {
+      payload.fieldLabels = labelMap;
     }
     const ok = await send(props.submitAction, payload);
     setBusy(false);
-    if (ok) setDone(true);
+    if (ok) setSubmittedSummary(receipt);
   };
 
   return (
-    <BlockShell title={props.title}>
-      {done ? (
-        <div className="rg-form-done">
-          <CheckCircleFilled /> 已提交，助手会继续处理。
+    <BlockShell title={props.title} note={props.description}>
+      {submittedSummary ? (
+        <div className="rg-form-receipt">
+          <div className="rg-form-done">
+            <CheckCircleFilled /> 已提交，助手正在按您的填写继续处理。
+          </div>
+          {submittedSummary.length > 0 ? (
+            <dl className="rg-form-receipt-list">
+              {submittedSummary.slice(0, 8).map((item) => (
+                <div key={item.label}>
+                  <dt>{item.label}</dt>
+                  <dd>{item.value}</dd>
+                </div>
+              ))}
+            </dl>
+          ) : null}
         </div>
       ) : (
         <Form
@@ -354,6 +410,9 @@ export function SchemaFormBlock(props: { title?: string; fields?: SchemaField[];
                 break;
               case 'select':
                 control = <Select options={field.options ?? []} placeholder={field.placeholder ?? '请选择'} allowClear />;
+                break;
+              case 'multiselect':
+                control = <Checkbox.Group options={field.options ?? []} className="rg-form-checkbox-group" />;
                 break;
               case 'date':
                 control = <DatePicker style={{ width: '100%' }} placeholder={field.placeholder ?? '请选择日期'} />;

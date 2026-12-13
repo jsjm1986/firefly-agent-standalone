@@ -178,8 +178,19 @@ function profileFor(scope: ProcurementScope): ResearchProfile {
       : '');
   const explicitCpv = /^\d{8}$/.test(scope.cpvCode ?? '') ? scope.cpvCode : undefined;
   const cpv = explicitCpv ?? (insulator ? '44111511' : undefined);
-  const exact = (value: string): Relevance | null =>
-    keyword && fold(value).includes(fold(keyword)) ? (hasRequestedSpecs(value) ? 'PRODUCT' : 'CATEGORY') : null;
+  const keywordTokens = fold(keyword)
+    .split(/[\s,/-]+/)
+    .map((t) => t.replace(/s$/, ''))
+    .filter((t) => t.length >= 3 && !['and', 'for', 'the', 'with', 'del', 'der', 'und', 'des', 'les', 'para', 'con'].includes(t));
+  const exact = (value: string): Relevance | null => {
+    if (!keyword) return null;
+    const normalized = fold(value);
+    if (normalized.includes(fold(keyword))) return hasRequestedSpecs(value) ? 'PRODUCT' : 'CATEGORY';
+    if (keywordTokens.length >= 2 && keywordTokens.every((tok) => normalized.includes(tok))) {
+      return hasRequestedSpecs(value) ? 'PRODUCT' : 'CATEGORY';
+    }
+    return null;
+  };
   const insulatorWord = /\b(?:insulator|aislador|isolador|isolateur|isolatore|isolator)[a-z]*\b|绝缘子/;
   const glass = /\b(?:glass|vidro|vidrio|verre|vetro|glas)\b|玻璃/;
   const composite = /\b(?:composite|polimeric|polymeric|komposit)[a-z]*\b|复合/;

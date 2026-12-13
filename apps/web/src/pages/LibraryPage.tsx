@@ -25,13 +25,16 @@ import { App, Drawer, Input, Pagination, Segmented, Select } from 'antd';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ApiError, apiRequest, apiUpload } from '../api/client';
+import type { AiDossierConflict } from '@firefly/shared';
 import { downloadSourceOriginal } from '../api/workspace';
 import { asArray, asNumber, asString, asStringOrUndefined, isRecord, pick } from '../utils/parse';
 import { formatFullTime } from '../utils/time';
 import { SOURCE_KIND_ZH, SOURCE_STATUS_TONE, SOURCE_STATUS_ZH, zhOf } from '../utils/zh';
-import { useWorkspace } from '../WorkspaceScope';
+import { conversationUrl, useWorkspace } from '../WorkspaceScope';
 import { PageShell } from './PageShell';
 import { ProductSpecWorkspace } from './ProductSpecWorkspace';
+import { CompanyAiProfilePanel } from './CompanyAiProfilePanel';
+import { CompanyMemoryTab } from './CompanyMemoryTab';
 
 /* ---------- 类型与解析 ---------- */
 
@@ -195,12 +198,17 @@ export function LibraryPage() {
   const requestedPart = params.get('part') ?? '';
   const requestedTab = params.get('tab');
   const requestedProduct = params.get('product') ?? '';
-  const activeTab: 'specs' | 'sources' =
-    requestedTab === 'sources' || (Boolean(requestedSource) && requestedTab !== 'specs') ? 'sources' : 'specs';
-  const switchTab = (nextTab: 'specs' | 'sources') => {
+  type LibraryTab = 'specs' | 'profile' | 'memory' | 'sources';
+  const activeTab: LibraryTab =
+    requestedTab === 'profile' || requestedTab === 'memory' || requestedTab === 'sources' || requestedTab === 'specs'
+      ? requestedTab
+      : requestedSource
+        ? 'sources'
+        : 'specs';
+  const switchTab = (nextTab: LibraryTab) => {
     const next = new URLSearchParams(params);
     next.set('tab', nextTab);
-    if (nextTab === 'specs') {
+    if (nextTab !== 'sources') {
       next.delete('source');
       next.delete('part');
     }
@@ -211,8 +219,10 @@ export function LibraryPage() {
   const [companyName, setCompanyName] = useState('');
   const [boot, setBoot] = useState<'loading' | 'ready' | 'error'>('loading');
   const [bootError, setBootError] = useState('');
+  const [tabRefreshKey, setTabRefreshKey] = useState(0);
 
   const [items, setItems] = useState<SourceItem[]>([]);
+  const [conflicts, setConflicts] = useState<AiDossierConflict[]>([]);
   const [listState, setListState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [listError, setListError] = useState('');
 
@@ -284,6 +294,21 @@ export function LibraryPage() {
     if (boot === 'ready') void loadSources();
   }, [boot, loadSources]);
 
+  useEffect(() => {
+    if (boot !== 'ready' || !companyId) return;
+    let cancelled = false;
+    void apiRequest<{ conflicts: AiDossierConflict[] }>(`/companies/${encodeURIComponent(companyId)}/ai-dossiers/conflicts`)
+      .then((res) => {
+        if (!cancelled) setConflicts(res.conflicts ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setConflicts([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [boot, companyId, activeTab]);
+
   /* ---------- 搜索 / 分类 / 分页（客户端，列表接口无服务端查询参数） ---------- */
   const kinds = useMemo(() => [...new Set(items.map((item) => item.kind))], [items]);
   const filtered = useMemo(() => {
@@ -327,12 +352,27 @@ export function LibraryPage() {
       subtitle="左侧维护给 AI 干活用的「行业专属产品作业说明书」（防偏词/买方规则/动态规格/禁说红线），右侧管理原始企业资料。"
       actions={
         <div className="lib-actions">
-          <button type="button" className="rg-btn rg-btn-sm" onClick={() => void loadSources()} disabled={listState === 'loading'}>
+          <button
+            type="button"
+            className="rg-btn rg-btn-sm"
+            onClick={() => {
+              setTabRefreshKey((k) => k + 1);
+              void loadSources();
+            }}
+            disabled={listState === 'loading'}
+          >
             <ReloadOutlined /> 刷新
           </button>
-          <button type="button" className="rg-btn rg-btn-primary rg-btn-sm" onClick={() => setUploadOpen(true)} disabled={boot !== 'ready'}>
-            <PlusOutlined /> 添加资料
-          </button>
+          {canWrite ? (
+            <button
+              type="button"
+              className="rg-btn rg-btn-primary rg-btn-sm"
+              onClick={() => setUploadOpen(true)}
+              disabled={boot !== 'ready'}
+            >
+              <PlusOutlined /> 添加资料
+            </button>
+          ) : null}
         </div>
       }
     >
@@ -349,7 +389,7 @@ export function LibraryPage() {
           <DatabaseOutlined />
           <p>{bootError}</p>
           <small>资料库依附于企业工作区。</small>
-          <Link to="/" className="rg-btn rg-btn-sm">
+          <Link to={conversationUrl(companyId || requestedCompany)} className="rg-btn rg-btn-sm">
             返回对话
           </Link>
         </div>
@@ -357,6 +397,31 @@ export function LibraryPage() {
 
       {boot === 'ready' ? (
         <>
+          {conflicts.length > 0 ? (
+            <details className="lib-conflict-strip" aria-label="跨档案口径冲突提醒">
+              <summary className="lib-conflict-head">
+                <strong>检测到 {conflicts.length} 项跨档案口径冲突</strong>
+                <span>为避免 AI 对外写错，建议先统一矛盾规则（高危冲突会暂时锁定全自动托管）· 点击展开核对</span>
+              </summary>
+              <ul className="lib-conflict-list">
+                {conflicts.slice(0, 6).map((conflict) => (
+                  <li key={conflict.id} className="lib-conflict-item">
+                    <span className={conflict.severity === 'HIGH' ? 'ap-tag ap-tag-redline' : 'ap-tag'}>
+                      {conflict.severity === 'HIGH' ? '高危' : '提示'}
+                    </span>
+                    <span className="lib-conflict-text">
+                      <strong>{conflict.title}</strong>
+                      <small>{conflict.detail}</small>
+                    </span>
+                    <Link className="rg-btn rg-btn-sm" to={conflict.fixRoute}>
+                      去核对
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ) : null}
+
           <div className="lib-view-tabs" role="tablist" aria-label="企业知识库视图">
             <button
               type="button"
@@ -366,6 +431,24 @@ export function LibraryPage() {
               onClick={() => switchTab('specs')}
             >
               AI 产品说明书
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'profile'}
+              className={`lib-view-tab${activeTab === 'profile' ? ' active' : ''}`}
+              onClick={() => switchTab('profile')}
+            >
+              企业画像契约
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'memory'}
+              className={`lib-view-tab${activeTab === 'memory' ? ' active' : ''}`}
+              onClick={() => switchTab('memory')}
+            >
+              AI 经营记忆
             </button>
             <button
               type="button"
@@ -381,11 +464,16 @@ export function LibraryPage() {
 
           {activeTab === 'specs' ? (
             <ProductSpecWorkspace
+              key={`specs-${companyId}-${tabRefreshKey}`}
               companyId={companyId}
               initialProduct={requestedProduct || undefined}
               canWrite={canWrite}
               onNeedUpload={() => setUploadOpen(true)}
             />
+          ) : activeTab === 'profile' ? (
+            <CompanyAiProfilePanel key={`profile-${companyId}-${tabRefreshKey}`} companyId={companyId} canWrite={canWrite} />
+          ) : activeTab === 'memory' ? (
+            <CompanyMemoryTab key={`memory-${companyId}-${tabRefreshKey}`} companyId={companyId} canWrite={canWrite} />
           ) : (
             <>
               <section className="lib-toolbar">
@@ -436,9 +524,11 @@ export function LibraryPage() {
                   {items.length === 0 ? (
                     <>
                       <p>资料库还是空的。企业画像与市场研究需要资料作为分析依据——先导入第一份资料。</p>
-                      <button type="button" className="rg-btn rg-btn-primary rg-btn-sm" onClick={() => setUploadOpen(true)}>
-                        <PlusOutlined /> 导入第一份资料
-                      </button>
+                      {canWrite ? (
+                        <button type="button" className="rg-btn rg-btn-primary rg-btn-sm" onClick={() => setUploadOpen(true)}>
+                          <PlusOutlined /> 导入第一份资料
+                        </button>
+                      ) : null}
                     </>
                   ) : (
                     <p>没有匹配「{search}」的资料。</p>
@@ -464,7 +554,7 @@ export function LibraryPage() {
                           <span className={`int-status int-status-${SOURCE_STATUS_TONE[item.status] ?? 'off'}`}>
                             {zhOf(SOURCE_STATUS_ZH, item.status)}
                           </span>
-                          <span className="lib-row-go">查看 ›</span>
+                          <span className="lib-row-go">查看</span>
                         </button>
                       </li>
                     ))}
@@ -720,7 +810,13 @@ function UploadDrawer({
         ]}
       />
 
-      {success ? <ImportSuccessPanel success={success} onContinue={() => setSuccess(null)} /> : null}
+      {success ? (
+        <ImportSuccessPanel
+          success={success}
+          companyId={basePath.split('/companies/')[1]?.split('/')[0]}
+          onContinue={() => setSuccess(null)}
+        />
+      ) : null}
 
       {!success && mode === 'file' ? <FileImport basePath={basePath} onImported={imported} onProgress={onProgress} /> : null}
       {!success && mode === 'text' ? <TextImport basePath={basePath} onImported={imported} /> : null}
@@ -730,7 +826,7 @@ function UploadDrawer({
 }
 
 /** 导入成功面板：含「回到对话生成/更新画像」的引导。 */
-function ImportSuccessPanel({ success, onContinue }: { success: UploadSuccess; onContinue: () => void }) {
+function ImportSuccessPanel({ success, companyId, onContinue }: { success: UploadSuccess; companyId?: string; onContinue: () => void }) {
   return (
     <div className="lib-success">
       <p className="lib-success-title">
@@ -753,7 +849,7 @@ function ImportSuccessPanel({ success, onContinue }: { success: UploadSuccess; o
       ) : null}
       <p className="lib-success-hint">资料已可作为分析依据。回到对话，让助手「生成画像」或「更新画像」即可引用。</p>
       <div className="lib-success-actions">
-        <Link to="/" className="rg-btn rg-btn-primary rg-btn-sm">
+        <Link to={conversationUrl(companyId)} className="rg-btn rg-btn-primary rg-btn-sm">
           回到对话生成/更新画像
         </Link>
         <button type="button" className="rg-btn rg-btn-sm" onClick={onContinue}>

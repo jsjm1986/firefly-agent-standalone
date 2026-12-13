@@ -7,6 +7,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { App } from 'antd';
 import { apiRequest } from '../api/client';
 import { formatFullTime } from '../utils/time';
+import '../styles/ai-dossiers.css';
 
 type MemoryCategory = 'market_preference' | 'pricing_terms' | 'outreach_style' | 'learned_rule';
 
@@ -18,10 +19,19 @@ type MemoryItem = {
   updatedAt: string;
 };
 
+type MemoryPromptInfo = {
+  text: string;
+  charCount: number;
+  maxChars: number;
+  includedIds: string[];
+  truncatedCount: number;
+};
+
 type MemorySnapshot = {
   items: MemoryItem[];
   lastDreamAt: string | null;
   updatedAt: string | null;
+  promptInfo?: MemoryPromptInfo;
 };
 
 const CATEGORY_OPTIONS: Array<{ value: MemoryCategory; label: string; placeholder: string }> = [
@@ -70,6 +80,11 @@ export function CompanyMemoryTab({ companyId, canWrite }: { companyId: string; c
   const [saving, setSaving] = useState(false);
   const [dreaming, setDreaming] = useState(false);
   const [deletingId, setDeletingId] = useState('');
+  const [showPrompt, setShowPrompt] = useState(false);
+  const [editingId, setEditingId] = useState('');
+  const [editCategory, setEditCategory] = useState<MemoryCategory>('market_preference');
+  const [editContent, setEditContent] = useState('');
+  const [updatingId, setUpdatingId] = useState('');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -108,6 +123,25 @@ export function CompanyMemoryTab({ companyId, canWrite }: { companyId: string; c
     }
   };
 
+  const handleSaveEdit = async (itemId: string) => {
+    const trimmed = editContent.trim();
+    if (!canWrite || updatingId || trimmed.length < 4) return;
+    setUpdatingId(itemId);
+    try {
+      const res = await apiRequest<{ snapshot: MemorySnapshot; promptInfo?: MemoryPromptInfo }>(
+        `/companies/${encodeURIComponent(companyId)}/memory/${encodeURIComponent(itemId)}`,
+        { method: 'PUT', body: { category: editCategory, content: trimmed } },
+      );
+      setSnapshot({ ...res.snapshot, ...(res.promptInfo ? { promptInfo: res.promptInfo } : {}) });
+      setEditingId('');
+      message.success('已修订并锁定为人工规则（自动整理不会覆盖）');
+    } catch (cause) {
+      message.error(cause instanceof Error ? cause.message : '修订记忆失败');
+    } finally {
+      setUpdatingId('');
+    }
+  };
+
   const handleDelete = async (itemId: string) => {
     if (!canWrite || deletingId) return;
     setDeletingId(itemId);
@@ -117,6 +151,7 @@ export function CompanyMemoryTab({ companyId, canWrite }: { companyId: string; c
         { method: 'DELETE' },
       );
       setSnapshot(res.snapshot);
+      await load();
       message.success('已删除该条记忆');
     } catch (cause) {
       message.error(cause instanceof Error ? cause.message : '删除记忆失败');
@@ -155,16 +190,47 @@ export function CompanyMemoryTab({ companyId, canWrite }: { companyId: string; c
               {snapshot.lastDreamAt ? ` 上次自动整理：${formatFullTime(snapshot.lastDreamAt)}。` : ''}
             </p>
           </div>
-          {canWrite ? (
-            <button type="button" className="rg-btn rg-btn-sm" disabled={dreaming} onClick={() => void handleDream()}>
-              {dreaming ? '正在整理…' : '立即整理近期对话记忆'}
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button type="button" className="rg-btn rg-btn-sm" onClick={() => setShowPrompt((v) => !v)}>
+              {showPrompt ? '收起 AI 原文' : '查看 AI 读取原文'}
             </button>
-          ) : null}
+            {canWrite ? (
+              <button type="button" className="rg-btn rg-btn-sm" disabled={dreaming} onClick={() => void handleDream()}>
+                {dreaming ? '正在整理…' : '立即整理近期对话记忆'}
+              </button>
+            ) : null}
+          </div>
         </div>
 
+        {showPrompt ? (
+          <div className="aid-prompt-box" style={{ marginBottom: 14 }}>
+            <div className="aid-prompt-head">
+              <span>
+                所见即 AI 所读（注入主对话、开发信、询盘回复与托管引擎 · {snapshot.promptInfo?.charCount ?? 0} /{' '}
+                {snapshot.promptInfo?.maxChars ?? 900} 字
+                {snapshot.promptInfo && snapshot.promptInfo.truncatedCount > 0
+                  ? ` · 另有 ${snapshot.promptInfo.truncatedCount} 条超出预算未进入首屏`
+                  : ''}
+                ）
+              </span>
+              <button
+                type="button"
+                className="rg-btn rg-btn-sm"
+                onClick={() => {
+                  void navigator.clipboard.writeText(snapshot.promptInfo?.text ?? '');
+                  message.success('已复制 AI 经营记忆喂模原文');
+                }}
+              >
+                复制全文
+              </button>
+            </div>
+            <pre className="aid-prompt-pre">{snapshot.promptInfo?.text || '（当前暂无注入内容）'}</pre>
+          </div>
+        ) : null}
+
         {canWrite ? (
-          <form onSubmit={(event) => void handleAdd(event)} style={{ marginBottom: 16 }}>
-            <div className="hs-form-grid">
+          <form onSubmit={(event) => void handleAdd(event)} className="hs-memory-form">
+            <div className="hs-memory-form-grid">
               <label className="hs-field">
                 记忆分类
                 <select value={category} onChange={(e) => setCategory(e.target.value as MemoryCategory)} disabled={saving}>
@@ -175,7 +241,7 @@ export function CompanyMemoryTab({ companyId, canWrite }: { companyId: string; c
                   ))}
                 </select>
               </label>
-              <label className="hs-field" style={{ gridColumn: 'span 2' }}>
+              <label className="hs-field">
                 长期规则或偏好（4–180 字）
                 <input
                   value={content}
@@ -211,45 +277,107 @@ export function CompanyMemoryTab({ companyId, canWrite }: { companyId: string; c
             暂未保存长期经营记忆。在上方添加一条规则，或在主对话中吩咐「记住：以后只开发马来西亚 EPC 买家、统一报 FOB 上海」。
           </p>
         ) : (
-          <table className="hs-table">
-            <thead>
-              <tr>
-                <th style={{ width: 132 }}>分类</th>
-                <th>规则与偏好内容</th>
-                <th style={{ width: 112 }}>来源</th>
-                <th style={{ width: 148 }} className="hs-num">
-                  更新时间
-                </th>
-                {canWrite ? <th style={{ width: 72, textAlign: 'right' }}>操作</th> : null}
-              </tr>
-            </thead>
-            <tbody>
-              {snapshot.items.map((item) => (
-                <tr key={item.id}>
-                  <td>
-                    <span className="ap-tag">{CATEGORY_LABELS[item.category] ?? item.category}</span>
-                  </td>
-                  <td>{item.content}</td>
-                  <td style={{ color: 'var(--muted)', fontSize: 12 }}>{SOURCE_LABELS[item.source] ?? item.source}</td>
-                  <td className="hs-num" style={{ color: 'var(--muted)', fontSize: 12 }}>
-                    {formatFullTime(item.updatedAt)}
-                  </td>
-                  {canWrite ? (
-                    <td style={{ textAlign: 'right' }}>
-                      <button
-                        type="button"
-                        className="rg-btn rg-btn-sm"
-                        disabled={deletingId === item.id}
-                        onClick={() => void handleDelete(item.id)}
-                      >
-                        {deletingId === item.id ? '删除中' : '删除'}
-                      </button>
-                    </td>
-                  ) : null}
+          <div className="hs-table-wrap">
+            <table className="hs-table">
+              <thead>
+                <tr>
+                  <th style={{ width: 132 }}>分类</th>
+                  <th>规则与偏好内容</th>
+                  <th style={{ width: 112 }}>来源</th>
+                  <th style={{ width: 148 }} className="hs-num">
+                    更新时间
+                  </th>
+                  {canWrite ? <th style={{ width: 128, textAlign: 'right' }}>操作</th> : null}
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {snapshot.items.map((item) => {
+                  const isEditing = editingId === item.id;
+                  return (
+                    <tr key={item.id}>
+                      <td>
+                        {isEditing ? (
+                          <select
+                            value={editCategory}
+                            onChange={(e) => setEditCategory(e.target.value as MemoryCategory)}
+                            style={{ width: '100%', padding: '4px 6px', fontSize: 12 }}
+                          >
+                            {CATEGORY_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <span className="ap-tag">{CATEGORY_LABELS[item.category] ?? item.category}</span>
+                        )}
+                      </td>
+                      <td>
+                        {isEditing ? (
+                          <input
+                            value={editContent}
+                            onChange={(e) => setEditContent(e.target.value)}
+                            maxLength={180}
+                            style={{ width: '100%', padding: '5px 8px', fontSize: 13 }}
+                          />
+                        ) : (
+                          item.content
+                        )}
+                      </td>
+                      <td style={{ color: 'var(--muted)', fontSize: 12 }}>
+                        {SOURCE_LABELS[item.source] ?? item.source}
+                        {item.source === 'user' ? ' · 锁定' : ''}
+                      </td>
+                      <td className="hs-num" style={{ color: 'var(--muted)', fontSize: 12 }}>
+                        {formatFullTime(item.updatedAt)}
+                      </td>
+                      {canWrite ? (
+                        <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                          {isEditing ? (
+                            <div style={{ display: 'inline-flex', gap: 6 }}>
+                              <button
+                                type="button"
+                                className="rg-btn rg-btn-sm rg-btn-primary"
+                                disabled={updatingId === item.id || editContent.trim().length < 4}
+                                onClick={() => void handleSaveEdit(item.id)}
+                              >
+                                保存
+                              </button>
+                              <button type="button" className="rg-btn rg-btn-sm" onClick={() => setEditingId('')}>
+                                取消
+                              </button>
+                            </div>
+                          ) : (
+                            <div style={{ display: 'inline-flex', gap: 6 }}>
+                              <button
+                                type="button"
+                                className="rg-btn rg-btn-sm"
+                                onClick={() => {
+                                  setEditingId(item.id);
+                                  setEditCategory(item.category);
+                                  setEditContent(item.content);
+                                }}
+                              >
+                                编辑
+                              </button>
+                              <button
+                                type="button"
+                                className="rg-btn rg-btn-sm"
+                                disabled={deletingId === item.id}
+                                onClick={() => void handleDelete(item.id)}
+                              >
+                                {deletingId === item.id ? '删除中' : '删除'}
+                              </button>
+                            </div>
+                          )}
+                        </td>
+                      ) : null}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         )}
       </section>
     </div>

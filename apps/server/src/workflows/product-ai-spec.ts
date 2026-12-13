@@ -517,25 +517,34 @@ function applyUserLocks(
   if (edited.has('searchPack.negativeKeywords')) {
     next.searchPack = {
       ...next.searchPack,
-      negativeKeywords: uniqueStrings([...prior.searchPack.negativeKeywords, ...next.searchPack.negativeKeywords], 20),
+      // 尊重人工修订后的排除词清单，不再把人工删除的词合并复活
+      negativeKeywords: uniqueStrings(prior.searchPack.negativeKeywords, 20),
     };
   }
   if (edited.has('searchPack')) {
     next.searchPack = {
-      englishNames: uniqueStrings([...prior.searchPack.englishNames, ...next.searchPack.englishNames], 12),
-      localAliases: uniqueStrings([...prior.searchPack.localAliases, ...next.searchPack.localAliases], 16),
-      hsCodes: uniqueStrings([...prior.searchPack.hsCodes, ...next.searchPack.hsCodes], 8),
-      cpvCodes: uniqueStrings([...prior.searchPack.cpvCodes, ...next.searchPack.cpvCodes], 8),
-      positiveKeywords: uniqueStrings([...prior.searchPack.positiveKeywords, ...next.searchPack.positiveKeywords], 20),
-      negativeKeywords: uniqueStrings([...prior.searchPack.negativeKeywords, ...next.searchPack.negativeKeywords], 20),
+      englishNames: prior.searchPack.englishNames.length ? uniqueStrings(prior.searchPack.englishNames, 12) : next.searchPack.englishNames,
+      localAliases: prior.searchPack.localAliases.length ? uniqueStrings(prior.searchPack.localAliases, 16) : next.searchPack.localAliases,
+      hsCodes: prior.searchPack.hsCodes.length ? uniqueStrings(prior.searchPack.hsCodes, 8) : next.searchPack.hsCodes,
+      cpvCodes: prior.searchPack.cpvCodes.length ? uniqueStrings(prior.searchPack.cpvCodes, 8) : next.searchPack.cpvCodes,
+      positiveKeywords: prior.searchPack.positiveKeywords.length
+        ? uniqueStrings(prior.searchPack.positiveKeywords, 20)
+        : next.searchPack.positiveKeywords,
+      negativeKeywords: edited.has('searchPack.negativeKeywords')
+        ? uniqueStrings(prior.searchPack.negativeKeywords, 20)
+        : prior.searchPack.negativeKeywords.length
+          ? uniqueStrings(prior.searchPack.negativeKeywords, 20)
+          : next.searchPack.negativeKeywords,
     };
   }
   if (edited.has('buyerIcp')) {
     next.buyerIcp = {
-      applications: uniqueStrings([...prior.buyerIcp.applications, ...next.buyerIcp.applications], 12),
-      targetBuyerRoles: uniqueStrings([...prior.buyerIcp.targetBuyerRoles, ...next.buyerIcp.targetBuyerRoles], 12),
-      buyingSignals: uniqueStrings([...prior.buyerIcp.buyingSignals, ...next.buyerIcp.buyingSignals], 12),
-      disqualifiers: uniqueStrings([...prior.buyerIcp.disqualifiers, ...next.buyerIcp.disqualifiers], 12),
+      applications: prior.buyerIcp.applications.length ? uniqueStrings(prior.buyerIcp.applications, 12) : next.buyerIcp.applications,
+      targetBuyerRoles: prior.buyerIcp.targetBuyerRoles.length
+        ? uniqueStrings(prior.buyerIcp.targetBuyerRoles, 12)
+        : next.buyerIcp.targetBuyerRoles,
+      buyingSignals: prior.buyerIcp.buyingSignals.length ? uniqueStrings(prior.buyerIcp.buyingSignals, 12) : next.buyerIcp.buyingSignals,
+      disqualifiers: uniqueStrings(prior.buyerIcp.disqualifiers, 12),
     };
   }
   if (edited.has('commercialBoundary')) {
@@ -543,8 +552,11 @@ function applyUserLocks(
   }
   if (edited.has('proofAndRedlines.redlines') || edited.has('proofAndRedlines')) {
     next.proofAndRedlines = {
-      ...next.proofAndRedlines,
-      redlines: uniqueStrings([...prior.proofAndRedlines.redlines, ...next.proofAndRedlines.redlines], 16),
+      verifiedProofs:
+        edited.has('proofAndRedlines') && prior.proofAndRedlines.verifiedProofs.length
+          ? prior.proofAndRedlines.verifiedProofs
+          : next.proofAndRedlines.verifiedProofs,
+      redlines: uniqueStrings(prior.proofAndRedlines.redlines, 16),
     };
   }
   // 保留所有被用户锁定的动态参数
@@ -582,7 +594,12 @@ export async function listProductAiSpecs(
   const backed = state.facts.filter((f) => hasFactSource(f) && sources.has(f.evidenceSourceId!));
   const pending = state.history.filter((f) => f.profileVersionId === state.profile?.id && ['DRAFT', 'PENDING'].includes(f.status));
   const allClaims = [...backed, ...pending];
-  const authorizedTerms = searchTerms.map((r) => (typeof r.data['text'] === 'string' ? r.data['text'].trim() : '')).filter(Boolean);
+  const authorizedTerms = searchTerms
+    .map((r) => {
+      const val = r.data['text'] ?? r.data['term'];
+      return typeof val === 'string' ? val.trim() : '';
+    })
+    .filter(Boolean);
   const memoryRedlines = memory.items.filter((i) => i.category === 'pricing_terms' || i.category === 'learned_rule').map((i) => i.content);
   const memoryBuyerHints = memory.items.filter((i) => i.category === 'market_preference').map((i) => i.content);
 
@@ -679,7 +696,12 @@ export async function compileProductAiSpec(
   const productClaims = factsForProduct(allClaims, trimmedName);
   const useClaims = useFactsForProduct(allClaims, trimmedName);
   const catalogItem = findMatchingCatalogItem(catalog, trimmedName);
-  const authorizedTerms = searchTerms.map((r) => (typeof r.data['text'] === 'string' ? r.data['text'].trim() : '')).filter(Boolean);
+  const authorizedTerms = searchTerms
+    .map((r) => {
+      const val = r.data['text'] ?? r.data['term'];
+      return typeof val === 'string' ? val.trim() : '';
+    })
+    .filter(Boolean);
   const memoryRedlines = memory.items.filter((i) => i.category === 'pricing_terms' || i.category === 'learned_rule').map((i) => i.content);
   const memoryBuyerHints = memory.items.filter((i) => i.category === 'market_preference').map((i) => i.content);
 
@@ -861,20 +883,20 @@ export async function updateProductAiSpec(
     compiledFrom: { ...existing.compiledFrom, compiledAt: new Date().toISOString() },
   };
 
-  if (patch.offeringMode !== undefined) {
+  if (patch.offeringMode !== undefined && patch.offeringMode !== existing.offeringMode) {
     next.offeringMode = patch.offeringMode;
     edited.add('offeringMode');
   }
-  if (patch.industryLabel !== undefined) {
+  if (patch.industryLabel !== undefined && patch.industryLabel !== existing.industryLabel) {
     next.industryLabel = patch.industryLabel;
     edited.add('industryLabel');
   }
-  if (patch.aiDefinition !== undefined) {
+  if (patch.aiDefinition !== undefined && patch.aiDefinition !== existing.aiDefinition) {
     next.aiDefinition = patch.aiDefinition;
     edited.add('aiDefinition');
   }
   if (patch.searchPack) {
-    next.searchPack = {
+    const nextSp = {
       englishNames: patch.searchPack.englishNames ?? existing.searchPack.englishNames,
       localAliases: patch.searchPack.localAliases ?? existing.searchPack.localAliases,
       hsCodes: patch.searchPack.hsCodes ?? existing.searchPack.hsCodes,
@@ -882,39 +904,61 @@ export async function updateProductAiSpec(
       positiveKeywords: patch.searchPack.positiveKeywords ?? existing.searchPack.positiveKeywords,
       negativeKeywords: patch.searchPack.negativeKeywords ?? existing.searchPack.negativeKeywords,
     };
-    edited.add('searchPack');
-    if (patch.searchPack.negativeKeywords) edited.add('searchPack.negativeKeywords');
+    if (JSON.stringify(nextSp) !== JSON.stringify(existing.searchPack)) {
+      next.searchPack = nextSp;
+      edited.add('searchPack');
+    }
+    if (
+      patch.searchPack.negativeKeywords &&
+      JSON.stringify(nextSp.negativeKeywords) !== JSON.stringify(existing.searchPack.negativeKeywords)
+    ) {
+      edited.add('searchPack.negativeKeywords');
+    }
   }
   if (patch.buyerIcp) {
-    next.buyerIcp = {
+    const nextIcp = {
       applications: patch.buyerIcp.applications ?? existing.buyerIcp.applications,
       targetBuyerRoles: patch.buyerIcp.targetBuyerRoles ?? existing.buyerIcp.targetBuyerRoles,
       buyingSignals: patch.buyerIcp.buyingSignals ?? existing.buyerIcp.buyingSignals,
       disqualifiers: patch.buyerIcp.disqualifiers ?? existing.buyerIcp.disqualifiers,
     };
-    edited.add('buyerIcp');
+    if (JSON.stringify(nextIcp) !== JSON.stringify(existing.buyerIcp)) {
+      next.buyerIcp = nextIcp;
+      edited.add('buyerIcp');
+    }
   }
   if (patch.commercialBoundary) {
-    next.commercialBoundary = {
+    const nextCb = {
       pricingModel: patch.commercialBoundary.pricingModel ?? existing.commercialBoundary.pricingModel,
       floorPriceSummary: patch.commercialBoundary.floorPriceSummary ?? existing.commercialBoundary.floorPriceSummary,
       moqSummary: patch.commercialBoundary.moqSummary ?? existing.commercialBoundary.moqSummary,
       leadTimeSummary: patch.commercialBoundary.leadTimeSummary ?? existing.commercialBoundary.leadTimeSummary,
       deliveryOrPackaging: patch.commercialBoundary.deliveryOrPackaging ?? existing.commercialBoundary.deliveryOrPackaging,
     };
-    edited.add('commercialBoundary');
+    if (JSON.stringify(nextCb) !== JSON.stringify(existing.commercialBoundary)) {
+      next.commercialBoundary = nextCb;
+      edited.add('commercialBoundary');
+    }
   }
   if (patch.proofAndRedlines) {
-    next.proofAndRedlines = {
+    const nextPr = {
       verifiedProofs: patch.proofAndRedlines.verifiedProofs ?? existing.proofAndRedlines.verifiedProofs,
       redlines: patch.proofAndRedlines.redlines ?? existing.proofAndRedlines.redlines,
     };
-    edited.add('proofAndRedlines');
-    if (patch.proofAndRedlines.redlines) edited.add('proofAndRedlines.redlines');
+    if (JSON.stringify(nextPr) !== JSON.stringify(existing.proofAndRedlines)) {
+      next.proofAndRedlines = nextPr;
+      edited.add('proofAndRedlines');
+    }
+    if (patch.proofAndRedlines.redlines && JSON.stringify(nextPr.redlines) !== JSON.stringify(existing.proofAndRedlines.redlines)) {
+      edited.add('proofAndRedlines.redlines');
+    }
   }
-  if (patch.dynamicSpecs) {
+  if (patch.dynamicSpecs && JSON.stringify(patch.dynamicSpecs) !== JSON.stringify(existing.dynamicSpecs)) {
     next.dynamicSpecs = patch.dynamicSpecs;
     edited.add('dynamicSpecs');
+  }
+  if (patch.unlockFields?.length) {
+    for (const f of patch.unlockFields) edited.delete(f);
   }
 
   next.userEditedFields = [...edited];

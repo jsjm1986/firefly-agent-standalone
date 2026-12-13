@@ -16,7 +16,7 @@ import { AppError } from '@firefly/shared';
 import { parseDocument, type ParsedDocument, type SourceContentExtractor, type WebsiteFetchResult } from '@firefly/domain';
 import type { Repository } from '../db/types.js';
 import type { ServerEnv } from '../env.js';
-import { authenticate } from '../auth/index.js';
+import { authenticate, requireRole, writeRoles } from '../auth/index.js';
 
 export type UploadStorage = {
   put(originalName: string, data: Buffer): Promise<string>;
@@ -178,7 +178,7 @@ export async function registerSourceRoutes(app: FastifyInstance, context: Source
     };
   });
 
-  app.post(`${base}/text`, { preHandler: authenticate }, async (request, reply) => {
+  app.post(`${base}/text`, { preHandler: requireRole(...writeRoles) }, async (request, reply) => {
     const { companyId } = paramsSchema.parse(request.params);
     await requireCompany(repository, request.user, companyId);
     const body = textSourceSchema.parse(request.body);
@@ -206,7 +206,7 @@ export async function registerSourceRoutes(app: FastifyInstance, context: Source
     return reply.code(201).send({ source });
   });
 
-  app.post(`${base}/url`, { preHandler: authenticate }, async (request, reply) => {
+  app.post(`${base}/url`, { preHandler: requireRole(...writeRoles) }, async (request, reply) => {
     const { companyId } = paramsSchema.parse(request.params);
     await requireCompany(repository, request.user, companyId);
     const body = urlSourceSchema.parse(request.body);
@@ -235,7 +235,7 @@ export async function registerSourceRoutes(app: FastifyInstance, context: Source
     return reply.code(201).send({ source, parser: 'website', warnings: fetched.warnings });
   });
 
-  app.post(`${base}/file`, { preHandler: authenticate }, async (request, reply) => {
+  app.post(`${base}/file`, { preHandler: requireRole(...writeRoles) }, async (request, reply) => {
     const { companyId } = paramsSchema.parse(request.params);
     await requireCompany(repository, request.user, companyId);
     let part: MultipartFile | undefined;

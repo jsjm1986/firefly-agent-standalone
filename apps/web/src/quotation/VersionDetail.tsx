@@ -209,7 +209,8 @@ export function VersionDetail({
   const [preview, setPreview] = useState<{ title: string; html: string } | null>(null);
   const [docsKey, setDocsKey] = useState(0);
   const [sendOpen, setSendOpen] = useState(false);
-  const [sendNote, setSendNote] = useState('');
+  const [sendSubject, setSendSubject] = useState('');
+  const [sendBody, setSendBody] = useState('');
   const [sendingEmail, setSendingEmail] = useState(false);
   const orders = useTradeOrders(companyId);
 
@@ -275,6 +276,32 @@ export function VersionDetail({
   const inactiveLines = (result?.lines ?? []).filter((line) => !line.active);
   const insurance = result?.insurance;
 
+  const openSendModal = (): void => {
+    const defaultSubject = `Official Quotation V${version.revision} (${input.term} ${input.currency} ${result?.computedTotal ?? 'TBD'})`;
+    const goodsLines = (input.goods ?? []).map((g, idx) => `${idx + 1}. ${g.description} — Qty: ${g.quantity} ${g.unit}`).join('\n');
+    const defaultBody = [
+      `Dear ${customerName || 'Partner'} Team,`,
+      '',
+      `Please find below our formal quotation (Revision V${version.revision}) for your review:`,
+      '',
+      `Trade Term: ${input.term}`,
+      `Total Amount: ${input.currency} ${result?.computedTotal ?? 'TBD'}`,
+      input.validUntil ? `Valid Until: ${input.validUntil}` : '',
+      input.conditions?.leadTime ? `Lead Time: ${input.conditions.leadTime}` : '',
+      input.conditions?.payment ? `Payment Terms: ${input.conditions.payment}` : '',
+      goodsLines ? `\nItems:\n${goodsLines}` : '',
+      '',
+      'Please let us know if you need any technical datasheet, sample arrangement, or proforma invoice.',
+      '',
+      'Best regards,',
+    ]
+      .filter((line) => line !== '')
+      .join('\n');
+    setSendSubject(defaultSubject);
+    setSendBody(defaultBody);
+    setSendOpen(true);
+  };
+
   const sendQuoteEmail = async (): Promise<void> => {
     if (!version || sendingEmail) return;
     setSendingEmail(true);
@@ -283,12 +310,14 @@ export function VersionDetail({
         `/companies/${encodeURIComponent(companyId)}/quotations/${encodeURIComponent(version.id)}/send-email`,
         {
           method: 'POST',
-          body: sendNote.trim() ? { note: sendNote.trim() } : {},
+          body: {
+            ...(sendSubject.trim() ? { subject: sendSubject.trim() } : {}),
+            ...(sendBody.trim() ? { body: sendBody.trim() } : {}),
+          },
         },
       );
       message.success(`正式报价单已通过企业邮箱发出至 ${res.toEmail}，并已同步记入客户会话`);
       setSendOpen(false);
-      setSendNote('');
     } catch (cause) {
       message.error(cause instanceof Error ? cause.message : '发送报价邮件失败，请检查企业邮箱配置');
     } finally {
@@ -316,8 +345,8 @@ export function VersionDetail({
             {input.currency} {result?.computedTotal ?? '—'}
           </strong>
           {canWrite && !input.simulation && input.customerId ? (
-            <Button size="small" type="primary" onClick={() => setSendOpen(true)}>
-              发给买家邮箱
+            <Button size="small" type="primary" onClick={openSendModal}>
+              预览并发送报价邮件
             </Button>
           ) : null}
           <Button size="small" onClick={onCopy}>
@@ -327,24 +356,23 @@ export function VersionDetail({
       </section>
 
       <Modal
-        title={`通过企业邮箱发送正式报价 V${version.revision}`}
+        title={`预览并发送正式报价邮件 V${version.revision}`}
         open={sendOpen}
+        width={620}
         onCancel={() => setSendOpen(false)}
         onOk={() => void sendQuoteEmail()}
         okText="确认发送"
         cancelText="取消"
         confirmLoading={sendingEmail}
       >
-        <p style={{ marginBottom: 12 }}>
-          将向 <strong>{customerName || '目标买家'}</strong> 已核验邮箱发送正式报价（{input.term} {input.currency}{' '}
-          {result?.computedTotal ?? '—'}），并自动记入统一会话、安排 3 天后跟进。
+        <p style={{ marginBottom: 10, fontSize: 12.5, color: 'var(--muted)' }}>
+          发给 <strong>{customerName || '目标买家'}</strong> 已核验邮箱，并自动记入统一会话、安排 3
+          天后跟进。发送前可自由修改主题与正文语种：
         </p>
-        <Input.TextArea
-          rows={3}
-          value={sendNote}
-          onChange={(e) => setSendNote(e.target.value)}
-          placeholder="可选：补充英文附言（留空将使用标准专业报价附言）"
-        />
+        <div style={{ display: 'grid', gap: 10 }}>
+          <Input value={sendSubject} onChange={(e) => setSendSubject(e.target.value)} placeholder="邮件主题" />
+          <Input.TextArea rows={10} value={sendBody} onChange={(e) => setSendBody(e.target.value)} placeholder="完整报价邮件正文" />
+        </div>
       </Modal>
 
       {warnings.length > 0 ? (

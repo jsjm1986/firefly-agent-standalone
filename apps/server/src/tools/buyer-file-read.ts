@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { ChatProviderError, type ChatProvider, type ChatRequest, type ChatResponse } from '@firefly/harness';
+import { ChatProviderError, isChatProviderQuotaExhausted, type ChatProvider, type ChatRequest, type ChatResponse } from '@firefly/harness';
 import { z } from 'zod';
 
 const prefix = 'buyer-file-read-';
@@ -89,7 +89,7 @@ export function withBuyerFileRead(provider: ChatProvider): ChatProvider {
       } catch (error) {
         if (
           !(error instanceof ChatProviderError) ||
-          error.upstreamStatus !== 429 ||
+          (!isChatProviderQuotaExhausted(error) && error.upstreamStatus !== 429 && error.upstreamStatus !== 402) ||
           error.retryable ||
           last?.role !== 'user' ||
           !tools.some((t) => t.name === name) ||

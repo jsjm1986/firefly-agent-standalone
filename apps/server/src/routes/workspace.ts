@@ -22,7 +22,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { AppError, readProcurementFindings, type BusinessGuide } from '@firefly/shared';
 import type { AgentRuntime } from '@firefly/harness';
-import { integrations } from '@firefly/domain';
+import { getPlan, integrations } from '@firefly/domain';
 import type { Repository } from '../db/types.js';
 import type { ServerEnv } from '../env.js';
 import { businessGuide } from '../workflows/business-guide.js';
@@ -431,11 +431,11 @@ export async function registerWorkspaceRoutes(
   });
 
   app.get('/api/v1/billing/summary', { preHandler: authenticate }, async (request) => {
-    if (!context.env.BILLING_ENFORCEMENT_ENABLED) {
-      const subscription = await repository.getActiveSubscription(request.user);
-      return { localTestMode: true, enforcementEnabled: false, subscription, plan: null, usage: [], orders: [] };
-    }
     const subscription = await repository.getActiveSubscription(request.user);
+    const plan = getPlan(subscription?.planCode);
+    if (!context.env.BILLING_ENFORCEMENT_ENABLED) {
+      return { localTestMode: true, enforcementEnabled: false, subscription, plan, quotas: plan.quotas, usage: [], orders: [] };
+    }
     const [usage, orders] = await Promise.all([
       subscription?.currentPeriodStart ? repository.getUsageCounters(request.user, subscription.currentPeriodStart) : [],
       repository.listBillingOrders(request.user),
@@ -444,7 +444,8 @@ export async function registerWorkspaceRoutes(
       localTestMode: false,
       enforcementEnabled: true,
       subscription,
-      plan: subscription ? { code: subscription.planCode } : null,
+      plan,
+      quotas: plan.quotas,
       usage,
       orders,
     };

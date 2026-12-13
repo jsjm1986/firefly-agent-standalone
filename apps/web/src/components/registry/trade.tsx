@@ -56,6 +56,7 @@ const SEVERITY_ZH: Record<string, string> = { error: '必须修复', warning: '�
 
 export function QuotationIssuesBlock(props: {
   quotationId?: string;
+  companyId?: string;
   issues?: Array<{ severity?: 'error' | 'warning' | 'info'; code?: string; message?: string; field?: string }>;
 }) {
   const issues = props.issues ?? [];
@@ -78,7 +79,11 @@ export function QuotationIssuesBlock(props: {
           {props.quotationId ? (
             <>
               {' · '}
-              <Link to={`/quotation/${encodeURIComponent(props.quotationId)}`}>打开报价构建器</Link>
+              <Link
+                to={`/quotation/${encodeURIComponent(props.quotationId)}${props.companyId ? `?company=${encodeURIComponent(props.companyId)}` : ''}`}
+              >
+                打开报价构建器
+              </Link>
             </>
           ) : null}
         </span>

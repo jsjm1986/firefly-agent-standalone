@@ -118,11 +118,14 @@ export function PageAssistant({ companyId, page, title }: { companyId: string; p
           ) : null
         }
         size="min(570px, 100vw)"
+        className="page-assistant-drawer"
         onClose={() => {
           setOpen(false);
           refreshBusinessGuide();
         }}
-        styles={{ body: { padding: 0, display: 'flex', flexDirection: 'column', background: 'var(--canvas)' } }}
+        styles={{
+          body: { padding: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden', background: 'var(--canvas)' },
+        }}
       >
         <div className="page-assistant-scope">
           <strong>{describe(page)}</strong>

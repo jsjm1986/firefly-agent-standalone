@@ -13,7 +13,7 @@
 4. **持久化执行**：所有长耗时/多步任务由嵌入式 durable execution 引擎承载（Temporal 语义），崩溃可恢复、步骤可重试、人工等待可持续数天。
 5. **人工审批门**：写操作与外部副作用默认需要人在环审批，与旧系统「草稿→复核→执行」状态机一致。
 6. **业务逻辑确定性部分不交给模型**：报价计算、Incoterms 校验、租户隔离、配额、客户去重、队列计算全部是确定性代码。
-7. **Hybrid 模型路由锁定**：研究类（企业画像/市场分析/获客）只走 OpenAI；执行类（触达/回复/跟进/商机/复盘/内容）只走 DeepSeek；不跨供应商静默回退，失败必须抛错。
+7. **模型路由可配置、可容灾、可溯源**：`MODEL_PROVIDER` 支持 `fake/openai/deepseek/hybrid`；hybrid 下研究类优先 OpenAI、执行类优先 DeepSeek。OpenAI 明确余额/配额耗尽时可在冷却窗口内切换 DeepSeek，但必须保留 provider 溯源、日志与冷却状态；其他鉴权、网络或输出错误不得被静默遮蔽。
 8. **用户可见文案、错误消息、日志说明一律中文。**
 
 ## 2. 目录结构
@@ -83,9 +83,11 @@ type ComponentDef = {
 
 **v1 组件注册表**（名字固定，props 由实现细化，schema 必须 zod 校验）：
 
-通用：`MarkdownText`、`KeyValueGrid`、`MetricRow`、`Notice`、`ProgressSteps`、`WorkflowProgress`、`ApprovalCard`、`ErrorRecoveryCard`、`ActionBar`、`DataTable`、`SchemaForm`（声明式表单：fields 数组，提交发 UiAction）。
+通用：`MarkdownText`、`KeyValueGrid`、`MetricRow`、`Notice`、`ProgressSteps`、`WorkflowProgress`、`ApprovalCard`、`ErrorRecoveryCard`、`ActionBar`、`DataTable`、`SchemaForm`（声明式表单：fields 数组，提交发 UiAction）、`ComparisonMatrix`、`ChartBlock`、`EditableTable`（跨行业通用决策/图表/可编辑表格）。
 
-业务：`CompanyProfileSummary`、`ClaimReviewList`、`EvidenceList`、`MarketComparisonTable`、`TargetMarketSelector`、`LeadTable`、`CustomerCard`、`CustomerTable`、`CustomerDetailPanel`、`ConversationTimeline`、`OutreachDraftEditor`、`FollowUpList`、`OpportunityChecklist`、`QuotationIssues`、`DocumentChecklist`、`ContentProjectCard`、`ReviewReportCard`、`IntegrationStatusList`、`TaskChecklist`、`SourceIntake`。
+业务：`CompanyProfileSummary`、`ClaimReviewList`、`EvidenceList`、`MarketComparisonTable`、`TargetMarketSelector`、`LeadTable`、`CustomerCard`、`CustomerTable`、`CustomerDetailPanel`、`ConversationTimeline`、`OutreachDraftEditor`、`FollowUpList`、`OpportunityChecklist`、`QuotationIssues`、`DocumentChecklist`、`ContentProjectCard`、`ReviewReportCard`、`IntegrationStatusList`、`TaskChecklist`、`SourceIntake`、`ProfileClarification`。
+
+`present_interactive_ui` 是动态 AI2UI 入口：模型只能提交注册表内组件与结构化 props，服务端负责同义词归一化、zod 严格校验和默认动作名补全；非法块返回中文校验错误且不入流。用户交互仍统一走 `UiAction`，不产生任意 HTML/脚本执行面。
 
 **交互规则**：`interactive: true` 的组件可含按钮/表单，用户操作 → `POST /api/v1/ui-actions` → 服务端分两类处理：
 - `deterministic` 动作（批准 claim、草稿状态流转、加入工作台）：直接执行领域操作，审计，返回更新后的 UI 块替换旧的。
@@ -202,7 +204,7 @@ type RetryPolicy = { maximumAttempts: number, initialIntervalMs: number, backoff
 - 测试：内存/SQLite 不实现，直接 Postgres（docker）；但引擎核心逻辑可单测（用 testcontainers 或 docker compose pg，测试脚本自动起停或跳过）。
 
 **v1 工作流清单**（对应旧业务能力）：
-`profile_analysis`、`market_research`（支持 official、archive、live、procurement）、`buyer_discovery`、`outreach_generate`（触达+本地化）、`conversation_reply`、`followup_refresh`、`opportunity_assess`、`review_generate`、`content_generate`、`source_extraction`、`screenshot_parse`、`email_sync`（接口预留，Zoho）。
+`profile_analysis`、`market_research`（支持 official、archive、live、procurement）、`buyer_discovery`、`buyer_development`、`buyer_enrichment`、`outreach_generate`、`outreach_batch`、`conversation_reply`、`mailbox_triage`、`followup_refresh`、`opportunity_assess`、`prepare_rfq`、`review_generate`、`content_generate`、`source_extraction`、`profile_clarification`、`profile_gap_reminder`、`daily_buyers`、`procurement_watch`、`relationship_care`、`screenshot_parse`、`email_sync`、`autopilot_cycle`。
 
 `POST /api/v1/threads/:threadId/materials` 接收单文件或 ZIP。官网可通过同一路径下的 `/url` 或 `profile_add_website` 进入相同的资料整理流程。`source_extraction` 保存每份资料的检查点，以有版本的信号接收补件或归属确认，再复用画像工作流。新用户可先提供资料，再确认企业。
 
@@ -219,6 +221,30 @@ type RetryPolicy = { maximumAttempts: number, initialIntervalMs: number, backoff
 - `prepare_rfq` 根据真实询盘评估或读取商机，并准备或复用回复草稿。商机入口向报价构建器传入客户和商机，报价版本固化关联。
 - 订单履约基于正式报价、真实订单编号和双方确认依据。调整单项承诺日时保留其他日期，按订单原币显示实收与差额。工作区待办聚合来信、客户跟进以及到期出运、收款和复购。单证可引用登记凭据，分批出运按实际批次核算。经营复盘按币种分别统计期内登记订单金额与实际到账。
 - `autopilot_cycle` 是 B2B 外贸全自动托管总控工作流，统筹收信意图路由（退订 / 硬退信熔断 / 休假延后 / 转介建联 / 常规要目录 / RFQ 询盘）、商业联系人补全（Apollo + Hunter）与高置信买家自动入池核验、多步开发序列（D0/D4/D10/D21）及每日离屏战报推送（企微/飞书/钉钉/ntfy/邮件）。支持 `SUPERVISED_BATCH`（稳健批示包一键放行）与 `FULL_AUTOPILOT`（全自动外发，RFQ 与熔断仍属 L3 红线拦截）两级自治，配套通用 SMTP/IMAP 邮箱连接（含 MIME 附件、4 周渐进预热、买家当地时间工作时段调度与硬退信自动熔断）、企业基础价目表（RFQ 确定性 BigInt 报价试算）、正式 PDF 贸易单证导出以及一屏式《企业托管档案确认单》（`POST /profile/quick-confirm`）。
+
+### 6.1 AI-first 作业档案与全球勘探扩展
+
+2026-12 之后，系统在 durable workflow 之外增加一组以 workspace record 持久化的 AI 作业档案。它们不是自由文本备忘录，而是下游 prompt、工具执行、REST 面板和托管策略共同读取的结构化契约：
+
+- `COMPANY_AI_PROFILE`：企业级定位、核心卖点、目标/剔除买方、沟通边界、严禁承诺红线与公开检索词；
+- `MARKET_AI_PLAYBOOK`：按「国家 × 产品」维护检索指令、买方角色、准入门槛、触达语种、通道顺序、商务护栏与当地红线；
+- `BUYER_AI_BRIEF`：按客户维护作业摘要、切入抓手、绑定产品、单客报价覆盖、客户记忆、人工批注与风险红线；
+- `ASSESSMENT_AI_DIRECTIVES`：把外贸能力评估转换为合规闸门、市场导向、付款底线与日发信节流；
+- `BUYER_INTELLIGENCE`：按客户沉淀 T1 官方注册/招采、T2 域名与官网、T3 商业数据源、T4 公开新闻的权威核验证据、评分、新鲜度与变更 diff；
+- `DISCOVERY_FRONTIER` + `PROSPECT_POOL`：按「国家 × 产品」持久化非重复勘探图谱、AI 需求蓝图、检索切片和宽网候选池；
+- `AI_MARKET_OPPORTUNITIES`：保存 AI 跨行业选国推荐与推荐依据；
+- `GLOBAL_MARKET_PORTFOLIO`：统一全球目标市场清单、优先级、暂停/排除状态与 `FOCUSED` / `GLOBAL_AUTO` 滚动拓展模式。
+
+通用规则：
+
+1. 这些记录仍走 repository 的 tenant/company 边界与 Postgres RLS，不绕过 Workspace 数据模型；
+2. 人工修订字段写入 `userEditedFields` 或等效锁定集合，重新编译、二次补全和消息导入不得覆盖；
+3. `dossier-automation` 在画像核准、目标市场选定、买家入池后异步编译缺口档案；只有真实 LLM provider 存在时才执行，后台失败不得阻塞主业务响应；
+4. 批示驳回理由会沉淀为单客红线，符合企业级通用口径时同步进入 `COMPANY_MEMORY`，影响下一轮拟稿；
+5. `autonomy-readiness` 负责跨档案冲突扫描与半自动/全自动就绪度评估，合规红线、资料缺口和冲突必须显式呈现，不得静默降级；
+6. 全球勘探流水线为：企业发现档案装配 → AI 需求蓝图 → 非重复切片 → DeepSeek Search/Fetch 或安全网页读取 → AI 批量研判拦截同行/供应商/无关企业 → Stage-2 官网与权威源验真 → 候选池 → 人工/规则导入客户工作台；
+7. 买家权威情报刷新按 VIP/ACTIVE/DORMANT 分层保鲜；注销风险、域名失联、新招标等高价值变更可进入主对话播报，但不自动绕过触达审批；
+8. 全球目标市场组合是目标市场的当前权威口径，需与旧 `TARGET_MARKET`、分国打法、AI 选国推荐、勘探图谱和 Autopilot 巡检保持一致。
 
 ## 7. packages/domain —— 业务逻辑移植清单（语义必须 1:1）
 
@@ -238,7 +264,7 @@ type RetryPolicy = { maximumAttempts: number, initialIntervalMs: number, backoff
 
 ## 8. apps/server —— Fastify 控制面
 
-- 装配：`main.ts` → env(zod) → Postgres pool + migrate(sha256) → repository → modelGateway(fake/openai/hybrid) → durable worker + harness → Fastify 路由。
+- 装配：`main.ts` → env(zod) → Postgres pool + migrate(sha256) → repository → modelGateway(fake/openai/deepseek/hybrid) → durable worker + harness → Fastify 路由。
 - **REST API 两类**：
   1. 会话 API（第 5.2 节全部）——核心。
   2. 确定性 API（配置与强规则场景，保持旧语义）：auth/login/register、tenant/members、integrations、email-connections、quotations（server-authoritative 校验、版本）、trade-documents、billing/summary、audit-events、workspace/open（聚合快照，供上下文装配与独立界面）。
@@ -247,6 +273,8 @@ type RetryPolicy = { maximumAttempts: number, initialIntervalMs: number, backoff
   写（需审批）：`profile_start_analysis`、`market_start_research`、`discovery_start`、`lead_import_to_workbench`、`outreach_generate_draft`、`outreach_mark_copied`、`reply_generate_draft`、`followup_refresh`、`opportunity_assess`、`opportunity_create`、`review_generate`、`content_generate`、`claim_decide`、`customer_update_memory`、`quote_create_or_update`
   自动化：`prepare_market_buyers`、`sync_company_inbox`、`prepare_customer_rfq`、`trade_orders_list`、`trade_order_register`、`trade_order_update`、`autopilot_get_status`、`autopilot_configure`、`autopilot_run_cycle`、`autopilot_decide_approvals`、`profile_quick_confirm`、`price_catalog_list`、`price_catalog_upsert`。
   外部（需审批）：`send_reviewed_email` 发送与预览一致的已复核草稿，`email_send` 保留原有审计语义。
+
+  v1 之后新增的代表性工具包括：`present_interactive_ui`（受控动态 UI）、`company_profile_contract_get/update`、`product_spec_compile/update`、`market_playbook_get/update`、`buyer_brief_get/update`、`assessment_directives_get/update`、`customer_intelligence_get/refresh`、`global_buyer_discovery_scan`、`frontier_explore_next`、`frontier_prospect_action`、`global_market_portfolio_manage`、`ai_demand_recommend_markets`。权威清单以 `createServerTools()` 注册结果为准，任何新增写/外部工具都必须保持风险分级、审批和审计语义。
 - 工具 execute 内部：read 直接查 repository；write 类**启动对应 durable workflow**（幂等键防重）或执行确定性领域操作。
 - 审批映射：审批通过 → signal workflow 继续 / 执行操作；拒绝 → 原因反馈 agent。
 - SSE 用 Fastify raw reply，心跳 15s，断线客户端 `Last-Event-ID` 续传（可选 v1.1）。
@@ -256,11 +284,17 @@ type RetryPolicy = { maximumAttempts: number, initialIntervalMs: number, backoff
 - 技术：React 19 + TS + Vite 7 + AntD 6，沿用旧前端设计 token（`firefly-webapp/DESIGN.md` 规范：单强调色、克制密度）。
 - **布局**：左侧线程列表 + 中央对话流（消息、工具芯片、UI 块、审批卡、工作流进度）+ 右侧上下文抽屉（当前客户/公司快照，可收起）。移动端单栏。
 - **渲染器**：`ComponentRenderer` 按注册表映射到 React 组件；未注册组件渲染降级错误卡。所有交互发 `ui-actions`。
-- **确定性页面**（主侧栏收敛为 4 大核心入口，其余旧路由保留向后兼容与 OAuth 回调）：
+- **确定性页面**（对话仍是主入口，专业页面承载强规则/高密度操作）：
   1. `/` — 托管驾驶舱与对话（顶部嵌入托管总控条与《今日批示包》一键放行）；
   2. `/inbox` — 客户与询盘（高意向询盘 / 托管推进中 / 需人工介入 / 已停联，展示多步序列进度）；
-  3. `/quotation`（及 `/quotation/:id`、`?view=orders`、`?view=catalog`）— 报价构建器、基础价目表、正式 PDF 单证下载与订单履约；
-  4. `/settings` — 托管设置（托管策略 / 企业档案一屏确认单 / 通用 SMTP+Zoho 邮箱与熔断 / 推送与数据源 / 团队与套餐）。
+  3. `/library` — 企业资料库、画像事实复核与企业 AI 作业契约；
+  4. `/market` — 市场研究、分国打法、全球目标市场组合与全球勘探入口；
+  5. `/portfolio` — 买家档案、单客 AI 作业档案、权威情报与候选池导入结果；
+  6. `/assessment` — 四川外贸能力诊断与 AI 执行护栏；
+  7. `/quotation`（及 `/quotation/:id`、`?view=orders`、`?view=catalog`）— 报价构建器、基础价目表、正式 PDF 单证下载与订单履约；
+  8. `/content` — 内容项目、素材与复盘；
+  9. `/integrations` — 邮箱、联系人补全、情报源和通知集成；
+  10. `/settings` — 托管设置、团队、套餐、安全与演示/开发开关。
 - 登录沿用 token localStorage；401 自动登出。
 - 冷启动：登录后自动创建/恢复主线程，Agent 主动问候并给出今日工作台摘要（queue/overview 工具预取）。
 
@@ -268,6 +302,8 @@ type RetryPolicy = { maximumAttempts: number, initialIntervalMs: number, backoff
 
 Postgres 迁移 = 旧 `系统文件/infra/migrations` 全量移植（修正并补齐 email_connections 等缺口——**本重构必须修复旧 Postgres 缺口**）+ 新增：
 `threads`、`thread_events`（append-only，type+payload jsonb）、`agent_runs`、`approvals`、`durable_runs/steps/signals`。RLS 全表覆盖（durable_* 按 tenant_id）。
+
+AI-first 扩展不另建跨租户共享表：`COMPANY_AI_PROFILE`、`MARKET_AI_PLAYBOOK`、`BUYER_AI_BRIEF`、`ASSESSMENT_AI_DIRECTIVES`、`BUYER_INTELLIGENCE`、`DISCOVERY_FRONTIER`、`PROSPECT_POOL`、`AI_MARKET_OPPORTUNITIES`、`GLOBAL_MARKET_PORTFOLIO` 均作为 tenant/company 作用域 workspace record 持久化；migration 只扩展 record kind 约束、索引和必要列，已应用 migration 继续按 sha256 冻结。
 
 ## 11. 测试策略
 
@@ -279,6 +315,6 @@ Postgres 迁移 = 旧 `系统文件/infra/migrations` 全量移植（修正并�
 ## 12. 严格禁止
 
 - 模型直接输出/执行 HTML、JSX、SQL。
-- 跨供应商静默回退；绕开审批执行写/外部操作；AI 计算价格。
+- 无日志、无 provider 溯源、无冷却状态的跨供应商静默回退；绕开审批执行写/外部操作；AI 计算价格。
 - 跨租户数据泄露（一律 404）；日志/错误中出现密钥。
 - 复制 firefly-server（NestJS）的任何模式。

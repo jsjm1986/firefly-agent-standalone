@@ -140,6 +140,9 @@ export async function registerConversationRoutes(app: FastifyInstance, context: 
       throw notFound('工作流运行');
     }
     if (snapshot.tenantId !== request.user.tenantId || snapshot.workflow === 'source_extraction') throw notFound('工作流运行');
+    if (['mailbox_triage', 'outreach_batch'].includes(snapshot.workflow) && !writeRoles.includes(request.user.role)) {
+      throw new AppError(403, 'FORBIDDEN', '当前角色无权查看该后台任务详情');
+    }
     const { input: _input, tenantId: _tenantId, ...publicRun } = snapshot;
     return { run: publicRun };
   });
