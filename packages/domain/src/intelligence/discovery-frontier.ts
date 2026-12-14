@@ -299,6 +299,15 @@ const NON_BUYER_HOSTS = [
   'dasoertliche.',
   'dastelefonbuch.',
   '11880.',
+  'firmen-',
+  'chemie.de',
+  'industrystock.',
+  'wer-liefert-was.',
+  'lieferanten.de',
+  'branchenbuch.',
+  'stadtbranchenbuch.',
+  'branchen-info.',
+  'kompass.',
 ];
 
 const SHELL_NOISE_RE =
@@ -810,24 +819,68 @@ function extractCompaniesFromDirectoryMarkdown(
   return out;
 }
 
-function extractLabelFromResult(siteName: string | undefined, title: string, domain: string): string {
-  const raw = (siteName && siteName.trim().length >= 2 && siteName.trim().length <= 64 ? siteName : title)
-    .split(/\s*[|–—·]\s*|\s+-\s+/)[0]
-    ?.replace(/\s+/g, ' ')
-    .trim();
-  if (
-    raw &&
-    raw.length >= 2 &&
-    raw.length <= 72 &&
-    !/^(home|welcome|index|about|products?|search|news|list of materials|contact us|downloads?|catalog)$/i.test(raw) &&
-    !/manufacturer\s+type|catalogue|model\s+no|tender\s+notice|specification\s+sheet/i.test(raw)
-  ) {
-    return raw;
-  }
-  return domain;
+const COMPANY_SUFFIX_RE =
+  /\b(ltd|limited|llc|inc|corp|corporation|gmbh|ag|kg|bv|nv|s\.a\.|s\.r\.l\.|spa|sas|sarl|co\.|company|group|holdings?|trading|industrial|engineering|electric(?:al)?|power|energy|systems?|solutions?|industries|sdn\s*bhd|berhad|pte|pty|est\.|enterprises?|contracting|contractors?)\b|(?:شركة|الشركة|مجموعة|مؤسسة|المؤسسة|للتجارة|للصناعة|للكهرباء|للهندسة)/i;
+const SEO_TITLE_NOISE_RE =
+  /^(?:home|welcome|index|about(?:\s+us)?|products?|services?|search|news|list of materials|contact(?:\s+us)?|downloads?|catalog(?:ue)?|overview|solutions?)$/i;
+const SEO_PHRASE_RE =
+  /(?:manufacturer\s+type|catalogue|model\s+no|tender\s+notice|specification\s+sheet|price\s+list|for\s+sale|buy\s+|best\s+|top\s+\d+|suppliers?\s+in\s+|manufacturers?\s+in\s+|insulators?\s+in\s+|عوازل\s+.*في\s+المملكة|في\s+المملكة\s+العربية\s+السعودية|الموردين\s+في)/i;
+
+function humanizeDomainBrand(domain: string): string {
+  const clean = cleanDomainHost(domain) ?? domain;
+  const stem = clean.split('.')[0] ?? clean;
+  const words = stem
+    .replace(/[-_]+/g, ' ')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (!words.length) return clean;
+  return words.map((w) => (w.length <= 3 ? w.toUpperCase() : w[0]!.toUpperCase() + w.slice(1))).join(' ');
 }
 
-/** 为指定企业/品牌/大业主生成雪球裂变切片（同品牌代理 / 中标分包 / 同类买方）。 */
+function extractLabelFromResult(siteName: string | undefined, title: string, domain: string): string {
+  const cleanDom = cleanDomainHost(domain) ?? domain;
+  const domStem = (cleanDom.split('.')[0] ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+  const candidates: string[] = [];
+  if (siteName?.trim()) candidates.push(siteName.trim());
+  const titleParts = title
+    .split(/\s*[|–—·]\s*|\s+-\s+|\s+:\s+/)
+    .map((s) => s.replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+  for (const p of titleParts) candidates.push(p);
+
+  const scoreSegment = (seg: string): number => {
+    if (seg.length < 2 || seg.length > 68) return -100;
+    if (/^https?:\/\//i.test(seg) || /^[a-z0-9-]+\.[a-z]{2,}(?:\.[a-z]{2,})?$/i.test(seg)) return -80;
+    if (SEO_TITLE_NOISE_RE.test(seg)) return -90;
+    if (SEO_PHRASE_RE.test(seg)) return -60;
+    let score = 10;
+    if (COMPANY_SUFFIX_RE.test(seg)) score += 35;
+    const compact = seg.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (domStem.length >= 3 && compact.includes(domStem)) score += 30;
+    if (seg.length <= 42) score += 8;
+    // 长句且含「in / for / of」通常是产品 SEO 标题而非公司名
+    if (seg.split(/\s+/).length >= 6 && !COMPANY_SUFFIX_RE.test(seg)) score -= 20;
+    return score;
+  };
+
+  let best = '';
+  let bestScore = -10;
+  for (const raw of candidates) {
+    const cleaned = raw.replace(/\s+/g, ' ').trim();
+    const s = scoreSegment(cleaned);
+    if (s > bestScore) {
+      bestScore = s;
+      best = cleaned;
+    }
+  }
+  if (best && bestScore >= 0) return best;
+  return humanizeDomainBrand(cleanDom);
+}
+
+/** 为指定企业/品牌/大业主生成雪球裂变切片（同品牌代理 / 中标分包 / 同类买方），保持主检索式精简，为 -site: 排重留足空间。 */
 export function buildSnowballSlice(
   frontier: Pick<MarketDiscoveryFrontier, 'countryCode' | 'countryNameEn' | 'countryNameZh' | 'productName' | 'offeringMode'>,
   target: {
@@ -840,8 +893,8 @@ export function buildSnowballSlice(
 ): DiscoveryFrontierSlice {
   const tld = COUNTRY_TLD[frontier.countryCode];
   const siteHint = tld ? `site:${tld} ` : '';
-  const cleanName = target.companyName.replace(/\s+/g, ' ').trim().slice(0, 48);
-  const anchor = (target.productAnchor ?? '').replace(/\s+/g, ' ').trim().slice(0, 32);
+  const cleanName = target.companyName.replace(/\s+/g, ' ').trim().slice(0, 42);
+  const anchor = (target.productAnchor ?? '').replace(/\s+/g, ' ').trim().slice(0, 28);
   const stopWords = new Set([
     'with',
     'from',
@@ -868,6 +921,11 @@ export function buildSnowballSlice(
     'shop',
     'page',
     'free',
+    'saudi',
+    'arabia',
+    'malaysia',
+    'germany',
+    'china',
   ]);
   const hintWords = (target.hint ?? '')
     .replace(/[^A-Za-z0-9\s-]/g, ' ')
@@ -879,17 +937,16 @@ export function buildSnowballSlice(
     .join(' ');
 
   if (target.mode === 'SNOWBALL_BRAND') {
-    // 顺着已发现经销商代理的品牌词（如 Chison / Mindray / Solis / Deye / Sediver）+ 行业产品锚点，反查该国其他同类代理商！
-    const coreTerm = [hintWords, anchor].filter(Boolean).join(' ').trim() || frontier.productName.slice(0, 36);
+    const coreTerm = [hintWords, anchor].filter(Boolean).join(' ').trim().slice(0, 30) || frontier.productName.slice(0, 28);
     return {
       id: makeSliceId('SNOWBALL_BRAND', `${cleanName}:${coreTerm}`),
       dimension: 'SNOWBALL_BRAND',
       label: `雪球·同品牌代理（源自 ${cleanName.slice(0, 18)}）`,
       sublabel: `顺着「${coreTerm}」反查 ${frontier.countryNameZh} 其他代理同类品牌的现成渠道商`,
-      queryHint: `${siteHint}${frontier.countryNameEn} ${coreTerm} authorized dealer OR distributor`
+      queryHint: `${siteHint}${coreTerm} ${frontier.countryNameEn} authorized dealer OR distributor`
         .replace(/\s+/g, ' ')
         .trim()
-        .slice(0, 118),
+        .slice(0, 82),
       status: 'PENDING',
       newProspectsFound: 0,
       totalHits: 0,
@@ -901,16 +958,13 @@ export function buildSnowballSlice(
     };
   }
   if (target.mode === 'SNOWBALL_AWARD') {
-    const scopeTerm = anchor || hintWords || frontier.productName.slice(0, 28);
+    const scopeTerm = anchor || hintWords || frontier.productName.slice(0, 24);
     return {
       id: makeSliceId('SNOWBALL_AWARD', `${cleanName}:${scopeTerm}`),
       dimension: 'SNOWBALL_AWARD',
       label: `雪球·中标分包链（源自 ${cleanName.slice(0, 18)}）`,
       sublabel: `追踪「${cleanName}」及同类项目的公开授标动态，提取急需采购物料的中标 EPC 与分包商`,
-      queryHint: `${siteHint}"${cleanName}" OR ${scopeTerm} contract awarded OR EPC contractor ${frontier.countryNameEn}`
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 118),
+      queryHint: `${siteHint}${scopeTerm} EPC contractor OR tender ${frontier.countryNameEn}`.replace(/\s+/g, ' ').trim().slice(0, 74),
       status: 'PENDING',
       newProspectsFound: 0,
       totalHits: 0,
@@ -921,16 +975,13 @@ export function buildSnowballSlice(
       },
     };
   }
-  const peerTerm = anchor || hintWords || frontier.productName.slice(0, 28);
+  const peerTerm = anchor || hintWords || frontier.productName.slice(0, 24);
   return {
     id: makeSliceId('SNOWBALL_LOOKALIKE', `${cleanName}:${peerTerm}`),
     dimension: 'SNOWBALL_LOOKALIKE',
     label: `雪球·同类买方（对标 ${cleanName.slice(0, 18)}）`,
     sublabel: `按优质买家「${cleanName}」的定位扩展同国同规模同行企业`,
-    queryHint: `${siteHint}${peerTerm} ${frontier.countryNameEn} distributor OR contractor OR supplier "${cleanName.split(' ')[0] ?? ''}"`
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 118),
+    queryHint: `${siteHint}${peerTerm} ${frontier.countryNameEn} importer OR supplier`.replace(/\s+/g, ' ').trim().slice(0, 74),
     status: 'PENDING',
     newProspectsFound: 0,
     totalHits: 0,
@@ -940,6 +991,26 @@ export function buildSnowballSlice(
       ...(target.hint ? { hint: target.hint } : {}),
     },
   };
+}
+
+const RETRY_QUERY_ANGLES = [
+  'importer OR wholesaler',
+  'EPC contractor OR engineering',
+  'trading company OR stockist',
+  'authorized dealer OR agent',
+  'procurement OR tender supplier',
+];
+
+function buildRotatedQuery(baseQuery: string, round: number, countryNameEn: string, productAnchor: string): string {
+  const angle = RETRY_QUERY_ANGLES[round % RETRY_QUERY_ANGLES.length]!;
+  // 去掉原检索式里的精确引号与过窄 site:.tld 约束，换用更宽的 B2B 买方切口确保翻出全新站点
+  const stripped = baseQuery
+    .replace(/"[^"]+"/g, '')
+    .replace(/\bsite:[^\s]+/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const base = productAnchor || stripped.slice(0, 32);
+  return `${countryNameEn} ${base} ${angle}`.replace(/\s+/g, ' ').trim().slice(0, 76);
 }
 
 const defaultDns: Pick<BuyerDnsResolver, 'resolveMx'> = {
@@ -1225,14 +1296,58 @@ export async function executeFrontierExplorationRound(
           }
         }
       } else if (dsTools) {
-        const excluded = buildNegativeExcludedQuery(slice.queryHint, [...seenDomainSet], 128);
+        // 若同一切片重复探索，自动切换检索切口；同时优先把雪球种子自身域名放入 -site: 排重最前面
+        const seedDom = cleanDomainHost(slice.snowballSeed?.domain);
+        const prioritizedSeen = seedDom ? [...[...seenDomainSet].filter((d) => d !== seedDom), seedDom] : [...seenDomainSet];
+        const baseQ = slice.roundExplored
+          ? buildRotatedQuery(slice.queryHint, nextRound, plan.countryNameEn, productAnchor)
+          : slice.queryHint;
+        const excluded = buildNegativeExcludedQuery(baseQ, prioritizedSeen, 128);
         negativeDomainsApplied = Math.max(negativeDomainsApplied, excluded.excludedCount);
-        const results = await dsTools.searchWeb({
+        let results = await dsTools.searchWeb({
           query: excluded.query,
-          count: 10,
+          count: 18,
           oriQuestion: `${slice.label}: find NEW B2B buyers in ${plan.countryNameEn} for ${plan.productName}`,
           needContent: false,
         });
+
+        const ingestSearchResults = (items: typeof results) => {
+          for (const item of items) {
+            const domain = cleanDomainHost(item.url);
+            if (!domain || isBlockedHost(domain, plan.countryCode)) continue;
+            if (/\/(?:news|blog|articles?|press-releases?|202[0-9]\/\d{2})\//i.test(item.url) && slice.dimension !== 'SNOWBALL_AWARD') {
+              continue;
+            }
+            const label = extractLabelFromResult(item.siteName, item.title, domain);
+            if (!['CN', 'TW', 'HK', 'SG'].includes(plan.countryCode) && /[\u4e00-\u9fff]{5,}/.test(label)) continue;
+            sliceTotalHits += 1;
+            const tldBonus = COUNTRY_TLD[plan.countryCode] && domain.endsWith(COUNTRY_TLD[plan.countryCode]!) ? 12 : 0;
+            const matchScore = Math.min(96, Math.round(62 + Math.min(20, (item.rerankScore || 1) * 10) + tldBonus));
+            const added = registerCandidate({
+              id: makeProspectId(plan.countryCode, domain, label),
+              legalName: label,
+              countryCode: plan.countryCode,
+              domain,
+              websiteUrl: item.url,
+              buyerRole: slice.label,
+              sliceId: slice.id,
+              sliceDimension: slice.dimension,
+              sliceLabel: slice.label,
+              discoveryRound: nextRound,
+              sourceTier: 'T2_FIRST_PARTY',
+              sourceName: slice.dimension.startsWith('SNOWBALL_') ? 'DeepSeek 雪球裂变寻客' : 'DeepSeek 官方切片勘探',
+              sourceUrl: item.url,
+              summary: (item.title || item.snippet).slice(0, 110),
+              evidenceExcerpt: (item.summary || item.snippet || item.title).replace(/\s+/g, ' ').trim().slice(0, 260),
+              matchScore,
+              authorityScore: 35 + Math.min(20, (item.authority || 1) * 6),
+              ...(slice.snowballSeed ? { snowballFrom: slice.snowballSeed.companyName } : {}),
+              status: 'NEW',
+              discoveredAt: now,
+            });
+            if (added) sliceNewCount += 1;
+          }
+        };
 
         // 展会/协会名录切片：除直接结果外，额外抓前 2 个名录页 Markdown 批量解析成员企业！
         if (slice.dimension === 'DIRECTORY_HARVEST') {
@@ -1272,40 +1387,22 @@ export async function executeFrontierExplorationRound(
           }
         }
 
-        for (const item of results) {
-          const domain = cleanDomainHost(item.url);
-          if (!domain || isBlockedHost(domain, plan.countryCode)) continue;
-          if (/\/(?:news|blog|articles?|press-releases?|202[0-9]\/\d{2})\//i.test(item.url) && slice.dimension !== 'SNOWBALL_AWARD') {
-            continue;
-          }
-          const label = extractLabelFromResult(item.siteName, item.title, domain);
-          if (!['CN', 'TW', 'HK', 'SG'].includes(plan.countryCode) && /[\u4e00-\u9fff]{5,}/.test(label)) continue;
-          sliceTotalHits += 1;
-          const tldBonus = COUNTRY_TLD[plan.countryCode] && domain.endsWith(COUNTRY_TLD[plan.countryCode]!) ? 12 : 0;
-          const matchScore = Math.min(96, Math.round(62 + Math.min(20, (item.rerankScore || 1) * 10) + tldBonus));
-          const added = registerCandidate({
-            id: makeProspectId(plan.countryCode, domain, label),
-            legalName: label,
-            countryCode: plan.countryCode,
-            domain,
-            websiteUrl: item.url,
-            buyerRole: slice.label,
-            sliceId: slice.id,
-            sliceDimension: slice.dimension,
-            sliceLabel: slice.label,
-            discoveryRound: nextRound,
-            sourceTier: 'T2_FIRST_PARTY',
-            sourceName: slice.dimension.startsWith('SNOWBALL_') ? 'DeepSeek 雪球裂变寻客' : 'DeepSeek 官方切片勘探',
-            sourceUrl: item.url,
-            summary: (item.title || item.snippet).slice(0, 110),
-            evidenceExcerpt: (item.summary || item.snippet || item.title).replace(/\s+/g, ' ').trim().slice(0, 260),
-            matchScore,
-            authorityScore: 35 + Math.min(20, (item.authority || 1) * 6),
-            ...(slice.snowballSeed ? { snowballFrom: slice.snowballSeed.companyName } : {}),
-            status: 'NEW',
-            discoveredAt: now,
-          });
-          if (added) sliceNewCount += 1;
+        ingestSearchResults(results);
+
+        // 仅在单切片定向/雪球探索净增为 0 时，自动换一个宽口径 B2B 切口补查一次，避免空跑一整轮！
+        if (sliceNewCount === 0 && selectedSlices.length === 1 && slice.dimension !== 'DIRECTORY_HARVEST') {
+          const fallbackBase = buildRotatedQuery(slice.queryHint, nextRound + 1, plan.countryNameEn, productAnchor);
+          const fallbackExcluded = buildNegativeExcludedQuery(fallbackBase, [...seenDomainSet], 128);
+          negativeDomainsApplied = Math.max(negativeDomainsApplied, fallbackExcluded.excludedCount);
+          const fallbackResults = await dsTools
+            .searchWeb({
+              query: fallbackExcluded.query,
+              count: 18,
+              oriQuestion: `Find additional NEW B2B buyers in ${plan.countryNameEn} for ${plan.productName}`,
+              needContent: false,
+            })
+            .catch(() => []);
+          ingestSearchResults(fallbackResults);
         }
       } else {
         // 无 DeepSeek Key 时的免 Key 兜底：使用 Wikidata / GLEIF 分页
@@ -1546,6 +1643,27 @@ export async function deepEnrichFrontierProspect(
     .filter(Boolean)
     .join('\n');
 
+  const mineSameDomainEmails = (text: string, domainHost: string) => {
+    const normalized = text
+      .replace(/\s*\[\s*at\s*\]\s*|\s*\(\s*at\s*\)\s*/gi, '@')
+      .replace(/\s*\[\s*dot\s*\]\s*|\s*\(\s*dot\s*\)\s*/gi, '.');
+    for (const m of normalized.matchAll(/\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,63}\b/gi)) {
+      const em = m[0].toLowerCase().replace(/^[./-]+|[./-]+$/g, '');
+      const [local = '', host = ''] = em.split('@');
+      if (
+        local.length >= 2 &&
+        (host === domainHost || host.endsWith('.' + domainHost)) &&
+        !/^(?:hr|careers?|jobs?|recruit(?:ment|ing)?|bewerbung(?:en)?|karriere|stellen|rechnungen?|buchhaltung|datenschutz|impressum|billing|accounting|invoices?|accounts|empleo|rrhh|candidature|recrutement|comptabilite|noreply|no-reply|donotreply|privacy|gdpr|legal|unsubscribe|mailer-daemon|postmaster|webmaster)(?:[._+-].*)?$/i.test(
+          local,
+        ) &&
+        !/noreply|no-reply|donotreply|example\.|mailer-daemon/i.test(em)
+      ) {
+        emails.add(em);
+        if (emails.size >= 6) break;
+      }
+    }
+  };
+
   if (
     (!hasDedicatedEmail || emails.size < 2 || (opts?.qualifyWebsite && websiteExcerptForAi.length < 300)) &&
     effDomain &&
@@ -1553,18 +1671,56 @@ export async function deepEnrichFrontierProspect(
   ) {
     const targetUrl = probe.domainHealth?.resolvedUrl ?? prospect.websiteUrl ?? `https://${effDomain}`;
     const fetched = await opts.deepseekWebTools.fetchUrl(targetUrl).catch(() => null);
+    const contactUrls = new Set<string>();
     if (fetched?.content) {
       websiteExcerptForAi = `${fetched.title ? `${fetched.title}\n` : ''}${fetched.content.slice(0, 3200)}\n${websiteExcerptForAi}`.trim();
-      for (const m of fetched.content.matchAll(/\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,63}\b/gi)) {
-        const em = m[0].toLowerCase();
-        const host = em.split('@')[1] ?? '';
+      mineSameDomainEmails(fetched.content, effDomain);
+
+      // 从首页正文中自动发现联系页 / 采购入口页链接（适配英语、阿语、德语、西语等企业站）
+      for (const m of fetched.content.matchAll(/https?:\/\/[^\s)"'<>]+/gi)) {
+        const u = m[0].replace(/[.,;]+$/, '');
+        const uHost = cleanDomainHost(u);
         if (
-          (host === effDomain || host.endsWith('.' + effDomain)) &&
-          !/noreply|no-reply|privacy|gdpr|legal|unsubscribe|mailer-daemon/i.test(em)
+          uHost &&
+          (uHost === effDomain || uHost.endsWith('.' + effDomain)) &&
+          /\/(?:contact|contact-us|contactus|procurement|supplier|vendor|purchasing|rfq|about|kontakt|contacto|impressum|en\/contact)/i.test(
+            u,
+          )
         ) {
-          emails.add(em);
-          if (emails.size >= 6) break;
+          contactUrls.add(u);
+          if (contactUrls.size >= 2) break;
         }
+      }
+    }
+
+    // Layer A：抓取最多 2 个联系/采购子页面提取邮箱
+    if (![...emails].some(isPurchasingEmail) && emails.size < 2) {
+      if (contactUrls.size === 0) {
+        contactUrls.add(`https://${effDomain}/contact-us`);
+        contactUrls.add(`https://${effDomain}/contact`);
+      }
+      const subPages = await Promise.all([...contactUrls].slice(0, 2).map((u) => opts.deepseekWebTools!.fetchUrl(u).catch(() => null)));
+      for (const page of subPages) {
+        if (!page?.content) continue;
+        mineSameDomainEmails(page.content, effDomain);
+        if (websiteExcerptForAi.length < 2400) {
+          websiteExcerptForAi = `${websiteExcerptForAi}\n${page.content.slice(0, 800)}`.trim();
+        }
+      }
+    }
+
+    // Layer B：若直抓官网仍未发现同域公开邮箱，用 DeepSeek 联网反查 "@domain" 公开商业邮箱（严格限定同域名，绝不凭空猜邮箱）
+    if (emails.size === 0 || (![...emails].some(isPurchasingEmail) && emails.size < 2)) {
+      const emailHits = await opts.deepseekWebTools
+        .searchWeb({
+          query: `"@${effDomain}" email OR contact OR sales OR procurement OR info`,
+          count: 8,
+          oriQuestion: `Find official public contact or procurement email addresses for ${effDomain}`,
+          needContent: false,
+        })
+        .catch(() => []);
+      for (const hit of emailHits) {
+        mineSameDomainEmails(`${hit.title} ${hit.snippet} ${hit.summary}`, effDomain);
       }
     }
   }

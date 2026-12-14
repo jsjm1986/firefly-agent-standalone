@@ -734,7 +734,7 @@ export async function compileProductAiSpec(
         `目标产品/服务：${trimmedName}`,
         '',
         '【已提取事实】',
-        ...productClaims.slice(0, 20).map((c) => {
+        ...productClaims.slice(0, 45).map((c) => {
           const src = c.evidenceSourceId ? sources.get(c.evidenceSourceId) : undefined;
           return `- [${c.category}${c.status === 'APPROVED' ? '/已核准' : '/待核准'}${c.sensitive ? '/敏感仅内部' : ''}] ${c.claimText}${src ? `（来源：${src}）` : ''}`;
         }),
@@ -747,12 +747,12 @@ export async function compileProductAiSpec(
         '【企业长期记忆与经营红线】',
         ...(memory.items.length ? memory.items.map((m) => `- [${m.category}] ${m.content}`) : ['- 暂无']),
         ...(brief.hints.boundaries.length
-          ? ['', '【画像已记录口径边界】', ...brief.hints.boundaries.slice(0, 8).map((b) => `- ${b}`)]
+          ? ['', '【画像已记录口径边界】', ...brief.hints.boundaries.slice(0, 16).map((b) => `- ${b}`)]
           : []),
         '',
         '【资料库原文摘录】',
         ...(passages.length
-          ? passages.slice(0, 6).map((p) => `- [${sources.get(p.sourceId) ?? '资料'}] ${p.content.replace(/\s+/g, ' ').slice(0, 800)}`)
+          ? passages.slice(0, 18).map((p) => `- [${sources.get(p.sourceId) ?? '资料'}] ${p.content.replace(/\s+/g, ' ').slice(0, 2000)}`)
           : ['- 暂无命中片段']),
       ].join('\n');
 
@@ -772,7 +772,7 @@ export async function compileProductAiSpec(
               '6. 若属于软件/专业服务（SOFTWARE_SERVICE），hsCodes 留空数组 []。\n' +
               '严格输出单个 JSON 对象（不要 Markdown 代码块），字段：offeringMode, industryLabel, aiDefinition, searchPack{englishNames,localAliases,hsCodes,cpvCodes,positiveKeywords,negativeKeywords}, buyerIcp{applications,targetBuyerRoles,buyingSignals,disqualifiers}, commercialBoundary{pricingModel,deliveryOrPackaging}, proofAndRedlines{verifiedProofs[{label,detail,sourceTitle}],redlines}, dynamicSpecs[{group,label,value,aiUsage,verifiable,sourceTitle}]。',
           },
-          { role: 'user', content: evidenceDigest.slice(0, 12_000) },
+          { role: 'user', content: evidenceDigest.slice(0, 48_000) },
         ],
         tools: [],
       });

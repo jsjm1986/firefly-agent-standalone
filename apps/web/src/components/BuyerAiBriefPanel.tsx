@@ -432,22 +432,43 @@ export function BuyerAiBriefPanel({
           </div>
 
           <div className="aid-block">
-            <h4>客户记忆与人工指令（{memories.length} 条）</h4>
-            {brief.humanReviewNotes ? (
-              <p style={{ fontSize: 12.5, color: 'var(--accent)', fontWeight: 560 }}>[人工指令] {brief.humanReviewNotes}</p>
-            ) : null}
-            {memories.length ? (
-              <ul className="aid-list">
-                {memories.slice(-5).map((m, i) => (
-                  <li key={m.id || i}>
-                    {m.kind ? `[${m.kind}] ` : ''}
-                    {m.text}
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="aid-subtitle">暂无往来沉淀记忆</p>
-            )}
+            {(() => {
+              const dedupedMemories: Array<{ key: string; kind?: string; text: string; count: number }> = [];
+              const memIndex = new Map<string, number>();
+              for (const m of memories) {
+                const text = (m.text ?? '').trim();
+                if (!text) continue;
+                const k = `${m.kind ?? ''}|${text}`;
+                const existingIdx = memIndex.get(k);
+                if (existingIdx !== undefined) {
+                  dedupedMemories[existingIdx]!.count += 1;
+                } else {
+                  memIndex.set(k, dedupedMemories.length);
+                  dedupedMemories.push({ key: m.id || k, kind: m.kind, text, count: 1 });
+                }
+              }
+              return (
+                <>
+                  <h4>客户记忆与人工指令（{dedupedMemories.length} 条）</h4>
+                  {brief.humanReviewNotes ? (
+                    <p style={{ fontSize: 12.5, color: 'var(--accent)', fontWeight: 560 }}>[人工指令] {brief.humanReviewNotes}</p>
+                  ) : null}
+                  {dedupedMemories.length ? (
+                    <ul className="aid-list">
+                      {dedupedMemories.slice(-5).map((m) => (
+                        <li key={m.key}>
+                          {m.kind ? `[${m.kind}] ` : ''}
+                          {m.text}
+                          {m.count > 1 ? `（×${m.count}）` : ''}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="aid-subtitle">暂无往来沉淀记忆</p>
+                  )}
+                </>
+              );
+            })()}
           </div>
 
           {brief.pricingOverride.incoterm ||

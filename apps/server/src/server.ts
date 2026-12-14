@@ -88,6 +88,7 @@ import { registerThreadRoutes } from './routes/threads.js';
 import { registerWorkspaceRoutes } from './routes/workspace.js';
 import { registerContentAssetRoutes } from './routes/content-assets.js';
 import { registerConversationRoutes } from './routes/conversations.js';
+import { registerMailCenterRoutes } from './routes/mail-center.js';
 import { registerOperationRoutes } from './routes/operations.js';
 import { registerIntegrationRoutes } from './routes/integrations.js';
 import { registerMarketRoutes } from './routes/market.js';
@@ -249,6 +250,7 @@ export function buildChatProvider(
         fallback: makeDeepSeekChat(),
         primaryLabel: 'OpenAI',
         fallbackLabel: 'DeepSeek',
+        cooldownMs: 30 * 60_000,
         ...(hooks?.onFallback ? { onFallback: hooks.onFallback } : {}),
         ...(hooks?.onRecover ? { onRecover: hooks.onRecover } : {}),
       });
@@ -642,7 +644,7 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
         const mainEvents = await harnessStore.listEvents(mainThread.id).catch(() => []);
         const mainCheckpoint = extractLatestCheckpoint(mainEvents);
         if (mainCheckpoint?.summary) {
-          pageLines.push('【主对话已整理前情参考】\n' + mainCheckpoint.summary.slice(0, 420));
+          pageLines.push('【主对话已整理前情参考】\n' + mainCheckpoint.summary.slice(0, 1500));
         }
       }
       crossThreadContext = pageLines.join('\n');
@@ -704,6 +706,13 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
   const runtime = new AgentRuntime<ServerToolContext>({
     store: harnessStore,
     provider: withBuyerFileRead(chatProvider),
+    maxSteps: env.AGENT_MAX_STEPS,
+    maxTranscriptMessages: env.AGENT_MAX_TRANSCRIPT_MESSAGES,
+    compactionTriggerMessages: env.AGENT_COMPACTION_TRIGGER_MESSAGES,
+    compactionTriggerChars: env.AGENT_COMPACTION_TRIGGER_CHARS,
+    compactionKeepRecentTurns: env.AGENT_COMPACTION_KEEP_RECENT_TURNS,
+    slimToolResultAfterTurns: env.AGENT_SLIM_TOOL_AFTER_TURNS,
+    slimToolResultMaxChars: env.AGENT_SLIM_TOOL_MAX_CHARS,
     // 仅在真实远程模型运行时启用语义前情压缩，测试桩与 FakeChatProvider 走确定性摘要避免消耗模拟队列。
     ...(realCompactionProvider ? { compactionProvider: realCompactionProvider } : {}),
     // 压缩前静默落盘（OpenClaw Pre-Compaction Memory Flush）：在早期回合被折叠前先沉淀企业长期偏好与红线。
@@ -810,6 +819,15 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
               lastReason: null,
             },
     },
+    context: {
+      maxSteps: env.AGENT_MAX_STEPS,
+      maxTranscriptMessages: env.AGENT_MAX_TRANSCRIPT_MESSAGES,
+      compactionTriggerMessages: env.AGENT_COMPACTION_TRIGGER_MESSAGES,
+      compactionTriggerChars: env.AGENT_COMPACTION_TRIGGER_CHARS,
+      compactionKeepRecentTurns: env.AGENT_COMPACTION_KEEP_RECENT_TURNS,
+      slimToolResultAfterTurns: env.AGENT_SLIM_TOOL_AFTER_TURNS,
+      slimToolResultMaxChars: env.AGENT_SLIM_TOOL_MAX_CHARS,
+    },
   }));
 
   await registerAuthRoutes(app, {
@@ -863,6 +881,14 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
     runner: workflowRunner,
     recurring: Boolean(durableEngine),
   });
+  await registerMailCenterRoutes(app, {
+    env,
+    repository,
+    emailContext,
+    storage: sourceStorage,
+    ...(options.smtpTransport ? { smtpTransport: options.smtpTransport } : {}),
+    chatProvider,
+  });
   await registerSourceRoutes(app, {
     env,
     repository,
@@ -905,9 +931,53 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
 
   let closing = false;
   workflowRunner.start?.();
-  const initialRecovery = runtime.recoverInterruptedRuns().catch((error) => {
+  // 单进程重启时，任何遗留在数据库的 running 状态均已无内存循环，立即恢复避免对话永久卡在「执行中」
+  const initialRecovery = runtime.recoverInterruptedRuns({ runningTimeoutMs: 0 }).catch((error) => {
     if (!closing) app.log.warn({ err: error }, 'harness 中断运行恢复失败');
   });
+  // 启动幂等收尾：清理历史重复/已失效的 profile_clarification waiting 工作流（每家企业最多保留最新 1 条仍处于 OPEN 的待补追问）
+  if (pool && env.NODE_ENV !== 'test') {
+    void pool
+      .query(
+        `WITH ranked AS (
+           SELECT id,
+                  ROW_NUMBER() OVER (
+                    PARTITION BY tenant_id, COALESCE(input->>'companyId', '')
+                    ORDER BY updated_at DESC, created_at DESC
+                  ) AS rn
+           FROM durable_runs
+           WHERE workflow = 'profile_clarification'
+             AND status = 'waiting'
+         ),
+         open_runs AS (
+           SELECT record_data->>'runId' AS run_id
+           FROM workspace_business_records
+           WHERE kind = 'PROFILE_GAP'
+             AND record_data->>'status' = 'OPEN'
+             AND record_data->>'runId' IS NOT NULL
+         )
+         UPDATE durable_runs
+         SET status = 'cancelled',
+             error = '已由启动巡检自动收敛历史重复或失效的待补追问',
+             updated_at = NOW()
+         WHERE id IN (
+           SELECT r.id
+           FROM ranked r
+           WHERE r.rn > 1
+              OR NOT EXISTS (SELECT 1 FROM open_runs o WHERE o.run_id = r.id::text)
+         )`,
+      )
+      .catch((error) => {
+        if (!closing) app.log.warn({ err: error }, '启动清理陈旧 profile_clarification 失败');
+      });
+  }
+  const watchdogTimer = setInterval(() => {
+    if (closing) return;
+    void runtime.recoverInterruptedRuns().catch((error) => {
+      if (!closing) app.log.warn({ err: error }, 'harness 超时孤儿运行巡检失败');
+    });
+  }, 30_000);
+  watchdogTimer.unref();
   const resume = () => {
     if (closing) return;
     void runtime.resumeDeferredTools().catch((error) => {
@@ -932,6 +1002,7 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
     closing = true;
     stopAutopilotWatchdog?.();
     clearInterval(resumeTimer);
+    clearInterval(watchdogTimer);
     unsubscribeResume();
     await workflowUiBinder.stop();
     await workflowRunner.stop?.();

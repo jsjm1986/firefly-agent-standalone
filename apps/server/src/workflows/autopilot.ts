@@ -1398,7 +1398,6 @@ export async function runAutopilotCycle(
       let frontierPendingCount = 0;
       const parallelLimit = Math.max(4, Math.min(12, marketPortfolio?.maxParallelCountries ?? 6));
       for (const fr of eligibleFrontiers.slice(0, parallelLimit)) {
-        if (enrichUsed >= policy.dailyEnrichCap) break;
         const poolRows = await repo.listWorkspaceRecords(p, companyId, PROSPECT_POOL_KIND, fr.frontierKey).catch(() => []);
         const poolItems =
           (poolRows.find((r) => r.recordKey === fr.frontierKey)?.data?.['items'] as Array<{
@@ -1412,7 +1411,7 @@ export async function runAutopilotCycle(
         const candidates = poolItems
           .filter(
             (item) =>
-              (item.status === 'NEW' || item.status === 'ENRICHED') &&
+              (item.status === 'NEW' || (item.status === 'ENRICHED' && Boolean(item.discoveredEmails?.length))) &&
               item.matchScore >= 65 &&
               item.aiVerdict !== 'COMPETITOR' &&
               item.aiVerdict !== 'UPSTREAM_SUPPLIER' &&
@@ -1420,11 +1419,21 @@ export async function runAutopilotCycle(
               Boolean(item.domain || item.discoveredEmails?.length),
           )
           .sort((a, b) => b.matchScore - a.matchScore);
-        frontierPendingCount += candidates.length;
-        for (const cand of candidates) {
-          if (enrichUsed >= policy.dailyEnrichCap) break;
-          let current = cand;
-          if (!current.discoveredEmails?.length && allowFreeWebProbe) {
+        if (enrichUsed >= policy.dailyEnrichCap) {
+          frontierPendingCount += candidates.length;
+          continue;
+        }
+        for (let idx = 0; idx < candidates.length; idx++) {
+          if (enrichUsed >= policy.dailyEnrichCap) {
+            frontierPendingCount += candidates.length - idx;
+            break;
+          }
+          let current = candidates[idx]!;
+          if (!current.discoveredEmails?.length) {
+            if (!allowFreeWebProbe) {
+              frontierPendingCount++;
+              continue;
+            }
             enrichUsed++;
             try {
               const enr = await enrichFrontierPoolProspect(frontierDepsForAuto, p, companyId, fr.frontierKey, current.id);
@@ -1441,6 +1450,7 @@ export async function runAutopilotCycle(
               const promoted = await promoteFrontierPoolProspect(frontierDepsForAuto, p, companyId, fr.frontierKey, current.id);
               if (promoted.action === 'CREATE') summary.autoImported++;
             } catch {
+              frontierPendingCount++;
               /* 单条导入失败不阻断其他高潜买家 */
             }
           }
@@ -1448,11 +1458,13 @@ export async function runAutopilotCycle(
       }
       remainingUncollectedLeads += frontierPendingCount;
 
-      // 若旧获客与候选池均已见底，按「全球目标市场组合（优先级 + 排除名单 + 全球自动滚动拓展开关）」自动推进 1 轮非重复勘探（每天限 1 轮）
-      if (remainingUncollectedLeads === 0 && allowFreeWebProbe && (deps.deepseekWebTools || deps.fetchFn)) {
+      // 低水位自动补池：当待核验高潜候选 <= 2 家时，按「全球目标市场组合（优先级 + 排除名单 + 全球自动滚动拓展开关）」自动推进非重复 3D 勘探（每天最多 2 轮），并即时核验入池
+      if (remainingUncollectedLeads <= 2 && allowFreeWebProbe && (deps.deepseekWebTools || deps.fetchFn)) {
         const autoFrontierKey = `${AUTO_DISCOVERY_PREFIX}frontier`;
         const prevAuto = await repo.listWorkspaceRecords(p, companyId, POLICY_KIND, autoFrontierKey).catch(() => []);
-        if (String(prevAuto[0]?.data?.['date'] ?? '') !== today) {
+        const prevData = prevAuto[0]?.data ?? {};
+        const roundsToday = String(prevData['date'] ?? '') === today ? Number(prevData['rounds'] ?? 1) : 0;
+        if (roundsToday < 2) {
           const picked = await pickNextCountryForAutopilotExplore(repo, p, companyId, {
             ...(deps.compactionProvider ? { chatProvider: deps.compactionProvider } : {}),
           }).catch(() => null);
@@ -1466,17 +1478,66 @@ export async function runAutopilotCycle(
                 ...(matchedFr?.productName ? { productName: matchedFr.productName } : {}),
                 sliceCount: 1,
               });
+              // 当轮新发现的高潜候选立即做最多 2 家邮箱补齐与入池，避免拖到下一轮巡检才可写信
+              let immediateImported = 0;
+              const freshCandidates = exp.newProspects
+                .filter(
+                  (item) =>
+                    item.matchScore >= 65 &&
+                    item.aiVerdict !== 'COMPETITOR' &&
+                    item.aiVerdict !== 'UPSTREAM_SUPPLIER' &&
+                    item.aiVerdict !== 'IRRELEVANT' &&
+                    Boolean(item.domain || item.discoveredEmails?.length),
+                )
+                .sort((a, b) => b.matchScore - a.matchScore)
+                .slice(0, 2);
+              for (const fresh of freshCandidates) {
+                if (enrichUsed >= policy.dailyEnrichCap) break;
+                let current = fresh;
+                if (!current.discoveredEmails?.length) {
+                  enrichUsed++;
+                  try {
+                    const enr = await enrichFrontierPoolProspect(frontierDepsForAuto, p, companyId, exp.frontier.frontierKey, current.id);
+                    current = enr.prospect;
+                    if (current.discoveredEmails?.length) summary.autoEnriched++;
+                  } catch {
+                    continue;
+                  }
+                }
+                if (current.discoveredEmails?.length) {
+                  const firstEmail = current.discoveredEmails[0]!;
+                  if (!policy.allowRoleEmailFallback && ROLE_EMAIL_RE.test(firstEmail)) continue;
+                  try {
+                    const promoted = await promoteFrontierPoolProspect(
+                      frontierDepsForAuto,
+                      p,
+                      companyId,
+                      exp.frontier.frontierKey,
+                      current.id,
+                    );
+                    if (promoted.action === 'CREATE') {
+                      summary.autoImported++;
+                      immediateImported++;
+                    }
+                  } catch {
+                    /* 单条导入失败不阻断其他高潜买家 */
+                  }
+                }
+              }
               await repo.updateWorkspaceRecord(p, companyId, POLICY_KIND, autoFrontierKey, {
                 date: today,
+                rounds: roundsToday + 1,
                 countryCode: picked.countryCode,
                 autoExpanded: picked.autoExpanded,
                 newCount: exp.newProspects.length,
+                immediateImported,
               });
               if (exp.newProspects.length > 0 || picked.autoExpanded) {
+                const importSuffix = immediateImported > 0 ? `，并已即时验真入池 ${immediateImported} 家` : '';
                 summary.notes.push(
                   picked.autoExpanded
-                    ? `全球滚动拓展自动切入新市场 ${exp.frontier.countryNameZh} 并完成首轮勘探，新增 ${exp.newProspects.length} 家高潜候选。`
-                    : `已按目标市场清单自动推进 1 轮 ${exp.frontier.countryNameZh} 非重复勘探，新增 ${exp.newProspects.length} 家高潜候选进入候选池。`,
+                    ? `低水位自动补池：全球滚动拓展切入新市场 ${exp.frontier.countryNameZh} 并完成首轮勘探，新增 ${exp.newProspects.length} 家高潜候选${importSuffix}。`
+                    : `低水位自动补池：已按目标市场清单自动推进 ${exp.frontier.countryNameZh} 非重复勘探（今日第 ${roundsToday + 1}/2 轮），新增 ${exp.newProspects.length} 家高潜候选${importSuffix}。`,
                 );
               }
             } catch {

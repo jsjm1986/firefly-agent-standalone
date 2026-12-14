@@ -76,12 +76,21 @@ function validateAttachment(file: File): string | null {
   return null;
 }
 
+export type PendingApprovalBanner = {
+  approvalId: string;
+  description: string;
+  riskLevel: 'read' | 'write' | 'external';
+};
+
 export function Composer({
   threadId,
   runStatus,
   disabled,
   showSuggestions,
   suggestions,
+  pendingApproval,
+  onResolvePendingApproval,
+  onFocusPendingApproval,
   onSend,
   onCancel,
   controls,
@@ -91,6 +100,9 @@ export function Composer({
   disabled: boolean;
   showSuggestions: boolean;
   suggestions?: ComposerSuggestion[];
+  pendingApproval?: PendingApprovalBanner | undefined;
+  onResolvePendingApproval?: ((decision: 'approved' | 'rejected') => Promise<void>) | undefined;
+  onFocusPendingApproval?: (() => void) | undefined;
   onSend: (content: string, steer: boolean) => Promise<boolean>;
   onCancel: () => void;
   controls?: Ref<ComposerControls>;
@@ -148,6 +160,16 @@ export function Composer({
   }, [value]);
 
   const [submitting, setSubmitting] = useState(false);
+  const [decidingApproval, setDecidingApproval] = useState<'approved' | 'rejected' | null>(null);
+  const handleQuickApproval = async (decision: 'approved' | 'rejected') => {
+    if (!onResolvePendingApproval || decidingApproval || disabled) return;
+    setDecidingApproval(decision);
+    try {
+      await onResolvePendingApproval(decision);
+    } finally {
+      setDecidingApproval(null);
+    }
+  };
   const submit = async (steer: boolean) => {
     const content = value.trim();
     if (!content || disabled || submitting) return;
@@ -168,6 +190,40 @@ export function Composer({
 
   return (
     <div className="composer-wrap">
+      {runStatus === 'waiting_approval' && pendingApproval && !disabled ? (
+        <div className="composer-approval-bar" role="region" aria-label="待确认操作快捷条">
+          <div className="composer-approval-copy">
+            <span className="composer-approval-tag">待确认</span>
+            <span className="composer-approval-desc" title={pendingApproval.description}>
+              {pendingApproval.description}
+            </span>
+          </div>
+          <div className="composer-approval-actions">
+            {pendingApproval.riskLevel === 'external' ? (
+              <button type="button" className="rg-btn rg-btn-sm rg-btn-primary" onClick={onFocusPendingApproval}>
+                定位核对外发卡
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="rg-btn rg-btn-sm rg-btn-primary"
+                disabled={decidingApproval !== null}
+                onClick={() => void handleQuickApproval('approved')}
+              >
+                {decidingApproval === 'approved' ? '执行中…' : '批准执行'}
+              </button>
+            )}
+            <button
+              type="button"
+              className="rg-btn rg-btn-sm"
+              disabled={decidingApproval !== null}
+              onClick={() => void handleQuickApproval('rejected')}
+            >
+              {decidingApproval === 'rejected' ? '处理中…' : '跳过并继续'}
+            </button>
+          </div>
+        </div>
+      ) : null}
       {showSuggestions ? (
         <div className="composer-suggestions" aria-label="常用对话指令">
           {activeSuggestions.map((suggestion) => (
@@ -201,10 +257,12 @@ export function Composer({
           disabled={disabled}
           placeholder={
             runStatus === 'waiting_approval'
-              ? '核对上方确认卡后，点击“批准执行”或直接回复“确认执行”'
-              : running
-                ? '助手执行中，可随时插话补充或调整要求…'
-                : '直接吩咐外贸任务，如：帮我找德国买家并开启托管…'
+              ? '可直接点上方「批准执行 / 跳过并继续」，或回复「同意」「跳过」'
+              : runStatus === 'waiting_tool'
+                ? '后台任务执行中（完成后自动推进下一步），可随时插话或点「取消」改做其他事…'
+                : running
+                  ? '助手执行中，可随时插话补充或调整要求…'
+                  : '直接吩咐外贸任务，如：帮我找德国买家并开启托管…'
           }
           onChange={(event) => setValue(event.target.value)}
           onKeyDown={onKeyDown}

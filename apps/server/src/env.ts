@@ -65,6 +65,14 @@ const envSchema = z
       .int()
       .min(1024)
       .default(25 * 1024 * 1024),
+    /** 对话上下文与压缩参数（适配 1M 上下文模型，支持通过 .env 随时微调） */
+    AGENT_MAX_STEPS: z.coerce.number().int().min(4).max(60).default(20),
+    AGENT_MAX_TRANSCRIPT_MESSAGES: z.coerce.number().int().min(40).max(2000).default(300),
+    AGENT_COMPACTION_TRIGGER_MESSAGES: z.coerce.number().int().min(16).max(1000).default(140),
+    AGENT_COMPACTION_TRIGGER_CHARS: z.coerce.number().int().min(8_000).max(2_000_000).default(160_000),
+    AGENT_COMPACTION_KEEP_RECENT_TURNS: z.coerce.number().int().min(2).max(100).default(16),
+    AGENT_SLIM_TOOL_AFTER_TURNS: z.coerce.number().int().min(2).max(100).default(12),
+    AGENT_SLIM_TOOL_MAX_CHARS: z.coerce.number().int().min(300).max(20_000).default(2_000),
   })
   .superRefine((value, ctx) => {
     if (value.NODE_ENV === 'production' && value.MODEL_PROVIDER === 'fake') {
@@ -130,6 +138,13 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
     'ZOHO_MAIL_BASE_URL',
     'PUBLIC_APP_URL',
     'MAX_UPLOAD_BYTES',
+    'AGENT_MAX_STEPS',
+    'AGENT_MAX_TRANSCRIPT_MESSAGES',
+    'AGENT_COMPACTION_TRIGGER_MESSAGES',
+    'AGENT_COMPACTION_TRIGGER_CHARS',
+    'AGENT_COMPACTION_KEEP_RECENT_TURNS',
+    'AGENT_SLIM_TOOL_AFTER_TURNS',
+    'AGENT_SLIM_TOOL_MAX_CHARS',
   ]) {
     if (source[key] !== undefined) picked[key] = source[key];
   }
@@ -178,6 +193,13 @@ export function testEnv(overrides: Partial<ServerEnv> = {}): ServerEnv {
     ZOHO_MAIL_BASE_URL: 'https://mail.zoho.com',
     PUBLIC_APP_URL: undefined,
     MAX_UPLOAD_BYTES: 25 * 1024 * 1024,
+    AGENT_MAX_STEPS: 20,
+    AGENT_MAX_TRANSCRIPT_MESSAGES: 300,
+    AGENT_COMPACTION_TRIGGER_MESSAGES: 140,
+    AGENT_COMPACTION_TRIGGER_CHARS: 160_000,
+    AGENT_COMPACTION_KEEP_RECENT_TURNS: 16,
+    AGENT_SLIM_TOOL_AFTER_TURNS: 12,
+    AGENT_SLIM_TOOL_MAX_CHARS: 2_000,
     UPLOAD_DIR: '.local/uploads',
     EMAIL_TOKEN_ENCRYPTION_KEY: undefined,
     FIREFLY_PRIVATE_TENANT_ID: undefined,

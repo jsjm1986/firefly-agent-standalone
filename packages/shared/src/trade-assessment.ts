@@ -624,10 +624,14 @@ export type AssessmentSoftLinkage = {
   autopilotHint: string | null;
 };
 
+export type AssessmentRegionScope = 'SICHUAN' | 'NATIONAL';
+
 export type TradeCapabilityAssessment = {
   id: string;
   companyId: string;
   companyName: string;
+  regionScope?: AssessmentRegionScope;
+  regionLabel?: string;
   version: number;
   mode: 'INITIAL_AUTO' | 'COMPLETE_WITH_SUPPLEMENT';
   assessedAt: string;

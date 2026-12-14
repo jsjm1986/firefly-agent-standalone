@@ -79,6 +79,7 @@ function buildRadarSvg(dimensions: AssessedDimension[]): string {
 }
 
 export function buildTradeAssessmentReportHtml(report: TradeCapabilityAssessment): string {
+  const isSichuan = (report.regionScope ?? 'SICHUAN') === 'SICHUAN';
   const modeLabel = report.mode === 'COMPLETE_WITH_SUPPLEMENT' ? '完整深度诊断（含补充快答）' : '线上初诊（基于资料库与企业画像）';
   const dateStr = report.assessedAt.slice(0, 10);
 
@@ -102,7 +103,7 @@ export function buildTradeAssessmentReportHtml(report: TradeCapabilityAssessment
           <span class="badge ${b.severity === 'HIGH' ? 'badge-red' : 'badge-warn'}">${b.severity === 'HIGH' ? '高优先堵点' : '重点短板'}</span>
         </div>
         <p class="muted">${esc(b.evidenceReason)}</p>
-        <p><strong>适配四川政策工具：</strong>${esc(b.policyTools.join('；'))}</p>
+        <p><strong>${isSichuan ? '适配四川政策工具' : '适配出口政策工具'}：</strong>${esc(b.policyTools.join('；'))}</p>
         <p><strong>对接主管部门：</strong>${esc(b.authorities.join(' / '))}</p>
         <p><strong>系统落地抓手：</strong>${esc(b.fireflyAction)}</p>
       </div>`,
@@ -217,7 +218,7 @@ export function buildTradeAssessmentReportHtml(report: TradeCapabilityAssessment
   <main class="page">
     <header>
       <div>
-        <div class="meta">四川省贸产融合工业企业外贸能力诊断 · 一企一档（依据川商发〔2025〕16号）</div>
+        <div class="meta">${isSichuan ? '四川省贸产融合工业企业外贸能力诊断 · 一企一档（依据川商发〔2025〕16号）' : '工业企业外贸能力诊断 · 一企一档（全国通用六力模型）'}</div>
         <h1>${esc(report.companyName)} · 外贸能力诊断报告</h1>
         <div class="meta">
           评估版本：V${report.version}（${esc(modeLabel)}） ｜ 评估日期：${esc(dateStr)} ｜ 所属产业：${esc(report.industryLabel)}
@@ -240,7 +241,7 @@ export function buildTradeAssessmentReportHtml(report: TradeCapabilityAssessment
       <div class="layer-card"><strong>第三层 · 堵点归因（Bottleneck）</strong>${esc(report.threeLayerDiagnosis.bottleneckSummary)}</div>
     </div>
     <p><strong>分档处置方向：</strong>${esc(report.disposalDirection)}</p>
-    <p><strong>四川产业施策导向：</strong>${esc(report.industryStatus)} ${esc(report.industryFocus)}</p>
+    <p><strong>${isSichuan ? '四川产业施策导向' : '行业出海施策导向'}：</strong>${esc(report.industryStatus)} ${esc(report.industryFocus)}</p>
 
     <h2>二、六维「六力模型」雷达图与加权评分</h2>
     <div class="radar-wrap">
@@ -265,7 +266,7 @@ export function buildTradeAssessmentReportHtml(report: TradeCapabilityAssessment
       <tbody>${marketRows}</tbody>
     </table>
 
-    <h2>五、四川经信 / 商务政策适配清单与梯队培育措施</h2>
+    <h2>五、${isSichuan ? '四川经信 / 商务政策适配清单与梯队培育措施' : '出口政策工具适配清单与梯度培育措施'}</h2>
     <table>
       <thead><tr><th>适配政策 / 专项工具</th><th>主管部门</th><th>匹配依据</th><th>建议申报与落地动作</th></tr></thead>
       <tbody>${policyRows}</tbody>

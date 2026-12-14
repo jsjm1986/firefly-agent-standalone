@@ -602,6 +602,31 @@
   font-size: 11px;
   white-space: pre-wrap;
 }
+.approval-args-list {
+  margin: 6px 0 0;
+  padding: 7px 10px;
+  display: grid;
+  gap: 4px;
+  background: rgb(255 255 255 / 72%);
+  border: 1px solid var(--line-soft);
+  border-radius: 2px;
+}
+.approval-args-row {
+  display: grid;
+  grid-template-columns: minmax(84px, 118px) minmax(0, 1fr);
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.approval-args-row dt {
+  color: var(--muted);
+  font-weight: 500;
+}
+.approval-args-row dd {
+  margin: 0;
+  color: var(--ink);
+  word-break: break-word;
+}
 .approval-actions {
   display: flex;
   gap: 8px;

@@ -245,6 +245,7 @@ export function TradeAssessmentPage() {
     if (!state?.versions.length || !current) return undefined;
     return state.versions.find((v) => v.version === current.version - 1);
   }, [state, current]);
+  const isSichuan = (current?.regionScope ?? 'SICHUAN') === 'SICHUAN';
 
   const scopedLink = (path: string) => {
     const [base, existingQuery] = path.split('?');
@@ -369,7 +370,7 @@ export function TradeAssessmentPage() {
     <div className="ta-head-actions">
       <select
         className="ta-industry-select"
-        aria-label="选择四川六大优势产业权重模板"
+        aria-label="选择重点产业权重模板"
         value={selectedIndustry || current?.industry || ''}
         disabled={!canWrite || busy !== null}
         onChange={(e) => setSelectedIndustry(e.target.value as SichuanIndustryCode | '')}
@@ -402,7 +403,11 @@ export function TradeAssessmentPage() {
   return (
     <PageShell
       title="企业外贸能力评估"
-      subtitle="依据四川省贸产融合六力模型（6 维度 · 24 指标 · T1–T8 堵点 · 梯度培育），结合全部企业资料库与画像出具《一企一档》诊断报告。"
+      subtitle={
+        current && !isSichuan
+          ? '依据工业企业外贸能力六力模型（6 维度 · 24 指标 · T1–T8 堵点 · 梯度培育），结合全部企业资料库与画像出具《一企一档》诊断报告。'
+          : '依据贸产融合六力模型（6 维度 · 24 指标 · T1–T8 堵点 · 梯度培育），结合全部企业资料库与画像出具《一企一档》诊断报告。'
+      }
       actions={actions}
       wide
     >
@@ -441,7 +446,7 @@ export function TradeAssessmentPage() {
             <form id="ta-supplement-form" onSubmit={(e) => void saveSupplementAndRerun(e)}>
               <div className="hs-form-grid">
                 <label className="hs-field">
-                  <span>1. 所属四川重点优势产业</span>
+                  <span>1. 所属制造产业赛道</span>
                   <select
                     value={form.industry ?? ''}
                     onChange={(e) => {
@@ -645,7 +650,7 @@ export function TradeAssessmentPage() {
               <SafetyCertificateOutlined className="ta-empty-icon" />
               <h2>尚未生成《企业外贸能力诊断报告》</h2>
               <p>
-                系统将自动汇总您已上传的全部企业资料库、企业画像、基础价目表与市场调研数据，按四川经信/商务「六力模型」（6 大维度、24
+                系统将自动汇总您已上传的全部企业资料库、企业画像、基础价目表与市场调研数据，按外贸能力「六力模型」（6 大维度、24
                 项指标、T1–T8 堵点与政策匹配）生成《一企一档》外贸能力评估报告。
               </p>
               <div className="ta-empty-actions">
@@ -769,7 +774,7 @@ export function TradeAssessmentPage() {
                       {current.disposalDirection}
                     </span>
                     <span>
-                      <strong>四川产业施策重点：</strong>
+                      <strong>{isSichuan ? '四川产业施策重点：' : '行业出海施策重点：'}</strong>
                       {current.industryFocus}
                     </span>
                   </div>
@@ -830,8 +835,12 @@ export function TradeAssessmentPage() {
               <section className="hs-block">
                 <div className="hs-block-head">
                   <div>
-                    <h2>核心堵点归因标签（T1–T8）与四川政企政策适配</h2>
-                    <p>每户精准锁定 1–3 个最核心卡点，直接挂钩四川省经信厅 / 商务厅 / 成都海关专项政策工具与系统自动化抓手。</p>
+                    <h2>{isSichuan ? '核心堵点归因标签（T1–T8）与四川政企政策适配' : '核心堵点归因标签（T1–T8）与出口政策工具适配'}</h2>
+                    <p>
+                      {isSichuan
+                        ? '每户精准锁定 1–3 个最核心卡点，直接挂钩四川省经信厅 / 商务厅 / 成都海关专项政策工具与系统自动化抓手。'
+                        : '每户精准锁定 1–3 个最核心卡点，直接挂钩地方商务 / 工信 / 海关专项政策工具与系统自动化抓手。'}
+                    </p>
                   </div>
                 </div>
 
@@ -869,7 +878,7 @@ export function TradeAssessmentPage() {
                   <table className="hs-table">
                     <thead>
                       <tr>
-                        <th>四川适配政策 / 梯度培育项目</th>
+                        <th>{isSichuan ? '四川适配政策 / 梯度培育项目' : '出口适配政策 / 梯度培育项目'}</th>
                         <th>主管部门</th>
                         <th>匹配依据</th>
                         <th>申报与执行抓手</th>

@@ -53,6 +53,7 @@ export class FallbackChatProvider implements ChatProvider {
   private fallbackUntilMs = 0;
   private lastReason: string | null = null;
   private wasInFallback = false;
+  private consecutiveFallbacks = 0;
 
   constructor(options: FallbackChatProviderOptions) {
     this.primary = options.primary;
@@ -100,12 +101,16 @@ export class FallbackChatProvider implements ChatProvider {
         this.wasInFallback = false;
         this.fallbackUntilMs = 0;
         this.lastReason = null;
+        this.consecutiveFallbacks = 0;
         this.onRecover?.({ primaryProvider: this.primaryLabel, fallbackProvider: this.fallbackLabel });
       }
       return response;
     } catch (error) {
       if (!this.shouldFallback(error)) throw error;
-      const until = this.now() + this.cooldownMs;
+      this.consecutiveFallbacks += 1;
+      const multiplier = this.consecutiveFallbacks === 1 ? 1 : this.consecutiveFallbacks === 2 ? 6 : 36;
+      const effectiveCooldown = this.cooldownMs > 0 ? Math.min(this.cooldownMs * multiplier, 6 * 3_600_000) : 0;
+      const until = this.now() + effectiveCooldown;
       const reason = error instanceof Error ? error.message : String(error);
       const upstreamStatus =
         typeof error === 'object' && error !== null && typeof (error as { upstreamStatus?: unknown }).upstreamStatus === 'number'

@@ -1,8 +1,6 @@
 /* 全自动外贸托管（Autopilot）单证室风格样式：严格遵循 DESIGN.md Token */
 
 .ap-bar {
-  position: relative;
-  z-index: 35;
   flex: none;
   border-bottom: 1px solid var(--line);
   background: var(--surface);
@@ -100,66 +98,29 @@
   cursor: not-allowed;
 }
 
-/* 顶部贴边浮层抽屉：完全脱离聊天文档流，零压缩对话消息区高度 */
-.ap-overlay-mask {
-  position: absolute;
-  top: 100%;
-  left: 0;
-  right: 0;
-  height: 100vh;
-  background: rgba(24, 24, 27, 0.14);
-  z-index: 38;
-}
-
-.ap-overlay-sheet {
-  position: absolute;
-  top: 100%;
-  left: 0;
-  right: 0;
-  z-index: 40;
-  display: flex;
-  flex-direction: column;
-  max-height: var(--ap-sheet-max-h, min(70dvh, calc(100dvh - 148px)));
-  background: var(--surface);
-  border-bottom: 1px solid var(--line);
-  box-shadow: 0 14px 32px rgba(24, 24, 27, 0.12);
-}
-
-.ap-overlay-head {
-  flex: none;
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  padding: 12px 18px;
-  border-bottom: 1px solid var(--line-soft);
+/* 托管体检与今日批示包：通过 AntD Drawer Portal 挂载在 body 层，与主聊天流彻底隔离，零叠字/零压缩高度 */
+.ap-portal-drawer .ant-drawer-header {
   background: var(--surface-raised);
+  border-bottom: 1px solid var(--line-soft);
+  padding: 12px 18px;
 }
-
-.ap-overlay-title-wrap {
+.ap-portal-drawer .ant-drawer-body {
+  background: var(--surface);
+  padding: 16px 18px 22px;
+}
+.ap-drawer-title-wrap {
+  display: grid;
+  gap: 2px;
   min-width: 0;
-  flex: 1;
 }
-
-.ap-overlay-head h2 {
-  margin: 0;
-  font-size: 13.5px;
-  font-weight: 600;
+.ap-drawer-title-wrap strong {
+  font-size: 14px;
+  font-weight: 620;
   color: var(--ink);
 }
-
-.ap-overlay-close {
-  flex: none;
-}
-
-.ap-overlay-body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 14px 18px 18px;
+.ap-drawer-content {
   display: grid;
-  gap: 12px;
+  gap: 14px;
   align-content: start;
 }
 
@@ -1357,19 +1318,17 @@
   }
 }
 
-.ap-overlay-sheet .ap-check-grid {
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+.ap-portal-drawer .ap-check-grid {
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
 }
 
 @media (max-width: 768px) {
   .ap-bar {
     padding: 7px 12px;
   }
-  .ap-overlay-head {
-    padding: 10px 12px;
-  }
-  .ap-overlay-body {
-    padding: 12px 12px 14px;
+  .ap-portal-drawer .ant-drawer-header,
+  .ap-portal-drawer .ant-drawer-body {
+    padding-inline: 12px;
   }
   .ap-bar-row {
     gap: 8px;

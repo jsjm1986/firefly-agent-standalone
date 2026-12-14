@@ -3,14 +3,16 @@ import type { Claim, ProfileVersion, Repository, WorkspaceRecord } from '../db/t
 import { applicableClaims, effectiveClaims, factsFingerprint, loadBusinessClaims, normalizedFactText } from '../db/profile-facts.js';
 import { profileProducts, profileReadiness } from './profile-readiness.js';
 import { marketMatchBlocker, reportCountries, reportIsCurrent, scopeText } from './market-selection.js';
+import { getGlobalMarketPortfolio } from './global-market-portfolio.js';
 import type { WorkflowRunner } from './runner.js';
 
 export async function researchState(repo: Repository, p: Principal, companyId: string) {
-  const [profile, history, reports, targets] = await Promise.all([
+  const [profile, history, reports, targets, globalPortfolio] = await Promise.all([
     repo.getLatestProfile(p, companyId),
     repo.listCompanyClaims(p, companyId),
     repo.listMarketAnalyses(p, companyId),
     repo.listWorkspaceRecords(p, companyId, 'TARGET_MARKET'),
+    getGlobalMarketPortfolio(repo, p, companyId).catch(() => null),
   ]);
   const facts = effectiveClaims(history);
   const products = profileProducts(facts, profile ?? undefined).filter((name) => {
@@ -41,13 +43,21 @@ export async function researchState(repo: Repository, p: Principal, companyId: s
       );
       return { reportId: report.id, product, current, countries, eligible, active: selected.map((t) => scopeText(t.data['countryCode'])) };
     });
+  const globalActiveCountries = (globalPortfolio?.entries ?? [])
+    .filter((entry) => entry.status === 'ACTIVE')
+    .map((entry) => entry.countryCode);
   return {
     reports,
     targets,
     history,
     profile,
     facts,
-    progress: { products, markets, profileReady: products.length > 0, marketReady: markets.some((m) => m.active.length > 0) },
+    progress: {
+      products,
+      markets,
+      profileReady: products.length > 0,
+      marketReady: markets.some((m) => m.active.length > 0) || globalActiveCountries.length > 0,
+    },
   };
 }
 
@@ -84,9 +94,30 @@ export function unresolvedGaps(facts: Claim[], profile: ProfileVersion | null, r
 
 export async function reconcileQuestions(repo: Repository, p: Principal, companyId: string, runner?: WorkflowRunner, archived?: string) {
   const { remaining, completed } = await profileGaps(repo, p, companyId);
-  const released = archived ? remaining.filter((r) => r.data['threadId'] === archived && r.data['status'] === 'OPEN') : [];
-  for (const row of [...completed, ...released]) {
-    const state = released.includes(row) ? 'RELEASED' : 'RESOLVED';
+  const openRemaining = remaining.filter((r) => r.data['status'] === 'OPEN');
+  // 同一企业最多保留最新 1 条 OPEN 待补问题；更早的同企业重复 OPEN 澄清自动释放并取消后台 waiting 任务，防止陈旧提醒堆积
+  const duplicateOpen =
+    openRemaining.length > 1
+      ? [...openRemaining]
+          .sort(
+            (a, b) =>
+              Date.parse(b.updatedAt) - Date.parse(a.updatedAt) ||
+              Date.parse(String(b.data['createdAt'] ?? 0)) - Date.parse(String(a.data['createdAt'] ?? 0)),
+          )
+          .slice(1)
+      : [];
+  const releasedSet = new Set<string>(duplicateOpen.map((r) => r.id));
+  if (archived) {
+    for (const r of openRemaining) {
+      if (r.data['threadId'] === archived) releasedSet.add(r.id);
+    }
+  }
+  const toProcess = [...completed, ...openRemaining.filter((r) => releasedSet.has(r.id))];
+  const seen = new Set<string>();
+  for (const row of toProcess) {
+    if (seen.has(row.id)) continue;
+    seen.add(row.id);
+    const state = releasedSet.has(row.id) ? 'RELEASED' : 'RESOLVED';
     const saved = await repo.writeWorkspaceRevision(p, companyId, 'PROFILE_GAP', row.recordKey, Number(row.data['revision']), {
       ...row.data,
       status: state,

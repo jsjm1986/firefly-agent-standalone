@@ -92,8 +92,13 @@ export async function detectAiDossierConflicts(repo: Repository, principal: Prin
   }
 
   // 2) 企业画像「仅内部敏感事实」vs「产品说明书/分国打法要求对外引用」冲突（高危）
+  // 排除「主营产品/应用场景」定义类已核准事实（如产品型号中自带 API 608 / ISO 5211 / ASTM 等标准号），避免把正常产品名误报为敏感证书冲突
   if (companyProf) {
-    const sensitiveClaims = companyProf.claims.filter((c) => c.status === 'APPROVED' && c.sensitive);
+    const isProductNamingCategory = (cat: string) =>
+      /^(?:core_product|application|主营产品|核心产品|产品|应用场景|用途)$/i.test(cat.trim());
+    const sensitiveClaims = companyProf.claims.filter(
+      (c) => c.status === 'APPROVED' && c.sensitive && !isProductNamingCategory(c.category),
+    );
     const externalUsageCorpus = [
       ...specRes.specs.flatMap((s) => [
         s.aiDefinition,

@@ -146,8 +146,9 @@ type ToolResult = {
 // - checkpoint：每个事件 append-only 落库，崩溃后 run 可从最后状态恢复或标记失败可重试
 // - 审批：工具 riskLevel != read 且 approval=always 时，run 挂起为 waiting_approval，
 //   发出 approval.request；decision 到达后 resume。reject 时把拒绝理由反馈给模型。
-// - 模型循环：messages → provider.chat(tools) → tool calls 逐个执行 → 回灌结果 → 直到模型输出终稿文本或达到 maxSteps(默认 12)
-// - 上下文装配：system prompt + 工作区摘要 + 相关业务上下文 + transcript（超长按策略压缩，保留最近 N 轮 + 摘要）
+// - 模型循环：messages → provider.chat(tools) → tool calls 逐个执行 → 回灌结果 → 直到模型输出终稿文本或达到 maxSteps（默认 20，可用 AGENT_MAX_STEPS 调整）
+// - 上下文装配：system prompt + 工作区摘要 + 相关业务上下文 + transcript（默认保留 300 条消息；超过 AGENT_COMPACTION_TRIGGER_* 后压缩前情，保留最近完整回合）
+// - 运行护栏：启动/定时巡检恢复孤儿 running；失效 waiting_approval 自动收尾；同一工具连续失败达到阈值后熔断重复重试；接近最后一步时提示模型收口
 ```
 
 ### 5.4 Model Gateway 接口（移植旧契约，TS 化）
@@ -267,12 +268,12 @@ type RetryPolicy = { maximumAttempts: number, initialIntervalMs: number, backoff
 - 装配：`main.ts` → env(zod) → Postgres pool + migrate(sha256) → repository → modelGateway(fake/openai/deepseek/hybrid) → durable worker + harness → Fastify 路由。
 - **REST API 两类**：
   1. 会话 API（第 5.2 节全部）——核心。
-  2. 确定性 API（配置与强规则场景，保持旧语义）：auth/login/register、tenant/members、integrations、email-connections、quotations（server-authoritative 校验、版本）、trade-documents、billing/summary、audit-events、workspace/open（聚合快照，供上下文装配与独立界面）。
+  2. 确定性 API（配置与强规则场景，保持旧语义）：auth/login/register、tenant/members、integrations、email-connections、mail-center（邮箱状态/同步/翻译/AI 拟稿/附件发信/序列暂停/发件人认领）、quotations（server-authoritative 校验、版本）、trade-documents（含 PDF 下载）、billing/summary、audit-events、workspace/open（聚合快照，供上下文装配与独立界面）。
 - **Agent 工具集 v1**（harness 注册，名字固定）：
-  读：`workspace_get_overview`、`customer_list`、`customer_get_detail`、`customer_get_queue`、`conversation_get`、`followup_list`、`opportunity_list`、`market_get_latest`、`discovery_get_latest`、`profile_get`、`claims_list`、`quote_list`、`review_get_latest`、`content_list`、`integration_list`、`billing_get_summary`
-  写（需审批）：`profile_start_analysis`、`market_start_research`、`discovery_start`、`lead_import_to_workbench`、`outreach_generate_draft`、`outreach_mark_copied`、`reply_generate_draft`、`followup_refresh`、`opportunity_assess`、`opportunity_create`、`review_generate`、`content_generate`、`claim_decide`、`customer_update_memory`、`quote_create_or_update`
+  读：`workspace_get_overview`、`customer_list`、`customer_get_detail`、`customer_get_queue`、`conversation_get`、`followup_list`、`opportunity_list`、`market_get_latest`、`discovery_get_latest`、`profile_get`、`claims_list`、`quote_list`、`trade_document_list`、`review_get_latest`、`content_list`、`integration_list`、`billing_get_summary`
+  写（需审批）：`profile_start_analysis`、`market_start_research`、`discovery_start`、`lead_import_to_workbench`、`outreach_generate_draft`、`outreach_mark_copied`、`reply_generate_draft`、`followup_refresh`、`opportunity_assess`、`opportunity_create`、`review_generate`、`content_generate`、`claim_decide`、`customer_update_memory`、`quote_create_or_update`、`trade_document_create`
   自动化：`prepare_market_buyers`、`sync_company_inbox`、`prepare_customer_rfq`、`trade_orders_list`、`trade_order_register`、`trade_order_update`、`autopilot_get_status`、`autopilot_configure`、`autopilot_run_cycle`、`autopilot_decide_approvals`、`profile_quick_confirm`、`price_catalog_list`、`price_catalog_upsert`。
-  外部（需审批）：`send_reviewed_email` 发送与预览一致的已复核草稿，`email_send` 保留原有审计语义。
+  外部（需审批）：`send_reviewed_email` 发送与预览一致的已复核草稿；`quote_send_email` 将正式报价单/PI PDF 作为附件发往买家；`email_send` 在可用 SMTP 企业邮箱下真实发送，未配置邮箱时仅记录审批与审计。
 
   v1 之后新增的代表性工具包括：`present_interactive_ui`（受控动态 UI）、`company_profile_contract_get/update`、`product_spec_compile/update`、`market_playbook_get/update`、`buyer_brief_get/update`、`assessment_directives_get/update`、`customer_intelligence_get/refresh`、`global_buyer_discovery_scan`、`frontier_explore_next`、`frontier_prospect_action`、`global_market_portfolio_manage`、`ai_demand_recommend_markets`。权威清单以 `createServerTools()` 注册结果为准，任何新增写/外部工具都必须保持风险分级、审批和审计语义。
 - 工具 execute 内部：read 直接查 repository；write 类**启动对应 durable workflow**（幂等键防重）或执行确定性领域操作。
@@ -286,7 +287,7 @@ type RetryPolicy = { maximumAttempts: number, initialIntervalMs: number, backoff
 - **渲染器**：`ComponentRenderer` 按注册表映射到 React 组件；未注册组件渲染降级错误卡。所有交互发 `ui-actions`。
 - **确定性页面**（对话仍是主入口，专业页面承载强规则/高密度操作）：
   1. `/` — 托管驾驶舱与对话（顶部嵌入托管总控条与《今日批示包》一键放行）；
-  2. `/inbox` — 客户与询盘（高意向询盘 / 托管推进中 / 需人工介入 / 已停联，展示多步序列进度）；
+  2. `/inbox` — 客户与询盘（高意向询盘 / 托管推进中 / 需人工介入 / 已停联，展示多步序列进度），并嵌入邮件中心处理邮箱同步、双语翻译、AI 拟稿、附件发信和未归属发件人认领；
   3. `/library` — 企业资料库、画像事实复核与企业 AI 作业契约；
   4. `/market` — 市场研究、分国打法、全球目标市场组合与全球勘探入口；
   5. `/portfolio` — 买家档案、单客 AI 作业档案、权威情报与候选池导入结果；

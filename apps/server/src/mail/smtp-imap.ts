@@ -88,6 +88,15 @@ export type ImapTransport = {
   }>;
 };
 
+export type StoredUnmatchedImapMessage = {
+  uid: number;
+  messageId: string;
+  fromAddress: string;
+  subject: string;
+  text: string;
+  receivedAt: string;
+};
+
 type StoredSmtpMailbox = {
   displayName: string;
   senderEmail: string;
@@ -115,6 +124,7 @@ type StoredSmtpMailbox = {
   circuitOpen: boolean;
   circuitReason: string | null;
   unmatchedSenders?: Array<{ address: string; count: number }>;
+  unmatchedMessages?: StoredUnmatchedImapMessage[];
   revision: number;
 };
 
@@ -709,6 +719,11 @@ function storedFromRecord(data?: Record<string, unknown>): StoredSmtpMailbox | n
     unmatchedSenders: Array.isArray(data['unmatchedSenders'])
       ? (data['unmatchedSenders'] as Array<{ address: string; count: number }>).filter(
           (item) => item && typeof item.address === 'string' && typeof item.count === 'number',
+        )
+      : [],
+    unmatchedMessages: Array.isArray(data['unmatchedMessages'])
+      ? (data['unmatchedMessages'] as StoredUnmatchedImapMessage[]).filter(
+          (item) => item && typeof item.messageId === 'string' && typeof item.fromAddress === 'string',
         )
       : [],
     revision: Number(data['revision'] ?? 1),
@@ -1325,6 +1340,7 @@ export async function syncImapMailbox(
   let skipped = 0;
   let coldCaptured = 0;
   const unmatchedCounts = new Map<string, number>((stored.unmatchedSenders ?? []).map((s) => [s.address, s.count]));
+  const unmatchedMessagesById = new Map<string, StoredUnmatchedImapMessage>((stored.unmatchedMessages ?? []).map((m) => [m.messageId, m]));
   const batchUnmatched = new Set<string>();
   const importedMessages: Array<{
     messageId: string;
@@ -1448,6 +1464,16 @@ export async function syncImapMailbox(
     if (!target) {
       batchUnmatched.add(sender);
       unmatchedCounts.set(sender, (unmatchedCounts.get(sender) ?? 0) + 1);
+      if (!isBounceMail && !unmatchedMessagesById.has(mail.messageId)) {
+        unmatchedMessagesById.set(mail.messageId, {
+          uid: mail.uid,
+          messageId: mail.messageId,
+          fromAddress: sender,
+          subject: (mail.subject || '').slice(0, 300),
+          text: (mail.text || '').slice(0, 4000),
+          receivedAt: mail.receivedAt,
+        });
+      }
       skipped++;
       continue;
     }
@@ -1488,6 +1514,7 @@ export async function syncImapMailbox(
     .map(([address, count]) => ({ address, count }))
     .sort((a, b) => b.count - a.count)
     .slice(0, 30);
+  const unmatchedMessages = [...unmatchedMessagesById.values()].sort((a, b) => b.receivedAt.localeCompare(a.receivedAt)).slice(0, 50);
 
   const updated: StoredSmtpMailbox = {
     ...stored,
@@ -1495,6 +1522,7 @@ export async function syncImapMailbox(
     lastSyncAt: new Date().toISOString(),
     lastError: null,
     unmatchedSenders: unmatchedList,
+    unmatchedMessages,
     revision: stored.revision + 1,
   };
   await repo.updateWorkspaceRecord(p, companyId, RECORD_KIND, RECORD_KEY, updated as unknown as Record<string, unknown>);

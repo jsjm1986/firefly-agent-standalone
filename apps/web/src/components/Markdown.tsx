@@ -6,6 +6,26 @@
  */
 import { Fragment, type ReactNode } from 'react';
 import { Link, useInRouterContext } from 'react-router-dom';
+import { getToken } from '../api/client';
+
+async function downloadAuthenticatedApiAsset(href: string, fallbackName: string): Promise<void> {
+  const token = getToken();
+  const res = await fetch(href, { headers: token ? { authorization: `Bearer ${token}` } : {} });
+  if (!res.ok) throw new Error(`下载失败（HTTP ${res.status}）`);
+  const blob = await res.blob();
+  const cd = res.headers.get('content-disposition') ?? '';
+  const match = /filename\*?=(?:UTF-8''|")?([^";\n]+)/i.exec(cd);
+  const rawName = match?.[1] ? decodeURIComponent(match[1].replaceAll('"', '').trim()) : '';
+  const filename =
+    rawName ||
+    `${fallbackName.replace(/[^\p{L}\p{N}_-]+/gu, '-').replace(/^-+|-+$/g, '') || 'document'}${href.endsWith('/pdf') ? '.pdf' : ''}`;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
 
 type InlineToken = { kind: 'text' | 'bold' | 'italic' | 'code' | 'link'; text: string; href?: string };
 
@@ -47,6 +67,23 @@ function renderInline(source: string, keyPrefix: string, inRouter: boolean): Rea
         return <code key={key}>{token.text}</code>;
       case 'link': {
         const href = token.href ?? '';
+        if (href.startsWith('/api/v1/')) {
+          return (
+            <a
+              key={key}
+              href={href}
+              className="md-link-internal"
+              onClick={(event) => {
+                event.preventDefault();
+                void downloadAuthenticatedApiAsset(href, token.text).catch((err) => {
+                  console.error('downloadAuthenticatedApiAsset failed:', err);
+                });
+              }}
+            >
+              {token.text}
+            </a>
+          );
+        }
         if (href.startsWith('/') && !href.startsWith('//')) {
           return inRouter ? (
             <Link key={key} to={href} className="md-link-internal">

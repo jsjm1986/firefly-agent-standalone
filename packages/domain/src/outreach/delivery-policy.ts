@@ -365,9 +365,11 @@ export function prefillQuoteFromRfq(
   const qtyNum = Math.max(matched.moq, Number(extracted?.quantity) || matched.moq);
   const qty = String(Math.round(qtyNum));
   const packages = String(Math.max(1, Math.ceil(qtyNum / Math.max(1, matched.unitsPerPackage))));
+  const hasPackaging =
+    matched.packagingConfirmed !== false && Boolean(matched.packageGrossKg?.trim()) && Boolean(matched.packageCbm?.trim());
   const pkgCount = Number(packages);
-  const grossKg = (pkgCount * Number(matched.packageGrossKg || 20)).toFixed(2);
-  const cbm = (pkgCount * Number(matched.packageCbm || 0.06)).toFixed(3);
+  const grossKg = hasPackaging ? (pkgCount * Number(matched.packageGrossKg)).toFixed(2) : '待补单件毛重';
+  const cbm = hasPackaging ? (pkgCount * Number(matched.packageCbm)).toFixed(3) : '待补单件体积';
   const allowedTerms = ['EXW', 'FCA', 'FOB', 'CFR', 'CIF', 'CPT', 'CIP'] as const;
   type AllowedTerm = (typeof allowedTerms)[number];
   const rawPreferredTerm = (overrides?.term || 'EXW').trim().toUpperCase().split('/')[0] ?? 'EXW';

@@ -163,16 +163,26 @@ export function InboxEmailControls({ companyId, onChanged }: { companyId: string
   );
 }
 
+export type ComposerDraftPayload = {
+  id: string;
+  kind: 'outreach' | 'reply';
+  subject: string;
+  localizedText: string;
+  chineseText: string;
+};
+
 export function InboxReplyDrafts({
   customerId,
   revision,
   onChanged,
   blocked,
+  onLoadIntoComposer,
 }: {
   blocked?: boolean;
   customerId: string;
   revision: number;
   onChanged: () => void;
+  onLoadIntoComposer?: (draft: ComposerDraftPayload) => void;
 }) {
   const { message, modal } = App.useApp();
   const [rights, setRights] = useState({ canWrite: false, canReview: false });
@@ -254,9 +264,13 @@ export function InboxReplyDrafts({
   };
   if (!drafts.length) return null;
   return (
-    <section className="inbox-queue-tools" aria-label="邮件回复草稿">
-      {drafts.map((draft) => (
-        <details key={draft.id} className="rg-draft">
+    <section className="inbox-queue-tools mc-drafts-section" aria-label="邮件回复草稿">
+      <div className="mc-drafts-head">
+        <strong>待复核 / 已保存草稿（{drafts.length}）</strong>
+        <span>点击「载入编辑器修改」可继续编辑、加附件或直接发送</span>
+      </div>
+      {drafts.map((draft, index) => (
+        <details key={draft.id} className="rg-draft" open={index === 0}>
           <summary>
             {draft.subject || (draft.kind === 'outreach' ? '首次联系' : '回复草稿')} ·{' '}
             {draft.status === 'REVIEWED'
@@ -268,11 +282,11 @@ export function InboxReplyDrafts({
                   : '待复核'}
           </summary>
           <p>
-            {draft.from && draft.from + ' → '}
-            {draft.to}
+            {draft.from ? `${draft.from} 至 ` : '收件人：'}
+            {draft.to || '客户确认邮箱'}
           </p>
           <div className="rg-draft-body">{draft.localizedText}</div>
-          {draft.chineseText !== draft.localizedText && <p>{draft.chineseText}</p>}
+          {draft.chineseText !== draft.localizedText && <p className="mc-draft-zh">{draft.chineseText}</p>}
           {draft.warnings?.length ? (
             <div style={{ fontSize: 12, color: 'var(--seal-red)', marginBottom: 6 }}>
               <strong>AI 风险提醒：</strong>
@@ -291,11 +305,31 @@ export function InboxReplyDrafts({
               {draft.rationale.slice(0, 3).join('；')}
             </div>
           ) : null}
-          {!blocked && draft.status === 'DRAFT' && rights.canReview && (
-            <Button size="small" loading={busy === draft.id} onClick={() => void action(draft, 'review-draft')}>
-              复核通过
-            </Button>
-          )}
+          <Space wrap size={6}>
+            {onLoadIntoComposer && !blocked && draft.status !== 'SENDING' ? (
+              <Button
+                size="small"
+                type="primary"
+                ghost
+                onClick={() =>
+                  onLoadIntoComposer({
+                    id: draft.id,
+                    kind: draft.kind,
+                    subject: draft.subject || '',
+                    localizedText: draft.localizedText,
+                    chineseText: draft.chineseText,
+                  })
+                }
+              >
+                载入编辑器修改
+              </Button>
+            ) : null}
+            {!blocked && draft.status === 'DRAFT' && rights.canReview && (
+              <Button size="small" loading={busy === draft.id} onClick={() => void action(draft, 'review-draft')}>
+                复核通过
+              </Button>
+            )}
+          </Space>
           {!rights.canWrite && <p>请交给运营或管理员继续发送。</p>}
           {rights.canWrite && (!blocked || draft.status === 'SENDING') && (
             <Space wrap>

@@ -65,18 +65,20 @@ export type AgentRuntimeOptions<C> = {
   /** 模型调用步数上限，默认 12。 */
   maxSteps?: number;
   /**
-   * transcript 送入模型的最大消息数（不含 system），默认 120。
+   * transcript 送入模型的最大消息数（不含 system），默认 300（适配 1M 上下文模型）。
    * 超限时从头部截断，但只在回合边界（user 消息处）切，保证工具配对完整。
    */
   maxTranscriptMessages?: number;
-  /** 单线程未压缩消息超过该条数时触发自动前情压缩，默认 44。 */
+  /** 单线程未压缩消息超过该条数时触发自动前情压缩，默认 140。 */
   compactionTriggerMessages?: number;
-  /** 单线程未压缩字符数超过该阈值时触发自动前情压缩，默认 36000。 */
+  /** 单线程未压缩字符数超过该阈值时触发自动前情压缩，默认 160000（约 90K–110K tokens）。 */
   compactionTriggerChars?: number;
-  /** 自动压缩时保留最近完整用户回合数，默认 6。 */
+  /** 自动压缩时保留最近完整用户回合数，默认 16。 */
   compactionKeepRecentTurns?: number;
-  /** 历史工具返回超过最近 N 轮后自动瘦身，默认 4。 */
+  /** 历史工具返回超过最近 N 轮后自动瘦身，默认 12。 */
   slimToolResultAfterTurns?: number;
+  /** 历史工具返回瘦身后的单条最大字符数，默认 2000。 */
+  slimToolResultMaxChars?: number;
   /** running 状态多久未更新视为中断（recoverInterruptedRuns 用），默认 10 分钟。 */
   runningTimeoutMs?: number;
   /** id 生成器，默认 randomUUID。 */
@@ -118,6 +120,7 @@ export class AgentRuntime<C = unknown> {
   private readonly compactionTriggerChars: number;
   private readonly compactionKeepRecentTurns: number;
   private readonly slimToolResultAfterTurns: number;
+  private readonly slimToolResultMaxChars: number;
   private readonly runningTimeoutMs: number;
   private readonly generateId: () => string;
   private readonly now: () => Date;
@@ -139,11 +142,12 @@ export class AgentRuntime<C = unknown> {
     this.cancelDeferredTool = options.cancelDeferredTool;
     this.systemPromptOption = options.systemPrompt;
     this.maxSteps = options.maxSteps ?? 12;
-    this.maxTranscriptMessages = options.maxTranscriptMessages ?? 120;
-    this.compactionTriggerMessages = options.compactionTriggerMessages ?? 44;
-    this.compactionTriggerChars = options.compactionTriggerChars ?? 36_000;
-    this.compactionKeepRecentTurns = options.compactionKeepRecentTurns ?? 6;
-    this.slimToolResultAfterTurns = options.slimToolResultAfterTurns ?? 4;
+    this.maxTranscriptMessages = options.maxTranscriptMessages ?? 300;
+    this.compactionTriggerMessages = options.compactionTriggerMessages ?? 140;
+    this.compactionTriggerChars = options.compactionTriggerChars ?? 160_000;
+    this.compactionKeepRecentTurns = options.compactionKeepRecentTurns ?? 16;
+    this.slimToolResultAfterTurns = options.slimToolResultAfterTurns ?? 12;
+    this.slimToolResultMaxChars = options.slimToolResultMaxChars ?? 2_000;
     this.runningTimeoutMs = options.runningTimeoutMs ?? 10 * 60_000;
     this.generateId = options.generateId ?? (() => randomUUID());
     this.now = options.now ?? (() => new Date());
@@ -243,9 +247,31 @@ export class AgentRuntime<C = unknown> {
     const context = reference ? { reference } : {};
     const active = await this.store.getActiveRun(threadId);
     if (active) {
-      const messageId = this.generateId();
-      await this.appendAndEmit(thread, 'steer', { messageId, content: trimmed, ...context });
-      return { run: active, steered: true, messageId };
+      // 防御：若历史 run 处于 waiting_approval 但对应审批已不存在或已处理（崩溃/竞态遗留孤儿状态），自动清理并放行新消息，避免对话永久卡死。
+      if (active.status === 'waiting_approval') {
+        const pendingApprovals = await this.store.findPendingApprovals(threadId);
+        const hasPendingForRun = pendingApprovals.some((a) => a.runId === active.id);
+        if (!hasPendingForRun) {
+          const reason = '此前的待确认操作已失效，已自动清理以继续推进下一步';
+          const now = this.nowIso();
+          await this.store.updateRun(active.id, {
+            status: 'failed',
+            error: reason,
+            pendingApprovalId: undefined,
+            finishedAt: now,
+            updatedAt: now,
+          });
+          await this.appendAndEmit(null, 'run_status', { runId: active.id, status: 'failed', detail: reason }, threadId);
+        } else {
+          const messageId = this.generateId();
+          await this.appendAndEmit(thread, 'steer', { messageId, content: trimmed, ...context });
+          return { run: active, steered: true, messageId };
+        }
+      } else {
+        const messageId = this.generateId();
+        await this.appendAndEmit(thread, 'steer', { messageId, content: trimmed, ...context });
+        return { run: active, steered: true, messageId };
+      }
     }
 
     const messageId = this.generateId();
@@ -438,6 +464,7 @@ export class AgentRuntime<C = unknown> {
     const nowMs = this.now().getTime();
     let failed = 0;
     for (const run of running) {
+      if (this.activeLoops.has(run.id)) continue;
       const age = nowMs - Date.parse(run.updatedAt);
       if (age < threshold) continue;
       if (run.pendingTool) {
@@ -759,7 +786,12 @@ export class AgentRuntime<C = unknown> {
           '以下为更早回合的浓缩结论，请自然延续用户已确认的偏好、决定与未完待办；实时业务数据仍以企业工作区及工具查询为准。\n' +
           reconstructed.checkpoint.summary;
       }
-      const slimmed = slimOlderToolResults(messages, this.slimToolResultAfterTurns);
+      // 步数收口护栏：当接近单轮最大步数上限（最后 1 步）时明确提醒模型停止继续调工具、直接基于已有结果收口回复，避免刚做完最后一步却因超步数强行终止
+      if (run.maxSteps > 1 && run.steps === run.maxSteps - 1) {
+        systemPrompt +=
+          '\n\n# 本轮执行步数收口提醒\n本轮已到最后 1 步执行配额，请不要再发起任何新的工具调用，直接基于前面已拿到的结果向用户做清晰简明的总结，并给出下一步操作建议。';
+      }
+      const slimmed = slimOlderToolResults(messages, this.slimToolResultAfterTurns, this.slimToolResultMaxChars);
       const truncated = truncateAtTurnBoundary(slimmed, this.maxTranscriptMessages);
       let response;
       try {
@@ -842,8 +874,28 @@ export class AgentRuntime<C = unknown> {
       return 'done';
     }
 
+    // 同工具连续失败熔断器：单轮内同一工具已失败 ≥ 2 次时拒绝第 3 次重复调用，防止模型死循环消耗步数或卡死无法进入下一步
+    if (!alreadyAnnounced) {
+      const priorFailures = events.filter(
+        (e) => e.type === 'tool_result' && e.payload['runId'] === run.id && e.payload['tool'] === call.name && e.payload['ok'] === false,
+      ).length;
+      if (priorFailures >= 2) {
+        await this.recordToolResult(thread.id, run.id, call, {
+          ok: false,
+          content: toolResultContent({
+            ok: false,
+            error: `工具「${call.name}」在本轮已连续失败 ${priorFailures} 次，系统已熔断停止继续重试。请不要再调用该工具，直接向用户说明原因并给出可行的下一步建议。`,
+          }),
+          summary: '已阻止重复失败重试',
+        });
+        return 'done';
+      }
+    }
+
+    // 容错：部分模型偶发把整个参数或嵌套字段序列化成 JSON 字符串，先自动解包再进 zod 校验
+    const coercedArgs = coerceJsonToolArgs(call.args);
     // zod 入参校验（失败回灌模型，不执行、不发起审批——避免让用户批准注定失败的调用）
-    const initialParsed = tool.inputSchema.safeParse(call.args);
+    const initialParsed = tool.inputSchema.safeParse(coercedArgs);
     if (!initialParsed.success) {
       const detail = formatZodIssues(initialParsed.error.issues);
       await this.recordToolResult(thread.id, run.id, call, {
@@ -1215,32 +1267,32 @@ export class AgentRuntime<C = unknown> {
       for (const ev of eventsToCompact) {
         if (ev.type === 'user_message' || ev.type === 'steer') {
           const content = typeof ev.payload['content'] === 'string' ? ev.payload['content'].trim() : '';
-          if (content) digestLines.push(`用户：${content.slice(0, 300)}`);
+          if (content) digestLines.push(`用户：${content.slice(0, 1000)}`);
         } else if (ev.type === 'tool_result') {
           const tool = typeof ev.payload['tool'] === 'string' ? ev.payload['tool'] : '';
           const summary = typeof ev.payload['summary'] === 'string' ? ev.payload['summary'] : '';
-          if (tool || summary) digestLines.push(`工具(${tool})：${summary.slice(0, 160)}`);
+          if (tool || summary) digestLines.push(`工具(${tool})：${summary.slice(0, 400)}`);
         } else if (ev.type === 'agent_message') {
           const content = typeof ev.payload['content'] === 'string' ? ev.payload['content'].trim() : '';
-          if (content) digestLines.push(`助手：${content.slice(0, 360)}`);
+          if (content) digestLines.push(`助手：${content.slice(0, 1200)}`);
         }
       }
-      const promptBody = digestLines.join('\n').slice(0, 14_000);
+      const promptBody = digestLines.join('\n').slice(0, 80_000);
       const res = await this.compactionProvider.chat({
         messages: [
           {
             role: 'system',
             content:
-              '你是 B2B 外贸对话记忆整理员。请把对话压缩成不超过 600 字的中文结构化前情摘要，严格按以下 4 个加粗标题分段，每段下方用「- 」短要点列举（切勿使用 1. 2. 3. 编号标题）：\n' +
+              '你是 B2B 外贸对话记忆整理员。请把对话压缩成不超过 1500 字的中文结构化前情摘要，严格按以下 4 个加粗标题分段，每段下方用「- 」短要点列举（切勿使用 1. 2. 3. 编号标题）：\n' +
               '**已确认结论与业务进展**\n**用户偏好与约束**\n**活跃对象与关键标识**\n**未完待办与下一步**\n' +
-              '要求：忠实于原对话，绝不编造数字或事实。',
+              '要求：忠实于原对话，完整保留关键客户名称、产品型号、价格/交期/认证口径与未完待办，绝不编造数字或事实。',
           },
           { role: 'user', content: promptBody },
         ],
         tools: [],
       });
       const text = typeof res.content === 'string' ? res.content.trim() : '';
-      return text.length >= 24 ? text.slice(0, 1400) : fallback;
+      return text.length >= 24 ? text.slice(0, 4_000) : fallback;
     } catch {
       return fallback;
     }
@@ -1697,6 +1749,54 @@ export function translateEvent(event: ThreadEvent): AgentEvent | null {
 // ----------------------------------------------------------------------
 // 小工具函数
 // ----------------------------------------------------------------------
+
+function coerceJsonToolArgs(raw: unknown): unknown {
+  let value = raw;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try {
+        value = JSON.parse(trimmed);
+      } catch {
+        return raw;
+      }
+    }
+  }
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const out: Record<string, unknown> = { ...(value as Record<string, unknown>) };
+    for (const key of ['blocks', 'goods', 'items', 'payload']) {
+      const field = out[key];
+      if (typeof field === 'string') {
+        const t = field.trim();
+        if (t.startsWith('{') || t.startsWith('[')) {
+          try {
+            out[key] = JSON.parse(t);
+          } catch {
+            /* keep original string for zod error */
+          }
+        }
+      }
+    }
+    if (Array.isArray(out['blocks'])) {
+      out['blocks'] = (out['blocks'] as unknown[]).map((item) => {
+        if (item && typeof item === 'object' && !Array.isArray(item)) {
+          const rec = { ...(item as Record<string, unknown>) };
+          if (typeof rec['props'] === 'string' && rec['props'].trim().startsWith('{')) {
+            try {
+              rec['props'] = JSON.parse(rec['props']);
+            } catch {
+              /* keep original */
+            }
+          }
+          return rec;
+        }
+        return item;
+      });
+    }
+    return out;
+  }
+  return value;
+}
 
 /**
  * OpenAI chat completions 要求工具参数根 schema 必为 type: "object"。

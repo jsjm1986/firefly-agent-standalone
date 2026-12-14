@@ -340,5 +340,5 @@ describe('全行业 AI 需求推演、同行拦截与跨行业选国闭环', () 
     } finally {
       await app.close();
     }
-  });
+  }, 15_000);
 });

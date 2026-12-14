@@ -1,3 +1,5 @@
+import { createTradeDocumentForQuote, tradeDocumentInputSchema } from '../routes/trade-documents.js';
+import { sendQuoteEmailInputSchema, sendQuoteEmailWithPdf } from '../routes/autopilot.js';
 import { licensedFor } from '../env.js';
 import { careRequest, careStatus, changeCare, prepareCare } from '../workflows/care-plan.js';
 import { reviewRelationships } from '../workflows/relationship-care.js';
@@ -31,7 +33,7 @@ import {
   savePriceCatalog,
   type AutopilotDeps,
 } from '../workflows/autopilot.js';
-import { loadStoredSmtpMailbox } from '../mail/smtp-imap.js';
+import { defaultSmtpTransport, loadStoredSmtpMailbox, sendViaSmtpMailbox } from '../mail/smtp-imap.js';
 import { getNotificationConfig } from '../workflows/notifier.js';
 import { getTradeAssessmentState, runTradeCapabilityAssessment, saveTradeAssessmentSupplement } from '../workflows/trade-assessment.js';
 import {
@@ -120,6 +122,7 @@ import {
   directory,
   harvestGlobalBuyerSeeds,
   isAnboSpace,
+  tradeCore,
   type GlobalDiscoveryPlanInput,
 } from '@firefly/domain';
 import { buildMarketSearchAiContext } from '../workflows/ai-execution-context.js';
@@ -845,10 +848,47 @@ async function setTargetMarketState(
   return { companyId, record };
 }
 
+function normalizeForNoteCheck(value: string): string {
+  return value
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/^[\s\-*•·]+/gm, '')
+    .replace(/[\s\-—–_•·|]+/g, '')
+    .replace(/[：:；;，,。\.！!？?「」『』“”"‘’'（）()【】\[\]]+/g, '');
+}
+
 async function verifyNote(ctx: ServerToolContext, text: string) {
   const original = await ctx.latestUserText?.();
-  if (!original || !original.includes(text))
-    throw new AppError(409, 'NOTE_CHANGED', '请直接发送本方产品或服务的原文，助手会保留你提供的表述');
+  if (!original) {
+    throw new AppError(409, 'NOTE_CHANGED', '请先让用户直接发送本方产品或服务的原文；不要重试空内容。');
+  }
+  if (original.includes(text)) return;
+
+  // 允许去除空白、列表符和全角/半角标点后的忠实原文摘录（兼容 SchemaForm 表单提交与多行合并）
+  const normOrig = normalizeForNoteCheck(original);
+  const normText = normalizeForNoteCheck(text);
+  if (normText.length >= 2 && normOrig.includes(normText)) return;
+
+  // 允许按句/行拆开的多段摘录，只要每段实质内容都出自用户本轮原话（防止大模型凭空编造）
+  const segments = text
+    .split(/[\r\n。；;]+/)
+    .map((s) => normalizeForNoteCheck(s))
+    .filter((s) => s.length >= 4);
+  if (segments.length > 0) {
+    const matchedAll = segments.every((seg) => {
+      if (normOrig.includes(seg)) return true;
+      // 兼容「产品名 + 用途内容」从表单 "- 产品名 用途：xxx" 中合并去掉"用途"二字等轻微连接词
+      const parts = seg.split(/主要用于|用于|主要卖给|主要买方为|买方为|买方类型为|用途|场景/).filter((p) => p.length >= 3);
+      return parts.length > 0 && parts.every((p) => normOrig.includes(p));
+    });
+    if (matchedAll) return;
+  }
+
+  throw new AppError(
+    409,
+    'NOTE_CHANGED',
+    '录入内容必须忠实来自用户本轮原话（不要改写或补充未提及的内容）；请直接原样复制用户发送的句子再试一次，切勿反复改写重试。',
+  );
 }
 
 export function createServerTools(): ToolDefinition<ServerToolContext>[] {
@@ -2107,13 +2147,15 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
       }),
       async (input, ctx) => {
         const run = await ctx.workflowRunner.queryRun(input.runId).catch(() => null);
-        if (
-          !run ||
-          run.workflow !== CLARIFICATION_WORKFLOW ||
-          run.tenantId !== ctx.principal.tenantId ||
-          obj(run.input)['threadId'] !== ctx.threadId
-        )
-          throw new AppError(404, 'PROFILE_QUESTION_NOT_FOUND', '当前对话没有此澄清问题');
+        const runInput = run ? obj(run.input) : {};
+        const sameThread = runInput['threadId'] === ctx.threadId;
+        const sameCompany = Boolean(ctx.companyId && runInput['companyId'] === ctx.companyId);
+        if (!run || run.workflow !== CLARIFICATION_WORKFLOW || run.tenantId !== ctx.principal.tenantId || (!sameThread && !sameCompany))
+          throw new AppError(
+            404,
+            'PROFILE_QUESTION_NOT_FOUND',
+            '当前企业没有此澄清问题，请改用 profile_continue_clarification 或 profile_add_note',
+          );
         const question = (await ctx.workflowRunner.readCheckpoint?.(run.runId, QUESTION_STEP)) as ProfileQuestion | undefined;
         if (run.status !== 'waiting' || !question) throw new AppError(409, 'PROFILE_QUESTION_CHANGED', '请先查看当前待回答的问题');
         const parsed = clarificationResponse.safeParse({ ...input, type: input.type ?? 'answer', revision: question.revision });
@@ -2193,9 +2235,88 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
     {
       ...companyWriteTool(
         'prepare_market_buyers',
-        '沿用已选产品和目标市场，优先复用符合条件的买家，再补足候选。按国家及产品自动定位，能唯一定位时省略市场、报告编号和用途。只有明确要求新一轮研究时传 newResearch。',
+        '（传统市场报告路径，仅用于依赖旧市场研究报告的买家匹配）常规全行业找潜在需求客户请优先使用 global_market_portfolio_manage + frontier_explore_next，无需先跑旧市场研究报告。',
         companyInput.merge(buyerPreparationScope),
-        async (input, ctx) => start(ctx, BUYER_MATCH_WORKFLOW, { ...input, resumeMatching: true }, '正在准备目标市场的候选买家'),
+        async (input, ctx) => {
+          const companyId = await companyIdOf(ctx, input);
+          const legacyTargets = await ctx.repository.listWorkspaceRecords(ctx.principal, companyId, 'TARGET_MARKET');
+          const hasLegacyTarget = legacyTargets.some(
+            (t) =>
+              t.data['state'] === 'ACTIVE' &&
+              t.data['countryCode'] === input.countryCode &&
+              (!input.product || normalizedFactText(String(t.data['product'])) === normalizedFactText(input.product)),
+          );
+          if (!hasLegacyTarget && !input.targetMarketId && !input.reportId) {
+            const portfolio = await getGlobalMarketPortfolio(ctx.repository, ctx.principal, companyId).catch(() => null);
+            const activeInPortfolio = (portfolio?.entries ?? []).some((e) => e.status === 'ACTIVE' && e.countryCode === input.countryCode);
+            const excludedInPortfolio = (portfolio?.entries ?? []).some(
+              (e) => e.status === 'EXCLUDED' && e.countryCode === input.countryCode,
+            );
+            if ((activeInPortfolio || portfolio?.rolloutMode === 'GLOBAL_AUTO') && !excludedInPortfolio) {
+              const res = await runMarketFrontierExploreRound(
+                {
+                  repository: ctx.repository,
+                  env: ctx.env,
+                  ...(ctx.chatProvider ? { chatProvider: ctx.chatProvider } : {}),
+                  ...(ctx.autopilotDeps?.fetchFn ? { fetchFn: ctx.autopilotDeps.fetchFn } : {}),
+                  ...(ctx.autopilotDeps?.dnsResolver ? { dnsResolver: ctx.autopilotDeps.dnsResolver } : {}),
+                  ...(ctx.autopilotDeps?.websiteReader ? { websiteReader: ctx.autopilotDeps.websiteReader } : {}),
+                  ...(ctx.autopilotDeps?.deepseekWebTools ? { deepseekWebTools: ctx.autopilotDeps.deepseekWebTools } : {}),
+                },
+                ctx.principal,
+                companyId,
+                {
+                  countryCode: input.countryCode.toUpperCase(),
+                  ...(input.product ? { productName: input.product } : {}),
+                  sliceCount: 2,
+                },
+              );
+              const doneSlices = res.frontier.slices.filter((s) => s.status !== 'PENDING').length;
+              const blocks: UiBlock[] = [
+                uiBlock(
+                  'MetricRow',
+                  {
+                    metrics: [
+                      { label: '勘探轮次 / 进度', value: `第 ${res.roundLog.round} 轮 · ${doneSlices}/${res.frontier.slices.length}` },
+                      { label: 'AI 研判净新增', value: `${res.newProspects.length} 家` },
+                      { label: '累计唯一候选池', value: `${res.frontier.totalUniqueProspects} 家` },
+                    ],
+                  },
+                  '展示本轮全球三维非重复勘探汇总指标',
+                ),
+              ];
+              if (res.newProspects.length) {
+                blocks.push(
+                  uiBlock(
+                    'DataTable',
+                    {
+                      title: `${res.frontier.countryNameZh} · 第 ${res.roundLog.round} 轮潜在需求客户`,
+                      columns: [
+                        { key: 'legalName', title: '企业名称' },
+                        { key: 'role', title: 'AI 买方角色' },
+                        { key: 'demandReason', title: 'AI 需求依据' },
+                        { key: 'domain', title: '官网 / 核验状态' },
+                      ],
+                      rows: res.newProspects.slice(0, 12).map((p) => ({
+                        legalName: p.legalName,
+                        role: p.aiBuyerCategory || p.buyerRole || p.sliceLabel,
+                        demandReason: p.aiDemandReason || p.summary,
+                        domain: `${p.domain ?? '待深挖'}｜匹配 ${p.matchScore}`,
+                      })),
+                    },
+                    '展示本轮发现的潜在客户',
+                  ),
+                );
+              }
+              return {
+                output: res,
+                summary: `已通过全球三维勘探完成 ${res.frontier.countryNameZh}（${res.frontier.countryCode}）第 ${res.roundLog.round} 轮找客：净新增 ${res.newProspects.length} 家潜在客户（累计 ${res.frontier.totalUniqueProspects} 家）`,
+                ui: blocks,
+              };
+            }
+          }
+          return start(ctx, BUYER_MATCH_WORKFLOW, { ...input, resumeMatching: true }, '正在准备目标市场的候选买家');
+        },
       ),
       prepareApproval: async (ctx, raw) => {
         const companyId = await companyIdOf(ctx, raw);
@@ -2358,6 +2479,154 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
         return { output: order, summary: `已更新订单 ${order.orderRef}`, ui: [tradeOrderStatusBlock([order])!] };
       },
     ),
+    readTool(
+      'trade_document_list',
+      '查询指定正式报价版本下已生成的外贸单证（形式发票 PI、商业发票 INVOICE、装箱单 PACKING、销售合同 CONTRACT、正式报价单 QUOTATION）及 PDF 下载链接。',
+      companyInput.extend({ quoteId: z.string().uuid().optional().describe('报价版本 ID；省略时自动读取最新一版正式报价') }),
+      async (input, ctx) => {
+        const companyId = await companyIdOf(ctx, input);
+        const versions = await ctx.repository.listQuoteVersions(ctx.principal.tenantId, companyId);
+        const quote = input.quoteId ? versions.find((v) => v.id === input.quoteId) : versions[0];
+        if (!quote) {
+          return {
+            output: { items: [] },
+            summary: '当前企业还没有已保存的正式报价版本，无法查询配套外贸单证',
+            ui: [emptyNotice('暂无正式报价与单证', '请先通过对话或报价页保存一版正式报价，再生成 PI / 发票 / 装箱单 PDF。')],
+          };
+        }
+        const docs = await ctx.repository.listTradeDocuments(ctx.principal, companyId, quote.id);
+        const typeZh: Record<string, string> = {
+          QUOTATION: '正式报价单',
+          PI: '形式发票 (PI)',
+          INVOICE: '商业发票 (CI)',
+          PACKING: '装箱单 (PL)',
+          CONTRACT: '销售合同',
+        };
+        const items: Array<Record<string, unknown> & { id: string; createdAt: string; pdfUrl: string }> = docs.map((d) => ({
+          ...(d as Record<string, unknown>),
+          id: d.id,
+          createdAt: d.createdAt,
+          pdfUrl: `/api/v1/companies/${encodeURIComponent(companyId)}/quotations/${encodeURIComponent(quote.id)}/documents/${encodeURIComponent(d.id)}/pdf`,
+        }));
+        return {
+          output: { quoteId: quote.id, revision: quote.revision, items },
+          summary: `报价 V${quote.revision} 下共有 ${items.length} 份外贸单证`,
+          ui: items.length
+            ? [
+                uiBlock(
+                  'DataTable',
+                  {
+                    title: `报价 V${quote.revision} 配套外贸单证（${items.length} 份）`,
+                    columns: [
+                      { key: 'type', title: '单证类型' },
+                      { key: 'ref', title: '订单 / 出运号' },
+                      { key: 'createdAt', title: '生成时间' },
+                      { key: 'docId', title: '单证编号' },
+                    ],
+                    rows: items.map((d) => {
+                      const docType = String(d['type'] ?? '');
+                      return {
+                        type: typeZh[docType] ?? docType,
+                        ref:
+                          [d['orderRef'], d['shipmentRef']]
+                            .map((x) => String(x ?? '').trim())
+                            .filter(Boolean)
+                            .join(' · ') || '—',
+                        createdAt: String(d.createdAt ?? '')
+                          .slice(0, 16)
+                          .replace('T', ' '),
+                        docId: d.id.slice(0, 8),
+                      };
+                    }),
+                  },
+                  '展示该报价下已生成的外贸单证清单',
+                ),
+                uiBlock(
+                  'MarkdownText',
+                  {
+                    content: items
+                      .map((d) => {
+                        const docType = String(d['type'] ?? '');
+                        return `- [${typeZh[docType] ?? docType} · 下载 PDF](${d.pdfUrl})`;
+                      })
+                      .concat([
+                        `- [打开报价与单证详情页](/quotation/${encodeURIComponent(quote.id)}?company=${encodeURIComponent(companyId)})`,
+                      ])
+                      .join('\n'),
+                  },
+                  '提供外贸单证 PDF 直链下载入口',
+                ),
+              ]
+            : [emptyNotice('该报价尚未生成外贸单证', '可直接吩咐我：「基于这版报价帮我出一份形式发票 PI」。')],
+        };
+      },
+    ),
+    companyWriteTool(
+      'trade_document_create',
+      '基于已保存的正式不可变报价版本，在对话中直接生成规范外贸单证（形式发票 PI、正式报价单 QUOTATION、商业发票 INVOICE、装箱单 PACKING、销售合同 CONTRACT）并返回可下载 PDF 链接。',
+      companyInput
+        .extend({
+          quoteId: z.string().uuid().optional().describe('报价版本 ID；不填时默认取最新一版正式报价'),
+        })
+        .merge(tradeDocumentInputSchema),
+      async ({ companyId: rawCid, companyName, quoteId, ...docBody }, ctx) => {
+        const companyId = await companyIdOf(ctx, { companyId: rawCid, companyName });
+        const versions = await ctx.repository.listQuoteVersions(ctx.principal.tenantId, companyId);
+        const resolvedQuoteId = quoteId ?? versions[0]?.id;
+        if (!resolvedQuoteId) {
+          throw new AppError(409, 'QUOTE_REQUIRED', '当前还没有已保存的正式报价版本，请先生成并保存报价后再出单证');
+        }
+        const { document, quote } = await createTradeDocumentForQuote(ctx.repository, ctx.principal, companyId, resolvedQuoteId, docBody);
+        const typeZh: Record<string, string> = {
+          QUOTATION: '正式报价单',
+          PI: '形式发票 (PI)',
+          INVOICE: '商业发票 (CI)',
+          PACKING: '装箱单 (PL)',
+          CONTRACT: '销售合同',
+        };
+        const pdfUrl = `/api/v1/companies/${encodeURIComponent(companyId)}/quotations/${encodeURIComponent(quote.id)}/documents/${encodeURIComponent(document.id)}/pdf`;
+        const pageUrl = `/quotation/${encodeURIComponent(quote.id)}?company=${encodeURIComponent(companyId)}`;
+        const docType = String(document['type'] ?? docBody.type ?? '');
+        const label = typeZh[docType] ?? docType;
+        const orderRefStr = String(document['orderRef'] ?? '').trim();
+        const shipmentRefStr = String(document['shipmentRef'] ?? '').trim();
+        const packagesStr = String(document['packages'] ?? '').trim();
+        const grossKgStr = String(document['grossKg'] ?? '').trim();
+        const netKgStr = String(document['netKg'] ?? '').trim();
+        return {
+          output: { document, quoteId: quote.id, revision: quote.revision, pdfUrl, pageUrl },
+          summary: `已为报价 V${quote.revision} 生成${label}（编号 ${document.id.slice(0, 8)}），可直接下载 PDF`,
+          ui: [
+            uiBlock(
+              'KeyValueGrid',
+              {
+                title: `${label}已生成`,
+                items: [
+                  { label: '关联报价', value: `V${quote.revision}（${quote.id.slice(0, 8)}）` },
+                  { label: '单证类型', value: label },
+                  { label: '订单号 / 出运号', value: [orderRefStr, shipmentRefStr].filter(Boolean).join(' · ') || '—' },
+                  {
+                    label: '包装与毛净重',
+                    value:
+                      [packagesStr, grossKgStr ? `毛重 ${grossKgStr}kg` : '', netKgStr ? `净重 ${netKgStr}kg` : '']
+                        .filter(Boolean)
+                        .join(' / ') || '按报价条款',
+                  },
+                ],
+              },
+              '展示刚生成的外贸单证关键要素',
+            ),
+            uiBlock(
+              'MarkdownText',
+              {
+                content: `[下载 ${label} PDF 文件](${pdfUrl})　｜　[在报价与单证页查看全部详情](${pageUrl})`,
+              },
+              '提供单证 PDF 直接下载链接',
+            ),
+          ],
+        };
+      },
+    ),
     companyWriteTool(
       'send_reviewed_email',
       '使用已授权企业邮箱发送一份人工复核完成的邮件草稿。仅可传用户确认的草稿 ID，先展示对应草稿、渠道和正文。此动作会对外发送。',
@@ -2430,7 +2699,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
 
     companyWriteTool(
       'outreach_generate_draft',
-      '先查 customer_get_detail。已有同渠道草稿直接展示，用户明确要求新版本时才传 regenerate。',
+      '先查 customer_get_detail。仅用于尚未产生往来记录的首次触达（客户已有往来会话时请直接改用 reply_generate_draft 并传 customerId 或 conversationId）。已有同渠道草稿直接展示，用户明确要求新版本时才传 regenerate。',
       companyInput.extend({
         customerId: id,
         channelId: id,
@@ -2479,16 +2748,32 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
 
     companyWriteTool(
       'reply_generate_draft',
-      '为当前往来准备回复，优先复用适用的待审草稿。用户要求改写时传 regenerate。',
+      '为已有往来的客户准备回复草稿，优先复用适用的待审草稿。可传 conversationId 或直接传 customerId 自动定位会话；用户要求改写时传 regenerate。',
       companyInput.extend({
-        conversationId: id,
+        conversationId: id.optional().describe('会话 ID；若未传则按 customerId 自动定位该客户会话'),
+        customerId: id.optional().describe('客户 ID（当不知道 conversationId 时直接传 customerId 即可）'),
         channelId: id.optional(),
         product: z.string().trim().min(1).max(200).optional(),
         targetLanguage: z.string().min(2).max(60).optional(),
         regenerate: z.boolean().optional(),
       }),
-      async ({ regenerate, ...input }, ctx) =>
-        start(ctx, 'conversation_reply', { ...input, reuseCurrent: !regenerate }, '正在准备当前会话的回复'),
+      async ({ regenerate, customerId, conversationId, ...input }, ctx) => {
+        const companyId = await companyIdOf(ctx, input);
+        let resolvedConversationId = conversationId;
+        if (!resolvedConversationId && customerId) {
+          const conv = await ctx.repository.ensureConversation(ctx.principal, companyId, customerId);
+          resolvedConversationId = conv.id;
+        }
+        if (!resolvedConversationId) {
+          throw new AppError(422, 'CONVERSATION_REQUIRED', '请提供会话 ID（conversationId）或客户 ID（customerId）');
+        }
+        return start(
+          ctx,
+          'conversation_reply',
+          { ...input, companyId, conversationId: resolvedConversationId, reuseCurrent: !regenerate },
+          '正在准备当前会话的回复',
+        );
+      },
     ),
     companyWriteTool(
       'followup_refresh',
@@ -2634,17 +2919,226 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
 
     companyWriteTool(
       'quote_create_or_update',
-      '创建报价不可变版本（服务端权威重算，确定性幂等）。',
+      '在对话中直接创建正式不可变报价版本（服务端 BigInt 确定性重算，绝不由 AI 心算总价）。支持直接传结构化字段（customerId/customerName、term、currency、goods、marginPct、originCharges、freight、loadingPort、destinationPort 等，缺失单价/毛利/付款/交期自动从企业基础价目表匹配），也兼容原始 payload。',
       companyInput.extend({
         opportunityId: id.optional(),
-        payload: z.record(z.string(), z.unknown()).default({}),
-        idempotencyKey: z.string().min(1),
+        customerId: z.string().uuid().optional().describe('报价客户 UUID；可改传 customerName 自动匹配工作台客户'),
+        customerName: z.string().trim().min(1).max(200).optional().describe('客户名称（自动匹配本企业客户档案）'),
+        term: z.enum(['EXW', 'FCA', 'FOB', 'CFR', 'CIF', 'CPT', 'CIP']).optional().describe('贸易条款，默认 EXW'),
+        currency: z.enum(['USD', 'EUR', 'CNY', 'GBP', 'JPY', 'AUD', 'SGD', 'MYR', 'AED']).optional().describe('报价币种，默认 USD'),
+        goods: z
+          .array(
+            z.object({
+              description: z.string().trim().min(1).max(240).describe('产品名称或型号规格'),
+              quantity: z.union([z.number().positive(), z.string().trim().min(1)]).describe('报价数量'),
+              unit: z.string().trim().min(1).max(30).optional().describe('计价单位，如 pcs / set / ton'),
+              unitCost: z
+                .union([z.number().positive(), z.string().trim().min(1)])
+                .optional()
+                .describe('出厂单位成本；留空时自动匹配底价表'),
+              source: z.string().trim().max(200).optional().describe('成本依据说明'),
+            }),
+          )
+          .min(1)
+          .max(50)
+          .optional()
+          .describe('报价货物明细行'),
+        marginPct: z
+          .union([z.number().min(0).max(95), z.string().trim().min(1)])
+          .optional()
+          .describe('目标毛利率（百分比数值，如 20 表示 20%）'),
+        originCharges: z
+          .union([z.number().min(0), z.string().trim().min(1)])
+          .optional()
+          .describe('起运港/内陆/报关/港杂总费用（FOB/CFR/CIF 等条款适用）'),
+        freight: z
+          .union([z.number().min(0), z.string().trim().min(1)])
+          .optional()
+          .describe('国际海运/空运主运费（CFR/CIF/CPT/CIP 适用）'),
+        insuranceRate: z
+          .union([z.number().min(0), z.string().trim().min(1)])
+          .optional()
+          .describe('货运保险费率（百分比，如 0.3 表示 0.3%，CIF/CIP 适用）'),
+        insurancePremium: z
+          .union([z.number().min(0), z.string().trim().min(1)])
+          .optional()
+          .describe('货运保险固定保费金额（CIF/CIP 适用）'),
+        loadingPort: z.string().trim().max(120).optional().describe('装运港/交货地，如 Shanghai'),
+        destinationPort: z.string().trim().max(120).optional().describe('目的港/目的地，如 Hamburg'),
+        payment: z.string().trim().max(240).optional().describe('付款条件'),
+        leadTime: z.string().trim().max(240).optional().describe('交货周期'),
+        validDays: z.number().int().min(1).max(180).optional().describe('报价有效天数，默认 30 天'),
+        notes: z.string().trim().max(1000).optional().describe('备注说明'),
+        payload: z.record(z.string(), z.unknown()).optional().describe('可选：旧版完整报价结构（schema=1）'),
+        idempotencyKey: z.string().min(1).optional().describe('可选幂等提交键；省略时自动生成'),
       }),
       async (input, ctx) => {
         const companyId = await companyIdOf(ctx, input);
-        // 服务端权威路径（对齐 routes/quotations.ts）：客户端总价/revision 一概不信任，domain 引擎重算后才落不可变版本。
-        const body = { ...input.payload, ...(input.opportunityId ? { opportunityId: input.opportunityId } : {}) };
-        const result = await createWorkspaceQuote(ctx.repository, ctx.principal, companyId, body, input.idempotencyKey);
+        let quoteBody: Record<string, unknown>;
+        if (input.payload && input.payload['schema'] === 1) {
+          quoteBody = { ...input.payload, ...(input.opportunityId ? { opportunityId: input.opportunityId } : {}) };
+        } else {
+          if (!input.goods?.length) {
+            throw new AppError(422, 'QUOTE_GOODS_REQUIRED', '请提供至少一项报价货物名称与数量（如 product/description 与 quantity）');
+          }
+          let resolvedCustomerId = input.customerId;
+          if (!resolvedCustomerId && input.customerName) {
+            const customers = await ctx.repository.listCustomers(ctx.principal, companyId);
+            const needle = input.customerName.trim().toLowerCase();
+            const matched = customers.find(
+              (c) => c.legalName.toLowerCase().includes(needle) || (c.domain ?? '').toLowerCase().includes(needle),
+            );
+            if (matched) resolvedCustomerId = matched.id;
+          }
+          if (!resolvedCustomerId) {
+            throw new AppError(422, 'QUOTE_CUSTOMER_REQUIRED', '请先指定要报价的客户（请提供工作台中的客户名称或先将买家导入客户工作台）');
+          }
+          const catalog = await getPriceCatalog(ctx.repository, ctx.principal, companyId);
+          const today = new Date().toISOString().slice(0, 10);
+          const validUntil = new Date(Date.parse(today + 'T00:00:00Z') + (input.validDays ?? 30) * 86_400_000).toISOString().slice(0, 10);
+          const q = tradeCore.makeQuote({ today });
+          const term = input.term ?? 'EXW';
+          const currency = input.currency ?? catalog[0]?.currency ?? 'USD';
+          q.customerId = resolvedCustomerId;
+          q.term = term;
+          q.currency = currency;
+          q.validUntil = validUntil;
+          q.conditions.packingIncluded = true;
+
+          let matchedCatalogItem = catalog[0];
+          q.goods = input.goods.map((row, idx) => {
+            const needle = row.description.toLowerCase();
+            const catItem = catalog.find(
+              (item) =>
+                item.productName.toLowerCase().includes(needle) ||
+                needle.includes(item.productName.toLowerCase()) ||
+                (item.hsCode && needle.includes(item.hsCode.toLowerCase())),
+            );
+            if (catItem && idx === 0) matchedCatalogItem = catItem;
+            const resolvedUnitCost = row.unitCost !== undefined ? String(row.unitCost) : (catItem?.exwUnitPrice ?? '');
+            if (!resolvedUnitCost) {
+              throw new AppError(
+                422,
+                'UNIT_COST_REQUIRED',
+                `底价表中未找到「${row.description}」的出厂单价，请直接告诉我该产品的出厂单价，或先将其录入基础底价表`,
+              );
+            }
+            return {
+              id: `item-${idx + 1}`,
+              description: row.description,
+              quantity: String(row.quantity),
+              unit: row.unit ?? catItem?.unit ?? 'pcs',
+              unitCost: resolvedUnitCost,
+              currency: catItem?.currency ?? currency,
+              source: row.source || (catItem ? `企业基础底价表（${catItem.productName}）` : '对话确认出厂成本'),
+              validUntil,
+              status: 'quoted',
+            };
+          });
+
+          const loadingPort = input.loadingPort || matchedCatalogItem?.loadingPort || 'Shanghai';
+          const destinationPort = input.destinationPort || '';
+          q.route.origin = loadingPort || 'Seller Factory';
+          q.route.loadingPort = loadingPort;
+          q.route.destinationPort = destinationPort;
+          q.route.handover = loadingPort;
+          q.route.destinationPlace = destinationPort;
+          q.route.destinationCharges = 'buyer';
+          q.pricing.rate = String(input.marginPct ?? matchedCatalogItem?.defaultMarginPct ?? '18');
+          q.conditions.payment = input.payment || matchedCatalogItem?.paymentTerms || '30% T/T deposit, 70% before shipment';
+          q.conditions.leadTime = input.leadTime || matchedCatalogItem?.leadTime || '25-30 days after deposit';
+          q.notes = input.notes ?? '';
+
+          // 费用映射（绝不编造海运费或保险费，用户提供了才标记 quoted）
+          const hasOriginLump = input.originCharges !== undefined && String(input.originCharges).trim() !== '';
+          const hasFreight = input.freight !== undefined && String(input.freight).trim() !== '';
+          q.costs = q.costs.map((cost) => {
+            if (cost.id === 'destination') {
+              return { ...cost, amount: '0', currency, status: 'na', source: '目的港费用由买方承担', validUntil };
+            }
+            if (cost.id === 'freight' && hasFreight) {
+              return { ...cost, amount: String(input.freight), currency, status: 'quoted', source: '对话确认主运费', validUntil };
+            }
+            if (cost.stage === 'origin' && hasOriginLump) {
+              if (cost.id === 'terminal') {
+                return {
+                  ...cost,
+                  amount: String(input.originCharges),
+                  currency,
+                  status: 'quoted',
+                  source: '对话确认起运港/内陆/报关综合费用',
+                  validUntil,
+                };
+              }
+              return {
+                ...cost,
+                amount: '0',
+                currency,
+                status: 'included',
+                includedIn: 'terminal',
+                source: '已并入起运港综合费用',
+                validUntil,
+              };
+            }
+            return { ...cost, currency };
+          });
+
+          if (input.insurancePremium !== undefined && String(input.insurancePremium).trim() !== '') {
+            q.insurance = {
+              ...q.insurance,
+              mode: 'premium',
+              premium: String(input.insurancePremium),
+              currency,
+              source: '对话确认保费',
+              validUntil,
+              routeConfirmed: true,
+            };
+          } else if (input.insuranceRate !== undefined && String(input.insuranceRate).trim() !== '') {
+            q.insurance = {
+              ...q.insurance,
+              mode: 'rate',
+              rate: String(input.insuranceRate),
+              currency,
+              source: '对话确认保险费率',
+              validUntil,
+              routeConfirmed: true,
+            };
+          }
+          quoteBody = {
+            ...(q as unknown as Record<string, unknown>),
+            ...(input.opportunityId ? { opportunityId: input.opportunityId } : {}),
+          };
+        }
+
+        const rawKey = input.idempotencyKey?.trim();
+        const resolvedKey =
+          rawKey && /^[A-Za-z0-9_-]{16,128}$/.test(rawKey)
+            ? rawKey
+            : 'chatq_' +
+              createHash('sha256')
+                .update(JSON.stringify([companyId, quoteBody]))
+                .digest('hex')
+                .slice(0, 32);
+
+        let result;
+        try {
+          result = await createWorkspaceQuote(ctx.repository, ctx.principal, companyId, quoteBody, resolvedKey);
+        } catch (err) {
+          if (err instanceof AppError && err.code === 'QUOTE_INCOMPLETE' && Array.isArray(err.details)) {
+            const detailText = (err.details as Array<{ message?: string }>)
+              .map((d) => d.message)
+              .filter(Boolean)
+              .slice(0, 5)
+              .join('；');
+            throw new AppError(
+              422,
+              'QUOTE_INCOMPLETE',
+              `按当前贸易条款生成正式报价还缺少以下真实成本项：${detailText}。请补充这些费用，或先改用 EXW 出厂价生成正式报价。`,
+              err.details,
+            );
+          }
+          throw err;
+        }
         if (!result.replayed)
           await ctx.repository.appendAudit(ctx.principal, {
             action: 'QUOTE_VERSION_CREATED',
@@ -2653,15 +3147,106 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
           });
         const version = (result as unknown as { version: Parameters<typeof quoteVersionBlock>[0] }).version;
         const documents = await ctx.repository.listTradeDocuments(ctx.principal, companyId, version.id);
-        return { output: result, summary: '报价版本已保存', ui: quoteVersionBlock(version, documents) };
+        return {
+          output: result,
+          summary: `正式报价 V${version.revision} 已由确定性报价引擎核算并保存，可立即生成 PI/报价单 PDF 或直接发给客户`,
+          ui: quoteVersionBlock(version, documents),
+        };
       },
+    ),
+
+    companyWriteTool(
+      'quote_send_email',
+      '将已保存的正式报价版本（默认自动渲染并附带正式报价单或形式发票 PI 的 PDF 附件）通过企业邮箱直接发送给关联买家，并自动写入会话记录与报价后跟进计划。属于对外发送动作，必须由用户审批确认。',
+      companyInput
+        .extend({
+          quoteId: z.string().uuid().optional().describe('报价版本 ID；不填时默认发送最新一版正式报价'),
+        })
+        .merge(sendQuoteEmailInputSchema),
+      async ({ companyId: rawCid, companyName, quoteId, ...sendBody }, ctx) => {
+        const companyId = await companyIdOf(ctx, { companyId: rawCid, companyName });
+        const versions = await ctx.repository.listQuoteVersions(ctx.principal.tenantId, companyId);
+        const resolvedQuoteId = quoteId ?? versions[0]?.id;
+        if (!resolvedQuoteId) {
+          throw new AppError(409, 'QUOTE_REQUIRED', '当前还没有已保存的正式报价版本，请先生成报价再发送邮件');
+        }
+        const sent = await sendQuoteEmailWithPdf(
+          {
+            repository: ctx.repository,
+            env: ctx.env,
+            ...(ctx.autopilotDeps?.smtpTransport ? { smtpTransport: ctx.autopilotDeps.smtpTransport } : {}),
+            ...(ctx.autopilotDeps?.sendZohoEmail ? { sendZohoEmail: ctx.autopilotDeps.sendZohoEmail } : {}),
+          },
+          ctx.principal,
+          companyId,
+          resolvedQuoteId,
+          sendBody,
+        );
+        return {
+          output: sent,
+          summary: `已通过企业邮箱向 ${sent.customerName}（${sent.toEmail}）发送正式报价 V${sent.revision}${sent.attachedPdfFilename ? `，并附上 ${sent.attachedPdfFilename}` : ''}`,
+          ui: [
+            uiBlock(
+              'KeyValueGrid',
+              {
+                title: '报价与单证 PDF 邮件已发出',
+                items: [
+                  { label: '收件买家', value: `${sent.customerName}（${sent.toEmail}）` },
+                  { label: '报价版本', value: `V${sent.revision}` },
+                  { label: '附带 PDF 单证', value: sent.attachedPdfFilename || '正文报价（未附 PDF）' },
+                  { label: '发信通道', value: sent.transport === 'SMTP' ? '企业邮箱 (SMTP)' : 'Zoho 企业邮箱' },
+                  { label: '后续跟进', value: sent.postQuoteSequence ? '已自动启动报价后跟进计划' : '已记入会话时间线' },
+                ],
+              },
+              '展示报价邮件发送回执',
+            ),
+          ],
+        };
+      },
+      'external',
     ),
 
     writeTool(
       'email_send',
-      '发送对外邮件（外部副作用，必须审批）。v1 未配置真实发信集成时记录审计并返回待集成状态。',
+      '发送对外邮件（外部副作用，必须审批）。已配置通用企业邮箱时直接真实发送并回写会话；未配置邮箱通道时记录审计并提示先绑定企业邮箱。',
       z.object({ to: z.string().email(), subject: z.string().min(1), body: z.string().min(1), customerId: z.string().uuid().optional() }),
       async (input, ctx) => {
+        const companyId = ctx.companyId ?? (await ctx.repository.listCompanies(ctx.principal))[0]?.id;
+        const smtp = companyId ? await loadStoredSmtpMailbox(ctx.repository, ctx.principal, companyId).catch(() => null) : null;
+        if (companyId && smtp?.enabled && smtp.status !== 'DISABLED' && !smtp.circuitOpen) {
+          const policy = await getAutopilotPolicy(ctx.repository, ctx.principal, companyId);
+          const sent = await sendViaSmtpMailbox({
+            repo: ctx.repository,
+            env: ctx.env,
+            principal: ctx.principal,
+            companyId,
+            to: input.to,
+            subject: input.subject,
+            body: input.body,
+            dailySendCap: policy.dailySendCap,
+            warmupEnabled: policy.warmupEnabled,
+            warmupStartDate: policy.warmupStartDate,
+            bounceThresholdPct: policy.bounceCircuitThresholdPct,
+            transport: ctx.autopilotDeps?.smtpTransport ?? defaultSmtpTransport,
+          });
+          await ctx.repository.appendAudit(ctx.principal, {
+            action: 'EMAIL_SENT',
+            entityType: input.customerId ? 'customer' : 'email',
+            entityId: input.customerId ?? null,
+            after: { to: input.to, subject: input.subject, messageId: sent.messageId, status: 'SENT' },
+          });
+          return {
+            output: { status: 'SENT', to: input.to, subject: input.subject, messageId: sent.messageId },
+            summary: `邮件已通过企业邮箱（${sent.from}）成功发往 ${input.to}`,
+            ui: [
+              uiBlock(
+                'Notice',
+                { level: 'success', title: '邮件已通过企业邮箱发出', content: `收件人：${input.to}｜主题：${input.subject}` },
+                '展示邮件真实发送成功回执',
+              ),
+            ],
+          };
+        }
         await ctx.repository.appendAudit(ctx.principal, {
           action: 'EMAIL_SEND_REQUESTED',
           entityType: input.customerId ? 'customer' : 'email',
@@ -2670,11 +3255,15 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
         });
         return {
           output: { status: 'INTEGRATION_PENDING', to: input.to, subject: input.subject },
-          summary: '邮件发送请求已通过审批并记录；当前环境尚未接入真实发信通道',
+          summary: '邮件发送请求已通过审批并记录；当前企业尚未绑定可用企业邮箱，请先在「设置 → 发信邮箱」完成配置',
           ui: [
             uiBlock(
               'Notice',
-              { level: 'warning', title: '邮件通道待接入', content: '邮件发送请求已记录，但当前环境尚未接入真实发信通道。' },
+              {
+                level: 'warning',
+                title: '尚未绑定可用企业邮箱',
+                content: '请先在「设置 → 发信邮箱」一键选择您的邮箱服务商并填入授权码，之后即可直接发信。',
+              },
               '说明邮件发送状态',
             ),
           ],
@@ -3125,9 +3714,9 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
                 {
                   title: '候选企业筛选',
                   columns: [
-                    { key: 'key', label: '候选' },
-                    { key: 'state', label: '状态' },
-                    { key: 'reason', label: '原因' },
+                    { key: 'key', title: '候选' },
+                    { key: 'state', title: '状态' },
+                    { key: 'reason', title: '原因' },
                   ],
                   rows: records.map((record) => ({
                     key: record.recordKey,
@@ -3225,14 +3814,56 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
       async (input, ctx) => {
         const companyId = await companyIdOf(ctx, input);
         const reference = reportReferenceOf(input);
-        const all = await ctx.repository.listWorkspaceRecords(ctx.principal, companyId, 'TARGET_MARKET');
+        const [all, globalPortfolio] = await Promise.all([
+          ctx.repository.listWorkspaceRecords(ctx.principal, companyId, 'TARGET_MARKET'),
+          getGlobalMarketPortfolio(ctx.repository, ctx.principal, companyId).catch(() => null),
+        ]);
         const records = reference ? all.filter((record) => record.data['reportId'] === reference) : all;
+        const portfolioActive = (globalPortfolio?.entries ?? []).filter((e) => e.status === 'ACTIVE');
+        const portfolioNote = globalPortfolio
+          ? globalPortfolio.rolloutMode === 'GLOBAL_AUTO'
+            ? `；全球目标市场组合已开启「全球自动滚动拓展」（主攻 ${portfolioActive.length} 国：${
+                portfolioActive
+                  .slice(0, 6)
+                  .map((e) => `${e.countryNameZh}(${e.countryCode})`)
+                  .join('、') || '全球待拓展'
+              }），可直接用 frontier_explore_next 挖掘潜在客户，无需重跑旧市场报告`
+            : portfolioActive.length > 0
+              ? `；全球目标市场组合已选定 ${portfolioActive.length} 国（${portfolioActive
+                  .slice(0, 6)
+                  .map((e) => `${e.countryNameZh}(${e.countryCode})`)
+                  .join('、')}），可直接用 frontier_explore_next 挖掘潜在客户`
+              : ''
+          : '';
         return {
-          output: { records },
-          summary: `共 ${records.length} 个目标市场`,
+          output: {
+            records,
+            ...(globalPortfolio
+              ? {
+                  globalPortfolio: {
+                    rolloutMode: globalPortfolio.rolloutMode,
+                    focusRegions: globalPortfolio.focusRegions,
+                    activeCountries: portfolioActive.map((e) => ({
+                      countryCode: e.countryCode,
+                      countryNameZh: e.countryNameZh,
+                      priority: e.priority,
+                    })),
+                    excludedCountries: globalPortfolio.entries.filter((e) => e.status === 'EXCLUDED').map((e) => e.countryCode),
+                  },
+                }
+              : {}),
+          },
+          summary: `市场报告圈定目标 ${records.length} 个${portfolioNote}`,
           ui: [
             targetMarketManagementBlock(records) ??
-              emptyNotice('暂无目标市场', reference ? '指定研究版本下还没有圈定目标市场。' : '完成全球市场研究后可圈定目标市场。'),
+              emptyNotice(
+                portfolioActive.length > 0 || globalPortfolio?.rolloutMode === 'GLOBAL_AUTO' ? '全球目标市场已配置' : '暂无目标市场',
+                portfolioActive.length > 0 || globalPortfolio?.rolloutMode === 'GLOBAL_AUTO'
+                  ? `全球目标市场组合已生效${portfolioActive.length ? `（当前主攻：${portfolioActive.map((e) => e.countryNameZh).join('、')}）` : '（全球自动滚动拓展）'}，可直接启动 AI 非重复勘探找买家。`
+                  : reference
+                    ? '指定研究版本下还没有圈定目标市场。'
+                    : '可在「全球市场」页自由选国，或在对话中直接告诉我你想开发的国家。',
+              ),
           ],
         };
       },
@@ -3341,8 +3972,8 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
                 {
                   title: '记忆建议',
                   columns: [
-                    { key: 'kind', label: '类型' },
-                    { key: 'text', label: '内容' },
+                    { key: 'kind', title: '类型' },
+                    { key: 'text', title: '内容' },
                   ],
                   rows: items.map((item) => ({ kind: String(obj(item)['kind'] ?? ''), text: String(obj(item)['text'] ?? '') })),
                 },
@@ -3461,8 +4092,8 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
                 {
                   title: '内容素材',
                   columns: [
-                    { key: 'title', label: '素材' },
-                    { key: 'type', label: '类型' },
+                    { key: 'title', title: '素材' },
+                    { key: 'type', title: '类型' },
                   ],
                   rows: assets.map((asset) => ({ title: asset.originalName, type: asset.type })),
                 },
@@ -3901,15 +4532,10 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
                 },
                 '提示企业档案待补项',
               )
-            : staleMarkets > 0
-              ? successNotice(
-                  '企业档案已确认就绪（建议刷新旧市场报告）',
-                  `已确认 ${state.progress.products.join('、')} 的产品与用途。系统检测到 ${staleMarkets} 份旧市场报告基于此前未核准画像生成，直接对我说「按最新企业画像刷新市场报告」即可解锁选定出口国家。`,
-                )
-              : successNotice(
-                  '企业档案已确认就绪',
-                  '现在可以直接对我说「帮我分析最适合卖到哪些国家」或「开启外贸自动托管」，全流程都在对话里完成。',
-                );
+            : successNotice(
+                '企业档案已确认就绪',
+                `已确认 ${state.progress.products.join('、')} 的产品与用途，正在后台同步编译 AI 产品作业说明书。现在可以直接对我说「帮我推荐最适合卖去哪些国家」「把德国和沙特加入目标市场」或「开启外贸自动托管」。`,
+              );
           return {
             output: {
               approved,
@@ -3922,11 +4548,9 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
             },
             summary: !profileReady
               ? `本次确认 ${approved} 条事实（累计 ${totalApproved} 条），但企业画像尚未同时满足主营产品与应用场景，需补充后才可选国`
-              : staleMarkets > 0
-                ? `已确认 ${approved} 条企业资料事实（累计 ${totalApproved} 条），画像已就绪；原有 ${staleMarkets} 份旧市场报告需刷新后解锁选国`
-                : approved > 0 || termsSaved > 0
-                  ? `已一键确认 ${approved} 条企业资料事实（累计已确认 ${totalApproved} 条），企业档案已就绪`
-                  : `企业资料目前已有 ${totalApproved} 条确认事实，企业档案已就绪`,
+              : approved > 0 || termsSaved > 0
+                ? `已一键确认 ${approved} 条企业资料事实（累计已确认 ${totalApproved} 条），企业档案已就绪，可直接开始选国找买家`
+                : `企业资料目前已有 ${totalApproved} 条确认事实，企业档案已就绪，可直接开始选国找买家`,
             ui: [
               uiBlock(
                 'MetricRow',
@@ -4049,6 +4673,17 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
           const existing = await getPriceCatalog(ctx.repository, ctx.principal, companyId);
           const matchIndex = existing.findIndex((item) => item.productName.trim().toLowerCase() === input.productName.trim().toLowerCase());
           const prev = matchIndex >= 0 ? existing[matchIndex] : undefined;
+          const userSuppliedPackaging =
+            input.unitsPerPackage !== undefined ||
+            input.packageGrossKg !== undefined ||
+            input.packageNetKg !== undefined ||
+            input.packageCbm !== undefined;
+          const prevConfirmedPackaging = Boolean(
+            prev && prev.packagingConfirmed !== false && prev.packageGrossKg?.trim() && prev.packageCbm?.trim(),
+          );
+          const packagingConfirmed = userSuppliedPackaging
+            ? Boolean((input.packageGrossKg ?? prev?.packageGrossKg ?? '').trim() && (input.packageCbm ?? prev?.packageCbm ?? '').trim())
+            : prevConfirmedPackaging;
           const candidate = priceCatalogItemSchema.parse({
             id: prev?.id ?? createHash('sha256').update(`${companyId}:${input.productName}`).digest('hex').slice(0, 12),
             productName: input.productName,
@@ -4060,18 +4695,22 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
             moq: input.moq ?? prev?.moq ?? 100,
             leadTime: input.leadTime ?? prev?.leadTime ?? '25-30 days after deposit',
             paymentTerms: input.paymentTerms ?? prev?.paymentTerms ?? '30% T/T deposit, 70% before shipment',
-            unitsPerPackage: input.unitsPerPackage ?? prev?.unitsPerPackage ?? 10,
-            packageGrossKg: input.packageGrossKg ?? prev?.packageGrossKg ?? '20',
-            packageNetKg: input.packageNetKg ?? prev?.packageNetKg ?? '18',
-            packageCbm: input.packageCbm ?? prev?.packageCbm ?? '0.06',
+            unitsPerPackage: input.unitsPerPackage ?? (prevConfirmedPackaging ? prev?.unitsPerPackage : undefined) ?? 1,
+            packageGrossKg: input.packageGrossKg ?? (prevConfirmedPackaging ? prev?.packageGrossKg : undefined) ?? '',
+            packageNetKg: input.packageNetKg ?? (prevConfirmedPackaging ? prev?.packageNetKg : undefined) ?? '',
+            packageCbm: input.packageCbm ?? (prevConfirmedPackaging ? prev?.packageCbm : undefined) ?? '',
+            packagingConfirmed,
             loadingPort: input.loadingPort ?? prev?.loadingPort ?? 'Shanghai',
             attachmentSourceIds: prev?.attachmentSourceIds ?? [],
           });
           const next = matchIndex >= 0 ? existing.map((item, idx) => (idx === matchIndex ? candidate : item)) : [...existing, candidate];
           const saved = await savePriceCatalog(ctx.repository, ctx.principal, companyId, next);
+          const packHint = candidate.packagingConfirmed
+            ? `箱规：${candidate.unitsPerPackage} ${candidate.unit}/件，毛重 ${candidate.packageGrossKg}kg，体积 ${candidate.packageCbm}m³`
+            : '包装毛重与体积待补充（不影响 EXW/FOB 算价，测算海运/空运费前补一句单件毛重和体积即可）';
           return {
             output: { item: candidate, items: saved },
-            summary: `已保存「${candidate.productName}」出厂底价 ${candidate.currency} ${candidate.exwUnitPrice}/${candidate.unit}（毛利 ${candidate.defaultMarginPct}%，起订量 ${candidate.moq}）`,
+            summary: `已保存「${candidate.productName}」出厂底价 ${candidate.currency} ${candidate.exwUnitPrice}/${candidate.unit}（毛利 ${candidate.defaultMarginPct}%，起订量 ${candidate.moq}；${packHint}）`,
             ui: [
               uiBlock(
                 'DataTable',
@@ -4082,21 +4721,21 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
                     { key: 'price', title: '出厂成本价' },
                     { key: 'margin', title: '默认毛利' },
                     { key: 'moq', title: '起订量' },
-                    { key: 'leadTime', title: '交期与装运港' },
+                    { key: 'pack', title: '包装与交期' },
                   ],
                   rows: saved.map((item) => ({
                     product: item.productName,
                     price: `${item.currency} ${item.exwUnitPrice} / ${item.unit}`,
                     margin: `${item.defaultMarginPct}%`,
                     moq: `${item.moq} ${item.unit}`,
-                    leadTime: `${item.leadTime} · ${item.loadingPort}`,
+                    pack: `${item.leadTime} · ${item.packageGrossKg && item.packageCbm ? `${item.packageGrossKg}kg/${item.packageCbm}m³` : '箱规待补'}`,
                   })),
                 },
                 '展示保存后的基础价目表',
               ),
               successNotice(
                 '产品底价已入库',
-                `「${candidate.productName}」已保存。后续收到客户询盘时，系统会自动调用精准算价引擎生成预填报价供您核准。`,
+                `「${candidate.productName}」已保存。${packHint}。后续收到客户询盘时，系统会自动调用精准算价引擎生成预填报价供您核准。`,
               ),
             ],
           };
@@ -4815,10 +5454,10 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
                   {
                     title: '全球市场分国 AI 作业打法',
                     columns: [
-                      { key: 'market', label: '国家 / 产品' },
-                      { key: 'tier', label: '优先级' },
-                      { key: 'lang', label: '语种与通道' },
-                      { key: 'strategy', label: '切入打法' },
+                      { key: 'market', title: '国家 / 产品' },
+                      { key: 'tier', title: '优先级' },
+                      { key: 'lang', title: '语种与通道' },
+                      { key: 'strategy', title: '切入打法' },
                     ],
                     rows: filtered.slice(0, 10).map((p) => ({
                       market: `${p.countryName}(${p.countryCode}) · ${p.productName}`,
@@ -6129,6 +6768,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
 }
 
 function tradeAssessmentUiBlocks(a: TradeCapabilityAssessment, companyId: string, threadId?: string): UiBlock[] {
+  const isSichuan = (a.regionScope ?? 'SICHUAN') === 'SICHUAN';
   const qs = new URLSearchParams({ company: companyId, ...(threadId ? { thread: threadId } : {}) }).toString();
   const blocks: UiBlock[] = [
     uiBlock(
@@ -6141,7 +6781,7 @@ function tradeAssessmentUiBlocks(a: TradeCapabilityAssessment, companyId: string
             hint: `V${a.version} · ${a.mode === 'COMPLETE_WITH_SUPPLEMENT' ? '完整诊断' : '线上初诊'}`,
           },
           { label: '诊断分档', value: a.gradeLabel },
-          { label: '四川培育梯队', value: a.cultivationTierLabel },
+          { label: isSichuan ? '四川培育梯队' : '出口培育梯队', value: a.cultivationTierLabel },
           { label: '资料覆盖率', value: `${a.dataCoveragePct}%`, hint: `实证 ${a.evidenceCount} / 待补 ${a.missingCount}` },
         ],
       },
@@ -6156,7 +6796,11 @@ function tradeAssessmentUiBlocks(a: TradeCapabilityAssessment, companyId: string
         {
           level: 'error',
           title: '触发合规红线一票警示（分档封顶不超过 C 类）',
-          content: a.redlineReason ?? '存在出口管制或重大合规风险，请优先对接商务部门与成都海关核验。',
+          content:
+            a.redlineReason ??
+            (isSichuan
+              ? '存在出口管制或重大合规风险，请优先对接商务部门与成都海关核验。'
+              : '存在出口管制或重大合规风险，请优先对接当地商务部门与海关核验。'),
         },
         '展示外贸能力评估合规红线警示',
       ),
@@ -6197,7 +6841,7 @@ function tradeAssessmentUiBlocks(a: TradeCapabilityAssessment, companyId: string
           { label: '第一层 · 潜力评估', value: a.threeLayerDiagnosis.potency },
           { label: '第二层 · 能力评估', value: a.threeLayerDiagnosis.capability },
           { label: '第三层 · 堵点归因', value: a.threeLayerDiagnosis.bottleneckSummary },
-          { label: '归属四川产业', value: `${a.industryLabel}（${a.industryFocus}）` },
+          { label: isSichuan ? '归属四川产业' : '归属制造产业', value: `${a.industryLabel}（${a.industryFocus}）` },
           { label: '推荐首单路径', value: a.firstOrderPath.label },
         ],
       },
@@ -6227,11 +6871,11 @@ function tradeAssessmentUiBlocks(a: TradeCapabilityAssessment, companyId: string
     uiBlock(
       'DataTable',
       {
-        title: '核心堵点标签（T1–T8）与四川政企政策适配',
+        title: isSichuan ? '核心堵点标签（T1–T8）与四川政企政策适配' : '核心堵点标签（T1–T8）与出口政策工具适配',
         columns: [
           { key: 'tag', title: '堵点标签' },
           { key: 'reason', title: '归因依据' },
-          { key: 'policy', title: '适配四川政策工具' },
+          { key: 'policy', title: isSichuan ? '适配四川政策工具' : '适配出口政策工具' },
           { key: 'authority', title: '主管部门' },
         ],
         rows: a.bottlenecks.map((b) => ({
@@ -6241,7 +6885,7 @@ function tradeAssessmentUiBlocks(a: TradeCapabilityAssessment, companyId: string
           authority: b.authorities.join(' / '),
         })),
       },
-      '展示堵点与四川政策清单',
+      '展示堵点与政策工具清单',
     ),
     uiBlock(
       'MarkdownText',

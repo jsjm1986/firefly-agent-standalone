@@ -18,7 +18,7 @@
   width: var(--doc-w, calc(100% - 28px));
   max-width: 100%;
   margin: 0 auto;
-  padding: 18px 0 16px;
+  padding: 18px 0 44px;
   display: flex;
   flex-direction: column;
   gap: 24px;
@@ -370,6 +370,48 @@
   padding: 10px 0 16px;
   background: var(--canvas);
 }
+.composer-approval-bar {
+  width: var(--doc-w, min(760px, 100%));
+  max-width: 100%;
+  margin: 0 auto 8px;
+  padding: 8px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: var(--surface-raised);
+  border: 1px solid var(--accent);
+  border-radius: 2px;
+}
+.composer-approval-copy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.composer-approval-tag {
+  flex: none;
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-soft, #eef2ff);
+  border-radius: 2px;
+}
+.composer-approval-desc {
+  font-size: 12.5px;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composer-approval-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
 .composer-suggestions {
   width: var(--doc-w, min(760px, 100%));
   max-width: 100%;
@@ -701,67 +743,35 @@
 }
 
 .conv-business-guide {
-  position: relative;
-  z-index: 35;
   flex: none;
   width: var(--doc-w, min(100%, 900px));
   max-width: 100%;
   padding: 10px 0 0;
   margin: 0 auto;
 }
-.bg-overlay-mask {
-  position: absolute;
-  top: 100%;
-  left: -100px;
-  right: -100px;
-  height: 100dvh;
-  background: rgba(24, 24, 27, 0.14);
-  z-index: 34;
-}
-.bg-overlay-sheet {
-  position: absolute;
-  top: 100%;
-  left: 0;
-  right: 0;
-  z-index: 36;
-  display: flex;
-  flex-direction: column;
-  max-height: var(--bg-sheet-max-h, min(68dvh, calc(100dvh - 180px)));
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-top: 0;
-  border-radius: 0 0 2px 2px;
-  box-shadow: 0 14px 32px rgba(24, 24, 27, 0.12);
-}
-.bg-overlay-head {
-  flex: none;
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 11px 16px;
+.bg-portal-drawer .ant-drawer-header {
   background: var(--surface-raised);
   border-bottom: 1px solid var(--line-soft);
+  padding: 12px 18px;
 }
-.bg-overlay-head > div {
-  min-width: 0;
+.bg-portal-drawer .ant-drawer-body {
+  background: var(--surface);
+  padding: 16px 18px 22px;
+}
+.bg-drawer-title-wrap {
   display: grid;
   gap: 2px;
+  min-width: 0;
 }
-.bg-overlay-head strong {
-  font-size: 13.5px;
-  font-weight: 600;
+.bg-drawer-title-wrap strong {
+  font-size: 14px;
+  font-weight: 620;
   color: var(--ink);
 }
-.bg-overlay-head span {
+.bg-drawer-title-wrap span {
   font-size: 12px;
+  font-weight: 400;
   color: var(--ink-soft);
-}
-.bg-overlay-body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 14px 16px 16px;
 }
 .business-guide-choices-inline {
   margin-top: 8px;
@@ -1085,6 +1095,14 @@
   font-size: 11px;
   line-height: 1.5;
 }
+.stream-error-note-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+}
 
 @media (prefers-reduced-motion: reduce) {
   .conv-context {
@@ -1143,13 +1161,14 @@
 
 .stream-jump-latest {
   position: absolute;
-  right: 20px;
-  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 10px;
   z-index: 8;
-  min-height: 32px;
-  padding: 6px 12px;
+  min-height: 30px;
+  padding: 5px 14px;
   color: var(--accent);
-  background: rgb(255 255 255 / 94%);
+  background: rgb(255 255 255 / 96%);
   border: 1px solid var(--line);
   border-radius: 2px;
   box-shadow: 0 3px 12px rgb(30 33 38 / 8%);

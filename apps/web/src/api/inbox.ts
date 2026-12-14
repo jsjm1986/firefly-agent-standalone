@@ -52,6 +52,8 @@ export type InboxCustomer = {
   legalName: string;
   countryCode: string;
   buyerType: string;
+  domain?: string;
+  isExercise?: boolean;
   status: string;
   ownerUserId: string;
   nextAction: string;
@@ -170,11 +172,19 @@ function parseCustomer(raw: unknown): InboxCustomer | null {
     const contact = parseContact(item);
     if (contact) contacts.push(contact);
   }
+  const domain = asString(raw.domain);
+  const sourceType = asString(pick(profile, 'sourceType'));
+  const isExercise =
+    sourceType === 'EXERCISE' ||
+    domain.toLowerCase().endsWith('.invalid') ||
+    contacts.some((c) => c.email.toLowerCase().endsWith('.invalid'));
   return {
     id,
     legalName: asString(raw.legalName, '未命名客户'),
     countryCode: asString(raw.countryCode),
     buyerType: asString(raw.buyerType),
+    ...(domain ? { domain } : {}),
+    isExercise,
     status: asString(raw.status, 'VERIFYING'),
     ownerUserId: asString(raw.ownerUserId),
     nextAction: asString(raw.nextAction),

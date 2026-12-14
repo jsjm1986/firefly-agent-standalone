@@ -1,6 +1,6 @@
 import { conversationUrl } from '../WorkspaceScope';
-import { CloseOutlined } from '@ant-design/icons';
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { Drawer } from 'antd';
+import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { BusinessGuide } from '@firefly/shared';
 import { apiRequest } from '../api/client';
@@ -156,33 +156,12 @@ export function BusinessGuideCard({
   onCollapse?: () => void;
 }) {
   const [overlayKind, setOverlayKind] = useState<'review' | 'text' | null>(null);
-  const sectionRef = useRef<HTMLElement | null>(null);
-  const [sheetMaxH, setSheetMaxH] = useState<number | null>(null);
   const action = guide.action;
   const label = action?.label;
   const href = conversationUrl(guide.companyId);
   const expanded = overlayKind === 'review';
 
   const closeOverlay = useCallback(() => setOverlayKind(null), []);
-
-  useEffect(() => {
-    if (!overlayKind) return;
-    const measure = () => {
-      const bottom = sectionRef.current?.getBoundingClientRect().bottom ?? 180;
-      const available = Math.max(220, Math.floor(window.innerHeight - bottom - 16));
-      setSheetMaxH(Math.min(available, Math.floor(window.innerHeight * 0.68)));
-    };
-    measure();
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') closeOverlay();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('resize', measure);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('resize', measure);
-    };
-  }, [overlayKind, closeOverlay]);
 
   let button;
   if (action?.kind === 'link') {
@@ -224,10 +203,8 @@ export function BusinessGuideCard({
     );
   }
 
-  const sectionStyle = sheetMaxH ? ({ '--bg-sheet-max-h': `${sheetMaxH}px` } as CSSProperties) : undefined;
-
   return (
-    <section ref={sectionRef} className="business-guide" style={sectionStyle} aria-label="建议下一步">
+    <section className="business-guide" aria-label="建议下一步">
       <div className="business-guide-main">
         <div>
           <h2>{guide.title}</h2>
@@ -274,8 +251,12 @@ export function BusinessGuideCard({
           </button>
           <Link
             to={
-              '/email-settings?' +
-              new URLSearchParams({ ...(guide.companyId ? { company: guide.companyId } : {}), thread: conversation.threadId })
+              '/settings?' +
+              new URLSearchParams({
+                tab: 'mail',
+                ...(guide.companyId ? { company: guide.companyId } : {}),
+                thread: conversation.threadId,
+              })
             }
           >
             连接企业邮箱
@@ -291,38 +272,35 @@ export function BusinessGuideCard({
         </div>
       ) : null}
 
-      {overlayKind && conversation ? (
-        <>
-          <div className="bg-overlay-mask" aria-hidden="true" onClick={closeOverlay} />
-          <div className="bg-overlay-sheet" role="dialog" aria-label={guide.title}>
-            <div className="bg-overlay-head">
-              <div>
-                <strong>{overlayKind === 'text' ? '直接填写企业与产品资料' : guide.title}</strong>
-                <span>{overlayKind === 'text' ? '提交后将直接进入对话梳理并保存为可核验事实。' : guide.detail}</span>
-              </div>
-              <button type="button" className="rg-btn rg-btn-sm" onClick={closeOverlay} title="按 Esc 或点击遮罩也可关闭">
-                <CloseOutlined /> 收起
-              </button>
-            </div>
-            <div className="bg-overlay-body">
-              {overlayKind === 'review' && action?.kind === 'review' ? (
-                <ComponentRenderer block={action.block} threadId={conversation.threadId} dispatchAction={conversation.dispatchAction} />
-              ) : overlayKind === 'text' && action?.kind === 'upload' ? (
-                <TextMaterials
-                  companyRequired={!guide.companyId}
-                  onUpload={async (text) => {
-                    const ok = await conversation.onUploadText(text);
-                    if (ok) closeOverlay();
-                    return ok;
-                  }}
-                  disabled={conversation.busy}
-                  defaultOpen
-                />
-              ) : null}
-            </div>
+      <Drawer
+        open={Boolean(overlayKind && conversation)}
+        onClose={closeOverlay}
+        placement="right"
+        width="min(740px, 94vw)"
+        className="bg-portal-drawer"
+        title={
+          <div className="bg-drawer-title-wrap">
+            <strong>{overlayKind === 'text' ? '直接填写企业与产品资料' : guide.title}</strong>
+            <span>{overlayKind === 'text' ? '提交后将直接进入对话梳理并保存为可核验事实。' : guide.detail}</span>
           </div>
-        </>
-      ) : null}
+        }
+        destroyOnClose
+      >
+        {overlayKind === 'review' && action?.kind === 'review' && conversation ? (
+          <ComponentRenderer block={action.block} threadId={conversation.threadId} dispatchAction={conversation.dispatchAction} />
+        ) : overlayKind === 'text' && action?.kind === 'upload' && conversation ? (
+          <TextMaterials
+            companyRequired={!guide.companyId}
+            onUpload={async (text) => {
+              const ok = await conversation.onUploadText(text);
+              if (ok) closeOverlay();
+              return ok;
+            }}
+            disabled={conversation.busy}
+            defaultOpen
+          />
+        ) : null}
+      </Drawer>
     </section>
   );
 }

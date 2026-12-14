@@ -73,8 +73,6 @@ export function ContextPanel({
   const portfolioActiveCount = brief?.marketPortfolio?.activeCount ?? 0;
   const portfolioGlobalAuto = brief?.marketPortfolio?.rolloutMode === 'GLOBAL_AUTO';
   const hasSelectedMarkets = Boolean(brief?.markets.some((m) => m.selected) || portfolioActiveCount > 0 || portfolioGlobalAuto);
-  const hasOnlyStaleMarkets =
-    Boolean(brief?.markets.length) && !hasSelectedMarkets && Boolean(brief?.markets.every((m) => Boolean(m.reason)));
   const autopilotEnabled = Boolean(autopilot?.policy.enabled);
   const hasCustomers = (brief?.counts.customers ?? 0) > 0;
   const outreachProgressed =
@@ -179,14 +177,12 @@ export function ContextPanel({
                         onPrompt(
                           hasSelectedMarkets
                             ? '查看当前目标市场，帮我调整或补充出口国家'
-                            : hasOnlyStaleMarkets
-                              ? '企业资料已确认，请按最新企业画像更新市场研究报告，帮我重新推荐出口国家'
-                              : '帮我分析最适合卖到哪些国家',
+                            : '帮我结合企业产品推荐最适合卖去哪些国家，并添加到全球目标市场',
                           true,
                         )
                       }
                     >
-                      {hasSelectedMarkets ? '调整国家' : hasOnlyStaleMarkets ? '刷新报告' : '对话选市场'}
+                      {hasSelectedMarkets ? '调整国家' : '对话选市场'}
                     </button>
                   ) : hasSelectedMarkets ? (
                     <span className="context-step-hint context-step-hint-ok">已选定</span>

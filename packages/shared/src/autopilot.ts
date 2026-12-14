@@ -245,22 +245,23 @@ export const priceCatalogItemSchema = z.object({
   moq: z.number().int().min(1).max(1_000_000).default(100),
   leadTime: z.string().trim().min(1).max(160).default('25-30 days after deposit'),
   paymentTerms: z.string().trim().min(1).max(160).default('30% T/T deposit, 70% before shipment'),
-  unitsPerPackage: z.number().int().min(1).max(100_000).default(10),
+  unitsPerPackage: z.number().int().min(1).max(100_000).default(1),
   packageGrossKg: z
     .string()
     .trim()
-    .regex(/^\d+(?:\.\d{1,4})?$/)
-    .default('20'),
+    .regex(/^(?:\d+(?:\.\d{1,4})?)?$/)
+    .default(''),
   packageNetKg: z
     .string()
     .trim()
-    .regex(/^\d+(?:\.\d{1,4})?$/)
-    .default('18'),
+    .regex(/^(?:\d+(?:\.\d{1,4})?)?$/)
+    .default(''),
   packageCbm: z
     .string()
     .trim()
-    .regex(/^\d+(?:\.\d{1,4})?$/)
-    .default('0.06'),
+    .regex(/^(?:\d+(?:\.\d{1,6})?)?$/)
+    .default(''),
+  packagingConfirmed: z.boolean().optional().default(true),
   loadingPort: z.string().trim().max(120).default('Shanghai'),
   attachmentSourceIds: z.array(z.string().uuid()).max(5).default([]),
 });

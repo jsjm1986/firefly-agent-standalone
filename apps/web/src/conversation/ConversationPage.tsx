@@ -585,7 +585,15 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
           message.success('已确认归属，正在整理企业画像');
           return true;
         }
+        const wasWaitingApproval = stream.runStatus === 'waiting_approval' && pending?.kind === 'approval';
+        const isApprovalShortcut =
+          /^(?:确认执行|批准执行|同意执行|确认|批准|同意|好的|行|可以|继续执行|执行吧|没问题|拒绝执行|拒绝|取消执行|不执行|算了|跳过|不用了|先不执行)[。！!~]?$/.test(
+            content.trim(),
+          );
         const ok = await sendMessage(content, steer);
+        if (ok && wasWaitingApproval && !isApprovalShortcut) {
+          message.info('已收到补充；请点击输入框上方「批准执行」或「跳过并继续」以推进这一步');
+        }
         if (ok && prefill) {
           setSentFrom(location.key);
           navigate(location.pathname + location.search, { replace: true, state: null });
@@ -1108,6 +1116,16 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
               dispatchAction={handleStreamAction}
               onApprovalDecided={markApprovalDecided}
               onQuickPrompt={canWrite && !archived ? handlePrompt : undefined}
+              onRetryLast={
+                canWrite && !archived && !runActive
+                  ? () => {
+                      const lastUser = [...stream.items]
+                        .reverse()
+                        .find((item): item is Extract<(typeof stream.items)[number], { kind: 'user' }> => item.kind === 'user');
+                      if (lastUser?.content) handlePrompt(lastUser.content, true);
+                    }
+                  : undefined
+              }
               welcome={welcomeDossier}
             />
             {!canWrite && (
@@ -1135,6 +1153,40 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
               disabled={!canWrite || archived || !activeThreadId}
               showSuggestions={canWrite && !archived && !runActive && (stream.items.length > 0 || !welcomeDossier)}
               suggestions={stageSuggestions}
+              pendingApproval={
+                pending?.kind === 'approval'
+                  ? { approvalId: pending.approvalId, description: pending.description, riskLevel: pending.riskLevel }
+                  : undefined
+              }
+              onFocusPendingApproval={
+                pending?.kind === 'approval'
+                  ? () => {
+                      const el =
+                        document.getElementById('conversation-task-' + pending.approvalId) ??
+                        document.querySelector(`[data-focus-id="${CSS.escape(pending.approvalId)}"]`);
+                      if (el instanceof HTMLElement) {
+                        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        el.focus({ preventScroll: true });
+                      }
+                    }
+                  : undefined
+              }
+              onResolvePendingApproval={
+                pending?.kind === 'approval'
+                  ? async (decision) => {
+                      try {
+                        await apiRequest(`/approvals/${encodeURIComponent(pending.approvalId)}/decision`, {
+                          method: 'POST',
+                          body: decision === 'rejected' ? { decision, reason: '用户选择跳过当前待确认操作并继续下一步' } : { decision },
+                        });
+                        markApprovalDecided(pending.approvalId, decision);
+                        setContextRefresh((v) => v + 1);
+                      } catch (err) {
+                        message.error(err instanceof Error ? err.message : '确认操作未能完成，请重试');
+                      }
+                    }
+                  : undefined
+              }
               onSend={handleSend}
               onCancel={handleCancel}
             />

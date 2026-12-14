@@ -197,11 +197,25 @@ export function useThreadStream(threadId: string | null, reloadNonce = 0) {
         stream.runStatus === 'waiting_approval'
           ? [...stream.items].reverse().find((item) => item.kind === 'approval' && !item.decision)
           : undefined;
-      if (pending?.kind === 'approval' && /^(?:确认执行|批准执行|拒绝执行|拒绝)[。！!]?$/.test(content.trim())) {
-        const decision = content.trim().startsWith('拒绝') ? 'rejected' : 'approved';
+      const trimmed = content.trim();
+      const isApproveShorthand = /^(?:确认执行|批准执行|同意执行|确认|批准|同意|好的|行|可以|继续执行|执行吧|没问题)[。！!~]?$/.test(
+        trimmed,
+      );
+      const isRejectShorthand = /^(?:拒绝执行|拒绝|取消执行|不执行|算了|跳过|不用了|先不执行)[。！!~]?$/.test(trimmed);
+      if (pending?.kind === 'approval' && (isApproveShorthand || isRejectShorthand)) {
+        const decision = isRejectShorthand ? 'rejected' : 'approved';
         if (pending.riskLevel === 'external' && decision === 'approved')
           throw new Error('涉及外发，请核对收件人和正文后，在对应审批卡确认');
-        await apiRequest('/approvals/' + encodeURIComponent(pending.approvalId) + '/decision', { method: 'POST', body: { decision } });
+        await apiRequest('/approvals/' + encodeURIComponent(pending.approvalId) + '/decision', {
+          method: 'POST',
+          body: decision === 'rejected' ? { decision, reason: trimmed } : { decision },
+        });
+        setStream((previous) => ({
+          ...previous,
+          items: previous.items.map((item) =>
+            item.kind === 'approval' && item.approvalId === pending.approvalId ? { ...item, decision } : item,
+          ),
+        }));
         return generationRef.current === generation;
       }
       const result = await apiRequest<{ messageId: string; steered: boolean }>(

@@ -14,13 +14,14 @@ export function sameFactSlot(a: CreateClaimInput, b: CreateClaimInput): boolean 
 }
 
 export function inheritedReview(prior: Claim[], claim: CreateClaimInput): Claim | undefined {
+  const normExcerpt = (v?: string | null) => normalizedFactText(v ?? '');
   const key = textKey(claim);
   const previous = prior.find((item) => textKey(item) === key);
   if (
     previous &&
     ['APPROVED', 'REJECTED'].includes(previous.status) &&
     previous.evidenceSourceId === claim.evidenceSourceId &&
-    previous.evidenceExcerpt === claim.evidenceExcerpt &&
+    normExcerpt(previous.evidenceExcerpt) === normExcerpt(claim.evidenceExcerpt) &&
     previous.expiresOn === claim.expiresOn &&
     slotKey(previous) === slotKey(claim) &&
     previous.sensitive === claim.sensitive
@@ -32,6 +33,41 @@ export function inheritedReview(prior: Claim[], claim: CreateClaimInput): Claim 
   if (slot) {
     const lockedMatch = prior.find((item) => item.locked && slotKey(item) === slot);
     if (lockedMatch) return lockedMatch;
+  }
+  // 新建画像版本时（例如补充一条新资料重跑全量抽取），对来源文档与核验摘录未发生实质变化的既有 APPROVED 事实自动继承核准状态，
+  // 避免用户此前已核准的全部条目因模型微调措辞重新退回 DRAFT 待审核。
+  if (claim.evidenceSourceId) {
+    const claimExc = normExcerpt(claim.evidenceExcerpt);
+    const claimCat = normalizedFactText(claim.category);
+    const claimProd = normalizedFactText(claim.product ?? '');
+    const slotRejected = slot
+      ? prior.some((item) => item.status === 'REJECTED' && slotKey(item) === slot && item.evidenceSourceId === claim.evidenceSourceId)
+      : false;
+    if (!slotRejected) {
+      const sameSourceApproved = prior.find((item) => {
+        if (item.status !== 'APPROVED') return false;
+        if (item.evidenceSourceId !== claim.evidenceSourceId) return false;
+        // 若新版本将原本非敏感事实升级标为敏感，则不自动继承，留给用户复核；其余情况（同敏感度或已核准敏感事实）可安全继承
+        if (claim.sensitive && !item.sensitive) return false;
+        if (item.expiresOn !== claim.expiresOn) return false;
+        const itemExc = normExcerpt(item.evidenceExcerpt);
+        const excerptConsistent =
+          claimExc.length >= 12 &&
+          itemExc.length >= 12 &&
+          (itemExc === claimExc || itemExc.includes(claimExc) || claimExc.includes(itemExc));
+        if (slot && slotKey(item) === slot && (excerptConsistent || (!claimExc && !itemExc))) {
+          return true;
+        }
+        const itemProd = normalizedFactText(item.product ?? '');
+        const productCompatible = !claimProd || !itemProd || itemProd === claimProd;
+        // 同一来源文档的同一原文摘录，即便模型在重建画像时在中英文 category 标签间切换（如「产能」↔ CAPACITY），也视为同一已核准事实
+        if (excerptConsistent && (normalizedFactText(item.category) === claimCat || productCompatible)) {
+          return true;
+        }
+        return false;
+      });
+      if (sameSourceApproved) return sameSourceApproved;
+    }
   }
   return undefined;
 }

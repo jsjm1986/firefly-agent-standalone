@@ -184,7 +184,7 @@ export function CompanyMemoryTab({ companyId, canWrite }: { companyId: string; c
       <section className="hs-block">
         <div className="hs-block-head">
           <div>
-            <h2>AI 长期经营记忆（{snapshot.items.length} / 24 条）</h2>
+            <h2>AI 长期经营记忆（{snapshot.items.length} / 60 条）</h2>
             <p>
               这里的偏好与红线会自动注入「外贸主对话」、各详情页「页面协助」及自动托管任务，跨会话持续生效。
               {snapshot.lastDreamAt ? ` 上次自动整理：${formatFullTime(snapshot.lastDreamAt)}。` : ''}
@@ -207,7 +207,7 @@ export function CompanyMemoryTab({ companyId, canWrite }: { companyId: string; c
             <div className="aid-prompt-head">
               <span>
                 所见即 AI 所读（注入主对话、开发信、询盘回复与托管引擎 · {snapshot.promptInfo?.charCount ?? 0} /{' '}
-                {snapshot.promptInfo?.maxChars ?? 900} 字
+                {snapshot.promptInfo?.maxChars ?? 3600} 字
                 {snapshot.promptInfo && snapshot.promptInfo.truncatedCount > 0
                   ? ` · 另有 ${snapshot.promptInfo.truncatedCount} 条超出预算未进入首屏`
                   : ''}

@@ -15,7 +15,7 @@ import {
   FileTextOutlined,
   GlobalOutlined,
   LogoutOutlined,
-  MessageOutlined,
+  MailOutlined,
   RightOutlined,
   SafetyCertificateOutlined,
   SettingOutlined,
@@ -38,7 +38,7 @@ const CATEGORY_LABELS: Record<ThreadCategory, string> = {
 const PAGE_KEY_LABELS: Record<string, string> = {
   market: '全球市场',
   portfolio: '客户总表',
-  inbox: '客户与询盘',
+  inbox: '邮件中心',
   quotation: '报价与订单',
   library: '企业资料库',
 };
@@ -328,8 +328,8 @@ export function ThreadRail({
           <Link to={scoped('/assessment')} className="rail-nav-link" title="外贸能力评估" onClick={onCloseMobile}>
             <SafetyCertificateOutlined /> 能力评估
           </Link>
-          <Link to={scoped('/inbox')} className="rail-nav-link" title="客户与询盘" onClick={onCloseMobile}>
-            <MessageOutlined /> 客户与询盘
+          <Link to={scoped('/inbox')} className="rail-nav-link" title="邮件中心" onClick={onCloseMobile}>
+            <MailOutlined /> 邮件中心
           </Link>
           <Link to={scoped('/quotation')} className="rail-nav-link" title="报价与订单" onClick={onCloseMobile}>
             <FileTextOutlined /> 报价与订单

@@ -7,14 +7,13 @@
  */
 import {
   CheckOutlined,
-  CloseOutlined,
   ExclamationCircleOutlined,
   PlayCircleOutlined,
   SafetyCertificateOutlined,
   SettingOutlined,
 } from '@ant-design/icons';
-import { App } from 'antd';
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { App, Drawer } from 'antd';
+import { useCallback, useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { AutopilotApprovalItem, AutopilotDashboard, AutopilotMode } from '@firefly/shared';
 import { apiRequest } from '../api/client';
@@ -46,8 +45,6 @@ export function AutopilotBar({
   const [busy, setBusy] = useState<'run' | 'decide' | 'mode' | null>(null);
   const [rejectingId, setRejectingId] = useState<string | null>(null);
   const [rejectReason, setRejectReason] = useState('');
-  const barRef = useRef<HTMLElement | null>(null);
-  const [sheetMaxH, setSheetMaxH] = useState<number | null>(null);
 
   const readinessOpen = activeOverlay === 'readiness';
   const expanded = activeOverlay === 'approvals';
@@ -55,25 +52,6 @@ export function AutopilotBar({
   const closeOverlays = useCallback(() => {
     setActiveOverlay(null);
   }, []);
-
-  useEffect(() => {
-    if (!activeOverlay) return;
-    const measure = () => {
-      const bottom = barRef.current?.getBoundingClientRect().bottom ?? 136;
-      const available = Math.max(220, Math.floor(window.innerHeight - bottom - 16));
-      setSheetMaxH(Math.min(available, Math.floor(window.innerHeight * 0.72)));
-    };
-    measure();
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') closeOverlays();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('resize', measure);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('resize', measure);
-    };
-  }, [activeOverlay, closeOverlays]);
 
   if (!companyId || !data) return null;
 
@@ -180,10 +158,8 @@ export function AutopilotBar({
         ? `新邮箱安全预热爬坡中：今日上限 ${data.effectiveDailyCap} 封，目标设定为 ${data.policy.dailySendCap} 封/天`
         : `每日发信上限 ${data.effectiveDailyCap} 封`;
 
-  const barStyle = sheetMaxH ? ({ '--ap-sheet-max-h': `${sheetMaxH}px` } as CSSProperties) : undefined;
-
   return (
-    <section ref={barRef} className="ap-bar" style={barStyle} aria-label="外贸自动托管状态">
+    <section className="ap-bar" aria-label="外贸自动托管状态">
       <div className="ap-bar-row">
         <div className="ap-status-group">
           <span className="ap-status-pill">
@@ -296,28 +272,24 @@ export function AutopilotBar({
         </div>
       ) : null}
 
-      {(readinessOpen && readiness) || (expanded && pending.length > 0) ? (
-        <div className="ap-overlay-mask" aria-hidden="true" onClick={closeOverlays} />
-      ) : null}
-
-      {readinessOpen && readiness ? (
-        <div className="ap-overlay-sheet ap-readiness-sheet" role="dialog" aria-label="半自动与全自动托管模式说明与就绪体检">
-          <div className="ap-overlay-head">
-            <div className="ap-overlay-title-wrap">
-              <h2>半自动 / 全自动模式说明与就绪体检（{readiness.score}%）</h2>
+      <Drawer
+        open={Boolean(readinessOpen && readiness)}
+        onClose={closeOverlays}
+        placement="right"
+        width="min(820px, 94vw)"
+        className="ap-portal-drawer"
+        title={
+          readiness ? (
+            <div className="ap-drawer-title-wrap">
+              <strong>半自动 / 全自动模式说明与就绪体检（{readiness.score}%）</strong>
               <p className="ap-readiness-headline">{readiness.headline}</p>
             </div>
-            <button
-              type="button"
-              className="rg-btn rg-btn-sm ap-overlay-close"
-              onClick={closeOverlays}
-              title="按 Esc 或点击空白遮罩也可收起"
-            >
-              <CloseOutlined /> 收起
-            </button>
-          </div>
-
-          <div className="ap-overlay-body">
+          ) : null
+        }
+        destroyOnClose
+      >
+        {readiness ? (
+          <div className="ap-drawer-content">
             {conflicts.length > 0 ? (
               <div className="ap-conflict-block">
                 <div className="ap-conflict-head">
@@ -419,136 +391,133 @@ export function AutopilotBar({
               </div>
             </details>
           </div>
-        </div>
-      ) : null}
+        ) : null}
+      </Drawer>
 
-      {expanded && pending.length > 0 ? (
-        <div className="ap-overlay-sheet" role="dialog" aria-label="今日批示包">
-          <div className="ap-overlay-head">
-            <h2>今日批示包（{pending.length} 项待您拍板）</h2>
-            <div className="ap-actions">
-              {onPrompt ? (
-                <button
-                  type="button"
-                  className="rg-btn rg-btn-sm"
-                  onClick={() => {
-                    closeOverlays();
-                    onPrompt('查看今日托管进展和待拍板邮件详情', true);
-                  }}
-                >
-                  在对话中查看
-                </button>
-              ) : null}
-              {canWrite && l2Ids.length > 0 ? (
-                <button type="button" className="ap-seal-btn" disabled={busy !== null} onClick={() => void decide(l2Ids, 'APPROVE')}>
-                  <CheckOutlined /> 一键放行常规批次（{l2Ids.length}）
-                </button>
-              ) : null}
+      <Drawer
+        open={Boolean(expanded && pending.length > 0)}
+        onClose={closeOverlays}
+        placement="right"
+        width="min(780px, 94vw)"
+        className="ap-portal-drawer"
+        title={`今日批示包（${pending.length} 项待您拍板）`}
+        extra={
+          <div className="ap-actions">
+            {onPrompt ? (
               <button
                 type="button"
-                className="rg-btn rg-btn-sm ap-overlay-close"
-                onClick={closeOverlays}
-                title="按 Esc 或点击空白遮罩也可收起"
+                className="rg-btn rg-btn-sm"
+                onClick={() => {
+                  closeOverlays();
+                  onPrompt('查看今日托管进展和待拍板邮件详情', true);
+                }}
               >
-                <CloseOutlined /> 收起
+                在对话中查看
               </button>
-            </div>
+            ) : null}
+            {canWrite && l2Ids.length > 0 ? (
+              <button type="button" className="ap-seal-btn" disabled={busy !== null} onClick={() => void decide(l2Ids, 'APPROVE')}>
+                <CheckOutlined /> 一键放行常规批次（{l2Ids.length}）
+              </button>
+            ) : null}
           </div>
-          <div className="ap-overlay-body">
-            <ul className="ap-batch-list">
-              {pending.map((item) => (
-                <li key={item.id} className="ap-batch-item">
-                  <div>
-                    <div className="ap-batch-meta">
-                      <strong>{item.customerName}</strong>
-                      <span className={item.riskTier === 'L3_REDLINE' ? 'ap-tag ap-tag-redline' : 'ap-tag'}>
-                        {KIND_ZH[item.kind]}
-                        {item.sequenceStep ? ` · 第 ${item.sequenceStep} 封` : ''}
-                      </span>
-                      <span className="ap-tag">{item.toEmail}</span>
-                    </div>
-                    <p className="ap-batch-summary">
-                      主题：{item.subject} · {item.chineseSummary}
-                    </p>
-                    {item.prefillQuote ? (
-                      <p className="ap-batch-quote">
-                        自动报价试算：{item.prefillQuote.product} × {item.prefillQuote.quantity} {item.prefillQuote.unit} ·{' '}
-                        {item.prefillQuote.term} {item.prefillQuote.currency} {item.prefillQuote.estimatedTotal ?? '待补全'}
-                      </p>
-                    ) : null}
+        }
+        destroyOnClose
+      >
+        <div className="ap-drawer-content">
+          <ul className="ap-batch-list">
+            {pending.map((item) => (
+              <li key={item.id} className="ap-batch-item">
+                <div>
+                  <div className="ap-batch-meta">
+                    <strong>{item.customerName}</strong>
+                    <span className={item.riskTier === 'L3_REDLINE' ? 'ap-tag ap-tag-redline' : 'ap-tag'}>
+                      {KIND_ZH[item.kind]}
+                      {item.sequenceStep ? ` · 第 ${item.sequenceStep} 封` : ''}
+                    </span>
+                    <span className="ap-tag">{item.toEmail}</span>
                   </div>
-                  <div className="ap-batch-btns">
-                    {item.prefillQuote ? (
-                      <Link
-                        className="rg-btn rg-btn-sm"
-                        to={`/quotation?company=${encodeURIComponent(companyId)}&customerId=${encodeURIComponent(item.customerId)}&approvalId=${encodeURIComponent(item.id)}`}
-                        onClick={closeOverlays}
-                      >
-                        去确认报价
-                      </Link>
-                    ) : null}
+                  <p className="ap-batch-summary">
+                    主题：{item.subject} · {item.chineseSummary}
+                  </p>
+                  {item.prefillQuote ? (
+                    <p className="ap-batch-quote">
+                      自动报价试算：{item.prefillQuote.product} × {item.prefillQuote.quantity} {item.prefillQuote.unit} ·{' '}
+                      {item.prefillQuote.term} {item.prefillQuote.currency} {item.prefillQuote.estimatedTotal ?? '待补全'}
+                    </p>
+                  ) : null}
+                </div>
+                <div className="ap-batch-btns">
+                  {item.prefillQuote ? (
                     <Link
                       className="rg-btn rg-btn-sm"
-                      to={`/inbox?company=${encodeURIComponent(companyId)}&customerId=${encodeURIComponent(item.customerId)}`}
+                      to={`/quotation?company=${encodeURIComponent(companyId)}&customerId=${encodeURIComponent(item.customerId)}&approvalId=${encodeURIComponent(item.id)}`}
                       onClick={closeOverlays}
                     >
-                      查看来往
+                      去确认报价
                     </Link>
-                    {canWrite ? (
-                      <>
-                        <button
-                          type="button"
-                          className="ap-seal-btn"
-                          disabled={busy !== null}
-                          onClick={() => void decide([item.id], 'APPROVE')}
-                        >
-                          批准发出
-                        </button>
-                        <button
-                          type="button"
-                          className="rg-btn rg-btn-sm"
-                          disabled={busy !== null}
-                          onClick={() => {
-                            if (rejectingId === item.id) {
-                              setRejectingId(null);
-                              setRejectReason('');
-                            } else {
-                              setRejectingId(item.id);
-                              setRejectReason('');
-                            }
-                          }}
-                        >
-                          {rejectingId === item.id ? '取消' : '驳回'}
-                        </button>
-                      </>
-                    ) : null}
-                  </div>
-                  {rejectingId === item.id ? (
-                    <div className="ap-reject-row">
-                      <input
-                        type="text"
-                        className="ap-reject-input"
-                        value={rejectReason}
-                        maxLength={200}
-                        placeholder="可选填写驳回原因（如：该客户不报 FOB / 语气太生硬），AI 会自动记入红线避免再犯"
-                        onChange={(e) => setRejectReason(e.target.value)}
-                      />
+                  ) : null}
+                  <Link
+                    className="rg-btn rg-btn-sm"
+                    to={`/inbox?company=${encodeURIComponent(companyId)}&customerId=${encodeURIComponent(item.customerId)}`}
+                    onClick={closeOverlays}
+                  >
+                    查看来往
+                  </Link>
+                  {canWrite ? (
+                    <>
                       <button
                         type="button"
-                        className="rg-btn rg-btn-sm rg-btn-primary"
+                        className="ap-seal-btn"
                         disabled={busy !== null}
-                        onClick={() => void decide([item.id], 'REJECT', rejectReason)}
+                        onClick={() => void decide([item.id], 'APPROVE')}
                       >
-                        确认驳回
+                        批准发出
                       </button>
-                    </div>
+                      <button
+                        type="button"
+                        className="rg-btn rg-btn-sm"
+                        disabled={busy !== null}
+                        onClick={() => {
+                          if (rejectingId === item.id) {
+                            setRejectingId(null);
+                            setRejectReason('');
+                          } else {
+                            setRejectingId(item.id);
+                            setRejectReason('');
+                          }
+                        }}
+                      >
+                        {rejectingId === item.id ? '取消' : '驳回'}
+                      </button>
+                    </>
                   ) : null}
-                </li>
-              ))}
-            </ul>
-          </div>
+                </div>
+                {rejectingId === item.id ? (
+                  <div className="ap-reject-row">
+                    <input
+                      type="text"
+                      className="ap-reject-input"
+                      value={rejectReason}
+                      maxLength={200}
+                      placeholder="可选填写驳回原因（如：该客户不报 FOB / 语气太生硬），AI 会自动记入红线避免再犯"
+                      onChange={(e) => setRejectReason(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="rg-btn rg-btn-sm rg-btn-primary"
+                      disabled={busy !== null}
+                      onClick={() => void decide([item.id], 'REJECT', rejectReason)}
+                    >
+                      确认驳回
+                    </button>
+                  </div>
+                ) : null}
+              </li>
+            ))}
+          </ul>
         </div>
-      ) : null}
+      </Drawer>
     </section>
   );
 }

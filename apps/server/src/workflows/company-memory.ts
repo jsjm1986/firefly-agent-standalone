@@ -1,7 +1,7 @@
 /**
  * 企业长期经营记忆引擎（对齐 OpenClaw MEMORY.md / Hermes Agent / ZeroClaw 原则）：
- * - 受控 4 分类结构化记忆块（选国客群偏好 / 报价账期红线 / 邮件沟通风格 / 已验证经验），单企业最多 24 条；
- * - 注入 System Prompt 严格控长（<= 900 字），同时供主对话、页面协助与自动托管拟稿共享；
+ * - 受控 4 分类结构化记忆块（选国客群偏好 / 报价账期红线 / 邮件沟通风格 / 已验证经验），单企业最多 60 条；
+ * - 注入 System Prompt 控长（<= 3600 字，适配 1M 上下文模型），同时供主对话、页面协助与自动托管拟稿共享；
  * - 支持压缩前静默落盘（Pre-Compaction Memory Flush）与夜间/空闲整理（Dreaming）；
  * - 防递归雪球机制：严禁把跨线程召回片段或后台汇报原文反向写入长期记忆。
  */
@@ -39,9 +39,9 @@ export type CompanyMemorySnapshot = {
   updatedAt: string | null;
 };
 
-const MAX_MEMORY_ITEMS = 24;
-const MAX_ITEM_CHARS = 180;
-const MAX_PROMPT_CHARS = 900;
+const MAX_MEMORY_ITEMS = 60;
+const MAX_ITEM_CHARS = 300;
+const MAX_PROMPT_CHARS = 3600;
 
 const RECURSION_MARKERS = ['[跨线程召回]', '[后台主动汇报]', '[本次页面引用]', '本对话已整理的前情记忆', '企业长期经营记忆'];
 
@@ -335,7 +335,7 @@ export function getCompanyMemoryPromptInfo(snapshot: CompanyMemorySnapshot): {
   };
 }
 
-/** 渲染为注入 System Prompt / 托管拟稿的紧凑中文记忆块（严格 <= 900 字）。 */
+/** 渲染为注入 System Prompt / 托管拟稿的紧凑中文记忆块（<= 3600 字）。 */
 export function formatCompanyMemoryForPrompt(snapshot: CompanyMemorySnapshot): string {
   return getCompanyMemoryPromptInfo(snapshot).text;
 }
@@ -381,8 +381,8 @@ async function extractMemoryWithProvider(
   try {
     const joined = userTexts
       .filter(isSafeMemoryText)
-      .slice(-24)
-      .map((t, idx) => `${idx + 1}. ${t.slice(0, 260)}`)
+      .slice(-40)
+      .map((t, idx) => `${idx + 1}. ${t.slice(0, 600)}`)
       .join('\n');
     if (!joined) return [];
     const existingList = existingItems.length

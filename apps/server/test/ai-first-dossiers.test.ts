@@ -178,7 +178,7 @@ describe('全链路 AI-First 作业档案体系与锁改闭环', () => {
     });
     expect(memGet.statusCode).toBe(200);
     expect(memGet.json().items.find((i: { id: string }) => i.id === memId)?.content).toBe('报价统一用 FOB 上海，不接受 OA 90 天账期。');
-    expect(memGet.json().promptInfo.maxChars).toBe(900);
+    expect(memGet.json().promptInfo.maxChars).toBe(3600);
 
     const memPut = await fixture.app.inject({
       method: 'PUT',

@@ -1,20 +1,30 @@
-import { useWorkspace, conversationUrl } from '../WorkspaceScope';
 /**
- * 统一会话页（/inbox）：客户沟通的确定性载体。
+ * 邮件中心（/inbox）：简洁优雅高效的 B2B 外贸邮件收发与双语回复工作台。
  *
- * 布局：左栏会话列表（搜索 + 按客户筛选 + 状态视图），中栏沟通时间线（中英文对照），
- * 右栏客户信息摘要与操作（录入往来 / 截图导入 / 登记渠道 / 记记忆 / 编辑状态）。
- * 移动端 <768px 单栏，顶部分段切换「列表 / 时间线 / 操作」。
- *
- * 数据：POST /workspace/open 聚合快照为事实来源；会话 REST 与时间线读取为联调期探测增强；
- * 写路径一律 POST /ui-actions，录入成功后本地回声先行、刷新后真实数据替换。
+ * 布局结构（统一暖白纸面 + 1px 极细纵线分栏）：
+ * - 顶部：紧凑主标题 + 36px 邮箱状态细带（发件账号/配额/同步/绑定/写新邮件）；
+ * - 左栏：搜索 + 仅邮件切换 + 3×2 极简邮件夹 + 3 行清爽客户列表（极简圆点状态，去 Tag 堆砌）；
+ * - 中栏：精简客户头（含右栏收起开关）+ 单证信笺式双语往来阅读器 + 底部直写中文快捷回复栏 / 可展开双语编辑器；
+ * - 右栏：双 Tab（客户速览 / AI 档案与情报），支持一键收起拓宽阅读写信区。
  */
-import { InboxOutlined, ReloadOutlined } from '@ant-design/icons';
-import { App, Input, Select, Tag } from 'antd';
+import {
+  CheckCircleOutlined,
+  EditOutlined,
+  FileTextOutlined,
+  InboxOutlined,
+  MailOutlined,
+  MenuFoldOutlined,
+  MenuUnfoldOutlined,
+  ReloadOutlined,
+  ThunderboltOutlined,
+  TranslationOutlined,
+  UpOutlined,
+} from '@ant-design/icons';
+import { App, Button, Drawer, Input, Select } from 'antd';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import type { AutopilotDashboard, OutreachSequenceRecord } from '@firefly/shared';
-import { apiRequest } from '../api/client';
+import type { OutreachSequenceRecord } from '@firefly/shared';
+import { useWorkspace, conversationUrl } from '../WorkspaceScope';
 import {
   loadInboxData,
   type ImportMessageLine,
@@ -23,24 +33,34 @@ import {
   type InboxData,
   type InboxMessage,
 } from '../api/inbox';
+import {
+  getMailCenterStatus,
+  mailPreviewSnippet,
+  reconcileConversationState,
+  type MailCenterEmailChannel,
+  type MailCenterStatus,
+} from '../api/mail-center';
 import { formatSmartTime } from '../utils/time';
 import { asArray, asString, isRecord, pick } from '../utils/parse';
 import { ContactPreference } from './inbox/ContactPreference';
 import { ImportDrawer } from './inbox/ImportDrawer';
 import { OpsPanel, ChannelDialog, CustomerEditDialog, MemoryDialog, memberNameOf } from './inbox/OpsPanel';
 import { Timeline } from './inbox/Timeline';
-import { InboxEmailControls, InboxReplyDrafts } from './inbox/InboxEmail';
+import { InboxReplyDrafts, type ComposerDraftPayload } from './inbox/InboxEmail';
+import { MailCenterBar } from './inbox/MailCenterBar';
+import { MailComposer } from './inbox/MailComposer';
 import { CONVERSATION_STATE_ZH, channelZh, customerDisplayName, mergeMessageSources } from './inbox/inbox-common';
 import { PageShell } from './PageShell';
 
-type ViewKey = 'reply' | 'hosting' | 'attention' | 'closed' | 'all';
+type FolderKey = 'all' | 'inbox' | 'reply' | 'sent' | 'drafts' | 'closed';
 
-const VIEW_TABS: Array<{ key: ViewKey; label: string }> = [
-  { key: 'reply', label: '询盘' },
-  { key: 'hosting', label: '托管中' },
-  { key: 'attention', label: '需处理' },
-  { key: 'closed', label: '停联' },
+const FOLDER_TABS: Array<{ key: FolderKey; label: string }> = [
   { key: 'all', label: '全部' },
+  { key: 'inbox', label: '收件箱' },
+  { key: 'reply', label: '待回复' },
+  { key: 'sent', label: '已发' },
+  { key: 'drafts', label: '草稿' },
+  { key: 'closed', label: '停联' },
 ];
 
 function followUpDueSet(data: InboxData | null): Set<string> {
@@ -60,40 +80,64 @@ function followUpDueSet(data: InboxData | null): Set<string> {
   return due;
 }
 
-/** 列表行匹配托管状态视图。 */
-function matchesView(
+function matchesFolder(
   customer: InboxCustomer,
   conversation: InboxConversation | null,
-  view: ViewKey,
-  due: Set<string>,
-  hasActiveSequence: boolean,
+  messages: InboxMessage[],
+  folder: FolderKey,
+  sequence: OutreachSequenceRecord | undefined,
+  openDraftCount: number,
 ): boolean {
-  if (view === 'all') return true;
-  if (view === 'closed') return customer.status === 'DISQUALIFIED' || Boolean(customer.restriction);
+  if (folder === 'all') return true;
+  if (folder === 'closed') return customer.status === 'DISQUALIFIED' || Boolean(customer.restriction);
   if (customer.status === 'DISQUALIFIED' || customer.restriction) return false;
-  if (view === 'reply') return conversation?.state === 'NEEDS_REPLY';
-  if (view === 'attention') {
+  if (folder === 'reply') return conversation?.state === 'NEEDS_REPLY';
+  if (folder === 'inbox') {
     return (
-      customer.status === 'VERIFYING' ||
-      conversation?.state === 'CHECK_HISTORY' ||
-      conversation?.state === 'FOLLOW_UP_DUE' ||
-      due.has(customer.id)
+      conversation?.state === 'NEEDS_REPLY' || Boolean(conversation?.latestInboundAt) || messages.some((m) => m.direction === 'INBOUND')
     );
   }
-  // hosting：正在由多步序列推进、等待客户回应或待首封发送
-  return (
-    hasActiveSequence ||
-    conversation?.state === 'WAITING_CUSTOMER' ||
-    customer.status === 'READY_FOR_OUTREACH' ||
-    customer.status === 'ACTIVE'
-  );
+  if (folder === 'sent') {
+    return (
+      Boolean(conversation?.latestOutboundAt) ||
+      messages.some((m) => m.direction === 'OUTBOUND') ||
+      sequence?.status === 'ACTIVE' ||
+      sequence?.status === 'PAUSED'
+    );
+  }
+  if (folder === 'drafts') {
+    return openDraftCount > 0;
+  }
+  return true;
+}
+
+function rowStatusMeta(
+  customer: InboxCustomer,
+  conversation: InboxConversation | null,
+  isDue: boolean,
+  openDrafts: number,
+  sequence?: OutreachSequenceRecord,
+): { tone: 'alert' | 'accent' | 'warn' | 'muted'; text: string } {
+  if (customer.restriction) return { tone: 'muted', text: customer.restriction.until ? '暂停联系' : '停止联系' };
+  if (customer.status === 'DISQUALIFIED') return { tone: 'muted', text: '已排除' };
+  if (conversation?.state === 'NEEDS_REPLY') return { tone: 'warn', text: '待回复' };
+  if (conversation?.state === 'CHECK_HISTORY') return { tone: 'warn', text: '待核对往来' };
+  if (conversation?.state === 'FOLLOW_UP_DUE' || isDue) return { tone: 'alert', text: '跟进到期' };
+  if (openDrafts > 0) return { tone: 'accent', text: `草稿 ${openDrafts}` };
+  if (sequence?.status === 'ACTIVE') return { tone: 'accent', text: `序列 ${sequence.currentStep}/${sequence.maxSteps}` };
+  if (conversation?.state) return { tone: 'muted', text: CONVERSATION_STATE_ZH[conversation.state] ?? conversation.state };
+  return { tone: 'muted', text: '未开局' };
 }
 
 export function InboxPage() {
   const { message: feedback } = App.useApp();
+  const { role } = useWorkspace();
   const [params, setParams] = useSearchParams();
   const companyParam = params.get('company') ?? undefined;
+
   const [data, setData] = useState<InboxData | null>(null);
+  const [mailStatus, setMailStatus] = useState<MailCenterStatus | null>(null);
+  const [loadingMailStatus, setLoadingMailStatus] = useState(false);
   const [boot, setBoot] = useState<'loading' | 'ready' | 'error'>('loading');
   const [bootError, setBootError] = useState('');
   const [refreshing, setRefreshing] = useState(false);
@@ -101,22 +145,37 @@ export function InboxPage() {
   const [verificationRevision, setVerificationRevision] = useState(0);
 
   const [search, setSearch] = useState('');
-  const [customerFilter, setCustomerFilter] = useState('');
-  const [view, setView] = useState<ViewKey>('all');
-  const [sequencesByCustomer, setSequencesByCustomer] = useState<Map<string, OutreachSequenceRecord>>(new Map());
+  const [folder, setFolder] = useState<FolderKey>('all');
+  const [emailOnly, setEmailOnly] = useState(false);
+  const [railVisible, setRailVisible] = useState(true);
 
-  // 本地回声：录入提交成功后的时间线数据（服务端时间线读取 REST 尚未落地，
-  // 回执中的真实写入副本是会话内最可靠来源；workspace/open 一旦内嵌消息即被归并替换）。
   const [echoByCustomer, setEchoByCustomer] = useState<Record<string, InboxMessage[]>>({});
 
-  // 弹窗态：录入抽屉（手工/截图两个入口）+ 三个操作弹窗。
+  // 弹窗与抽屉态
   const [importOpen, setImportOpen] = useState(false);
   const [importFocusShot, setImportFocusShot] = useState(false);
   const [channelOpen, setChannelOpen] = useState(false);
+  const [channelTargetId, setChannelTargetId] = useState<string>('');
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
+  const [newMailOpen, setNewMailOpen] = useState(false);
+  const [newMailCustomerId, setNewMailCustomerId] = useState<string>('');
 
-  // 移动端单栏切换：list / thread / ops。
+  // 底部写信区折叠态 + 快捷直写中文输入 + 外部种子
+  const [composerExpanded, setComposerExpanded] = useState(false);
+  const [quickIntent, setQuickIntent] = useState('');
+  const [reconciling, setReconciling] = useState(false);
+  const [composerSeed, setComposerSeed] = useState<{
+    nonce: number;
+    draft?: ComposerDraftPayload;
+    replySubject?: string | null;
+    autoAiDraft?: boolean;
+    chineseIntent?: string;
+    autoTranslateIntent?: boolean;
+  } | null>(null);
+  const threadScrollRef = useRef<HTMLDivElement | null>(null);
+
+  // 移动端单栏切换：list / thread / ops
   const [mobilePane, setMobilePane] = useState<'list' | 'thread' | 'ops'>(() =>
     params.get('panel') === 'ops' ? 'ops' : params.has('customerId') ? 'thread' : 'list',
   );
@@ -137,7 +196,7 @@ export function InboxPage() {
         setBootError('');
       } catch (cause) {
         if (run !== generation.current) return;
-        setBootError(cause instanceof Error ? cause.message : '统一会话加载失败');
+        setBootError(cause instanceof Error ? cause.message : '邮件中心加载失败');
         setBoot('error');
       } finally {
         if (run === generation.current) setRefreshing(false);
@@ -153,26 +212,41 @@ export function InboxPage() {
   useEffect(() => {
     if (!data?.companyId) return;
     let cancelled = false;
-    void apiRequest<AutopilotDashboard>(`/companies/${encodeURIComponent(data.companyId)}/autopilot/dashboard`)
+    setLoadingMailStatus(true);
+    void getMailCenterStatus(data.companyId)
       .then((res) => {
-        if (!cancelled) setSequencesByCustomer(new Map(res.sequences.items.map((item) => [item.customerId, item])));
+        if (!cancelled) setMailStatus(res);
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setLoadingMailStatus(false);
+      });
     return () => {
       cancelled = true;
     };
   }, [data?.companyId, emailRevision]);
-  const refreshEmail = useCallback(() => {
+
+  const refreshAll = useCallback(() => {
     setEmailRevision((value) => value + 1);
     void load(true);
   }, [load]);
 
-  /* ---------- 行装配：客户 × 会话 × 消息 ---------- */
+  /* ---------- 索引与聚合 ---------- */
   const customerMap = useMemo(() => new Map((data?.customers ?? []).map((customer) => [customer.id, customer])), [data]);
   const conversationMap = useMemo(
     () => new Map((data?.conversations ?? []).map((conversation) => [conversation.customerId, conversation])),
     [data],
   );
+  const sequencesByCustomer = useMemo(() => new Map((mailStatus?.sequences ?? []).map((seq) => [seq.customerId, seq])), [mailStatus]);
+  const emailChannelsByCustomer = useMemo(() => {
+    const map = new Map<string, MailCenterEmailChannel[]>();
+    for (const ch of mailStatus?.emailChannels ?? []) {
+      const bucket = map.get(ch.customerId) ?? [];
+      bucket.push(ch);
+      map.set(ch.customerId, bucket);
+    }
+    return map;
+  }, [mailStatus]);
 
   const messagesFor = useCallback(
     (customerId: string): InboxMessage[] => mergeMessageSources(data?.messagesByCustomer[customerId], echoByCustomer[customerId]),
@@ -184,26 +258,36 @@ export function InboxPage() {
   type Row = {
     customer: InboxCustomer;
     conversation: InboxConversation | null;
+    messages: InboxMessage[];
     lastMessage: InboxMessage | null;
     channelTypes: string[];
+    primaryEmail: string | null;
+    openDrafts: number;
+    sequence?: OutreachSequenceRecord;
   };
 
-  const rows = useMemo<Row[]>(() => {
-    const term = search.trim().toLowerCase();
+  const allRows = useMemo<Row[]>(() => {
     const list: Row[] = [];
     for (const customer of data?.customers ?? []) {
-      if (customerFilter && customer.id !== customerFilter) continue;
       const conversation = conversationMap.get(customer.id) ?? null;
       const messages = messagesFor(customer.id);
       const lastMessage = messages.at(-1) ?? null;
       const channelTypes = [...new Set(messages.map((message) => message.channelType).filter(Boolean))];
-      const haystack = `${customer.legalName} ${lastMessage?.chineseText ?? ''} ${lastMessage?.originalText ?? ''}`.toLowerCase();
-      if (term && !haystack.includes(term)) continue;
-      const seq = sequencesByCustomer.get(customer.id);
-      if (!matchesView(customer, conversation, view, dueSet, seq?.status === 'ACTIVE')) continue;
-      list.push({ customer, conversation, lastMessage, channelTypes });
+      const emails = emailChannelsByCustomer.get(customer.id) ?? [];
+      const confirmedEmail = emails.find((c) => ['VERIFIED', 'OPERATOR_CONFIRMED'].includes(c.verificationStatus)) ?? emails[0];
+      const openDrafts = mailStatus?.openDraftCountByCustomer[customer.id] ?? 0;
+      const sequence = sequencesByCustomer.get(customer.id);
+      list.push({
+        customer,
+        conversation,
+        messages,
+        lastMessage,
+        channelTypes,
+        primaryEmail: confirmedEmail?.address ?? null,
+        openDrafts,
+        sequence,
+      });
     }
-    // 待回复优先，其余按最近往来倒序；无消息的按客户名排列在后。
     list.sort((a, b) => {
       const replyDiff = Number(b.conversation?.state === 'NEEDS_REPLY') - Number(a.conversation?.state === 'NEEDS_REPLY');
       if (replyDiff) return replyDiff;
@@ -213,31 +297,81 @@ export function InboxPage() {
       return a.customer.legalName.localeCompare(b.customer.legalName, 'zh-CN');
     });
     return list;
-  }, [data, search, customerFilter, view, dueSet, conversationMap, messagesFor, sequencesByCustomer]);
+  }, [data, conversationMap, messagesFor, emailChannelsByCustomer, mailStatus, sequencesByCustomer]);
 
-  /* ---------- 选中客户 ---------- */
+  const rows = useMemo<Row[]>(() => {
+    const term = search.trim().toLowerCase();
+    return allRows.filter((row) => {
+      if (emailOnly && !row.primaryEmail && !row.channelTypes.includes('EMAIL')) return false;
+      if (!matchesFolder(row.customer, row.conversation, row.messages, folder, row.sequence, row.openDrafts)) return false;
+      if (!term) return true;
+      const haystack = [
+        row.customer.legalName,
+        row.customer.countryCode,
+        row.primaryEmail ?? '',
+        row.lastMessage?.chineseText ?? '',
+        row.lastMessage?.originalText ?? '',
+      ]
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(term);
+    });
+  }, [allRows, search, folder, emailOnly]);
+
+  const folderCounts = useMemo(() => {
+    const counts: Record<FolderKey, number> = { all: 0, inbox: 0, reply: 0, sent: 0, drafts: 0, closed: 0 };
+    for (const row of allRows) {
+      if (emailOnly && !row.primaryEmail && !row.channelTypes.includes('EMAIL')) continue;
+      for (const tab of FOLDER_TABS) {
+        if (matchesFolder(row.customer, row.conversation, row.messages, tab.key, row.sequence, row.openDrafts)) {
+          counts[tab.key] += 1;
+        }
+      }
+    }
+    return counts;
+  }, [allRows, emailOnly]);
+
+  /* ---------- 选中客户（默认选中首位） ---------- */
   const selectedId = params.get('customerId') ?? '';
   const selected = selectedId ? (customerMap.get(selectedId) ?? null) : null;
 
   const chooseCustomer = useCallback(
-    (customerId: string) => {
-      setParams((current) => {
-        const next = new URLSearchParams(current);
-        next.set('customerId', customerId);
-        return next;
-      }, undefined);
+    (customerId: string, replace = false) => {
+      setParams(
+        (current) => {
+          const next = new URLSearchParams(current);
+          next.set('customerId', customerId);
+          return next;
+        },
+        { replace },
+      );
       setMobilePane('thread');
     },
     [setParams],
   );
 
-  /* ---------- 动作收尾 ---------- */
+  useEffect(() => {
+    if (boot !== 'ready') return;
+    if (selectedId && customerMap.has(selectedId)) return;
+    const first = rows[0] ?? allRows[0];
+    if (first) {
+      setParams(
+        (current) => {
+          const next = new URLSearchParams(current);
+          next.set('customerId', first.customer.id);
+          return next;
+        },
+        { replace: true },
+      );
+    }
+  }, [boot, selectedId, customerMap, rows, allRows, setParams]);
+
+  /* ---------- 回调处理 ---------- */
   const handleImported = useCallback(
     (customerId: string, lines: ImportMessageLine[], response: unknown) => {
-      // 优先使用服务端返回的真实写入副本（import-messages data.messages）；缺失时退回本地回声。
       const serverMessages: InboxMessage[] = [];
-      const data = isRecord(response) ? pick(response, 'data') : undefined;
-      for (const raw of asArray(pick(data, 'messages'))) {
+      const payload = isRecord(response) ? pick(response, 'data') : undefined;
+      for (const raw of asArray(pick(payload, 'messages'))) {
         if (!isRecord(raw)) continue;
         serverMessages.push({
           id: asString(raw.id) || `srv-${crypto.randomUUID()}`,
@@ -276,129 +410,124 @@ export function InboxPage() {
     (successText: string) => {
       feedback.success(successText);
       setVerificationRevision((value) => value + 1);
+      setEmailRevision((value) => value + 1);
       void load(true);
     },
     [feedback, load],
   );
 
-  /* ---------- 渲染 ---------- */
+  const handleTranslated = useCallback((customerId: string, items: Array<{ id: string; chineseText: string }>) => {
+    if (!items.length) return;
+    const byId = new Map(items.map((i) => [i.id, i.chineseText]));
+    setData((prev) => {
+      if (!prev) return prev;
+      const list = prev.messagesByCustomer[customerId];
+      if (!list) return prev;
+      return {
+        ...prev,
+        messagesByCustomer: {
+          ...prev.messagesByCustomer,
+          [customerId]: list.map((m) => (byId.has(m.id) ? { ...m, chineseText: byId.get(m.id)! } : m)),
+        },
+      };
+    });
+  }, []);
+
+  const openInlineComposer = useCallback(() => {
+    setComposerExpanded(true);
+  }, []);
+
+  const handleLoadDraftIntoComposer = useCallback((draft: ComposerDraftPayload) => {
+    setComposerExpanded(true);
+    setComposerSeed({ nonce: Date.now(), draft });
+  }, []);
+
+  const handleQuickReply = useCallback((subject: string | null) => {
+    setComposerExpanded(true);
+    setComposerSeed({ nonce: Date.now(), replySubject: subject });
+  }, []);
+
+  const handleQuickAiDraft = useCallback(() => {
+    setComposerExpanded(true);
+    setComposerSeed({ nonce: Date.now(), autoAiDraft: true });
+  }, []);
+
+  const handleQuickTranslateSubmit = useCallback(() => {
+    const trimmed = quickIntent.trim();
+    setComposerExpanded(true);
+    if (trimmed) {
+      setComposerSeed({ nonce: Date.now(), chineseIntent: trimmed, autoTranslateIntent: true });
+      setQuickIntent('');
+    }
+  }, [quickIntent]);
+
+  const handleReconcileConversation = async (customerId: string, state: 'WAITING_CUSTOMER' | 'NEEDS_REPLY') => {
+    setReconciling(true);
+    try {
+      await reconcileConversationState(customerId, state);
+      feedback.success(state === 'WAITING_CUSTOMER' ? '已更新为「等待客户」' : '已更新为「待回复」');
+      refreshAll();
+    } catch (error) {
+      feedback.error(error instanceof Error ? error.message : '更新会话状态失败');
+    } finally {
+      setReconciling(false);
+    }
+  };
+
+  const openNewMailDrawer = () => {
+    const defaultCustomer = selected?.id || allRows[0]?.customer.id || '';
+    setNewMailCustomerId(defaultCustomer);
+    setNewMailOpen(true);
+  };
+
+  /* ---------- 链接构造 ---------- */
+  const scopedSettingsUrl = useMemo(() => {
+    const next = new URLSearchParams({ tab: 'mail' });
+    if (data?.companyId) next.set('company', data.companyId);
+    if (params.get('thread')) next.set('thread', params.get('thread')!);
+    return `/settings?${next.toString()}`;
+  }, [data?.companyId, params]);
+
+  const scopedApprovalsUrl = useMemo(() => {
+    const next = new URLSearchParams({ tab: 'autopilot' });
+    if (data?.companyId) next.set('company', data.companyId);
+    if (params.get('thread')) next.set('thread', params.get('thread')!);
+    return `/settings?${next.toString()}`;
+  }, [data?.companyId, params]);
+
+  const quotationUrlForSelected = useMemo(() => {
+    if (!data?.companyId || !selected) return '/quotation';
+    const next = new URLSearchParams({ company: data.companyId, customerId: selected.id });
+    if (params.get('thread')) next.set('thread', params.get('thread')!);
+    return `/quotation?${next.toString()}`;
+  }, [data?.companyId, selected, params]);
+
+  /* ---------- 视图状态 ---------- */
   const selectedMessages = selected ? messagesFor(selected.id) : [];
-  const readAvailable = Boolean(data?.messageReadAvailable);
 
-  const listPane = (
-    <section className={`inbox-queue${mobilePane === 'list' ? ' inbox-pane-active' : ''}`} aria-label="会话列表">
-      <div className="inbox-queue-tools">
-        <Input.Search
-          allowClear
-          placeholder="搜索客户或最近消息"
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-          aria-label="搜索会话"
-        />
-        <div className="inbox-queue-filters">
-          <Select
-            showSearch
-            allowClear
-            optionFilterProp="label"
-            placeholder="按客户筛选"
-            aria-label="按客户筛选"
-            value={customerFilter || undefined}
-            onChange={(value) => setCustomerFilter(value ?? '')}
-            options={(data?.customers ?? []).map((customer) => ({ value: customer.id, label: customerDisplayName(customer) }))}
-          />
-        </div>
-        <nav className="inbox-views">
-          {VIEW_TABS.map((tab) => (
-            <button
-              key={tab.key}
-              type="button"
-              aria-pressed={view === tab.key}
-              className={view === tab.key ? 'active' : ''}
-              onClick={() => setView(tab.key)}
-            >
-              {tab.label}
-              <small>
-                {
-                  (data?.customers ?? []).filter((customer) =>
-                    matchesView(
-                      customer,
-                      conversationMap.get(customer.id) ?? null,
-                      tab.key,
-                      dueSet,
-                      sequencesByCustomer.get(customer.id)?.status === 'ACTIVE',
-                    ),
-                  ).length
-                }
-              </small>
-            </button>
-          ))}
-        </nav>
-      </div>
-      <ul className="inbox-row-list">
-        {rows.map((row) => (
-          <li key={row.customer.id}>
-            <button
-              type="button"
-              className={`inbox-row${selectedId === row.customer.id ? ' inbox-row-active' : ''}`}
-              onClick={() => chooseCustomer(row.customer.id)}
-            >
-              <span className="inbox-row-head">
-                <strong>{customerDisplayName(row.customer)}</strong>
-                {row.lastMessage || row.conversation?.lastMessageAt ? (
-                  <time>{formatSmartTime(row.lastMessage?.occurredAt || row.conversation?.lastMessageAt || '')}</time>
-                ) : null}
-              </span>
-              <span className="inbox-row-snippet">
-                {row.lastMessage
-                  ? row.lastMessage.chineseText || row.lastMessage.originalText
-                  : row.conversation?.lastMessageAt
-                    ? '点击查看最新往来记录'
-                    : '暂无消息'}
-              </span>
-              <span className="inbox-row-meta">
-                {row.customer.restriction ? (
-                  <Tag>{row.customer.restriction.until ? '暂停联系' : '停止联系'}</Tag>
-                ) : row.conversation?.state ? (
-                  <Tag
-                    color={
-                      row.conversation.state === 'NEEDS_REPLY'
-                        ? 'warning'
-                        : row.conversation.state === 'FOLLOW_UP_DUE'
-                          ? 'error'
-                          : 'default'
-                    }
-                  >
-                    {CONVERSATION_STATE_ZH[row.conversation.state] ?? row.conversation.state}
-                  </Tag>
-                ) : (
-                  <Tag>未开局</Tag>
-                )}
-                {!row.customer.restriction && row.conversation?.state !== 'FOLLOW_UP_DUE' && dueSet.has(row.customer.id) ? (
-                  <Tag color="#96621c">跟进到期</Tag>
-                ) : null}
-                {sequencesByCustomer.get(row.customer.id)?.status === 'ACTIVE' ? (
-                  <Tag color="#2f3e8f">
-                    序列 {sequencesByCustomer.get(row.customer.id)!.currentStep}/{sequencesByCustomer.get(row.customer.id)!.maxSteps}
-                  </Tag>
-                ) : null}
-                {row.channelTypes.length ? <small>{row.channelTypes.map(channelZh).join(' / ')}</small> : null}
-              </span>
-            </button>
-          </li>
-        ))}
-      </ul>
-      {!rows.length && boot === 'ready' ? (
-        <div className="inbox-empty">
-          <InboxOutlined />
-          <p>{search || customerFilter || view !== 'all' ? '当前筛选没有会话' : '还没有客户会话'}</p>
-          <small>客户由萤火助手在获客与名录录入后进入工作区。</small>
-        </div>
-      ) : null}
-    </section>
-  );
+  useEffect(() => {
+    setComposerExpanded(false);
+    setQuickIntent('');
+  }, [selected?.id]);
 
-  const { role } = useWorkspace();
+  useEffect(() => {
+    if (!selected?.id || selectedMessages.length < 2) return;
+    const el = threadScrollRef.current;
+    if (!el) return;
+    requestAnimationFrame(() => {
+      el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    });
+  }, [selected?.id, selectedMessages.length]);
+
   const selectedConversation = selected ? conversationMap.get(selected.id) : undefined;
+  const selectedEmailChannels = selected ? (emailChannelsByCustomer.get(selected.id) ?? []) : [];
+  const selectedPrimaryEmail =
+    selectedEmailChannels.find((c) => ['VERIFIED', 'OPERATOR_CONFIRMED'].includes(c.verificationStatus))?.address ??
+    selectedEmailChannels[0]?.address;
+  const selectedSequence = selected ? sequencesByCustomer.get(selected.id) : undefined;
+  const readAvailable = Boolean(data?.messageReadAvailable);
+  const canWrite = !['VIEWER', 'REVIEWER'].includes(role);
+
   const blocked =
     selected?.status === 'DISQUALIFIED'
       ? '已排除该客户，仅保留往来记录。'
@@ -409,50 +538,214 @@ export function InboxPage() {
         : selected?.status === 'VERIFYING'
           ? '请先核对企业和联系渠道，核验完成后再联系。'
           : '';
-  const guideTask =
-    selectedConversation?.state === 'NEEDS_REPLY'
-      ? 'prepare-reply'
-      : selected?.status === 'READY_FOR_OUTREACH' && !selectedConversation?.lastMessageAt
-        ? 'prepare-outreach'
-        : undefined;
-  const taskLink =
-    selected && data && guideTask && !blocked && !['VIEWER', 'REVIEWER'].includes(role)
-      ? conversationUrl(data.companyId) + '&' + new URLSearchParams({ customer: selected.id, task: guideTask })
-      : undefined;
+
+  const selectedIsExercise = Boolean(selected && (selected.isExercise || selectedPrimaryEmail?.toLowerCase().endsWith('.invalid')));
+  const selectedLastMsg = selectedMessages.at(-1);
+
+  /* ---------- 左栏：清爽邮件列表 ---------- */
+  const listPane = (
+    <section className={`inbox-queue mc-queue${mobilePane === 'list' ? ' inbox-pane-active' : ''}`} aria-label="邮件会话列表">
+      <div className="mc-queue-head">
+        <div className="mc-search-row">
+          <Input
+            allowClear
+            size="small"
+            placeholder="搜索客户、邮箱或内容"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            aria-label="搜索邮件往来"
+          />
+          <button
+            type="button"
+            className={`mc-email-filter-btn ${emailOnly ? 'is-active' : ''}`}
+            aria-pressed={emailOnly}
+            title={emailOnly ? '当前仅看邮件往来，点击查看全部渠道' : '点击仅筛选含邮箱或邮件往来的客户'}
+            onClick={() => setEmailOnly((v) => !v)}
+          >
+            <MailOutlined />
+            <span>仅邮件</span>
+          </button>
+        </div>
+
+        <nav className="mc-folders" aria-label="邮件夹分类">
+          {FOLDER_TABS.map((tab) => (
+            <button
+              key={tab.key}
+              type="button"
+              aria-pressed={folder === tab.key}
+              className={folder === tab.key ? 'is-active' : ''}
+              onClick={() => setFolder(tab.key)}
+            >
+              <span>{tab.label}</span>
+              <small className="mc-tabular">{folderCounts[tab.key]}</small>
+            </button>
+          ))}
+        </nav>
+      </div>
+
+      <ul className="mc-list">
+        {rows.map((row) => {
+          const preview = row.lastMessage ? mailPreviewSnippet(row.lastMessage) : null;
+          const isDemo = Boolean(row.customer.isExercise || row.primaryEmail?.toLowerCase().endsWith('.invalid'));
+          const statusInfo = rowStatusMeta(row.customer, row.conversation, dueSet.has(row.customer.id), row.openDrafts, row.sequence);
+          const snippetLine = preview
+            ? preview.subject
+              ? `${preview.subject} — ${preview.snippet}`
+              : preview.snippet || '（空正文）'
+            : row.conversation?.lastMessageAt
+              ? '点击查看最新往来'
+              : '暂无邮件往来';
+
+          return (
+            <li key={row.customer.id}>
+              <button
+                type="button"
+                className={`mc-row${selectedId === row.customer.id ? ' is-active' : ''}`}
+                onClick={() => chooseCustomer(row.customer.id)}
+              >
+                <div className="mc-row-top">
+                  <span className="mc-row-name">
+                    <strong>{customerDisplayName(row.customer)}</strong>
+                    {isDemo ? <span className="mc-demo-mark">示例</span> : null}
+                  </span>
+                  {row.lastMessage || row.conversation?.lastMessageAt ? (
+                    <time className="mc-row-time mc-tabular">
+                      {formatSmartTime(row.lastMessage?.occurredAt || row.conversation?.lastMessageAt || '')}
+                    </time>
+                  ) : null}
+                </div>
+
+                <p className="mc-row-preview">{snippetLine}</p>
+
+                <div className="mc-row-foot">
+                  <span className={`mc-row-status is-${statusInfo.tone}`}>
+                    <i aria-hidden="true" />
+                    <span>{statusInfo.text}</span>
+                  </span>
+                  <span className="mc-row-right">
+                    {preview?.needsTranslation ? <span className="mc-row-untr">待译</span> : null}
+                    {row.channelTypes.length ? (
+                      <span className="mc-row-ch">{row.channelTypes.slice(0, 2).map(channelZh).join(' / ')}</span>
+                    ) : row.primaryEmail ? (
+                      <span className="mc-row-ch">邮箱</span>
+                    ) : null}
+                  </span>
+                </div>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+
+      {!rows.length && boot === 'ready' ? (
+        <div className="inbox-empty">
+          <InboxOutlined />
+          <p>{search || folder !== 'all' || emailOnly ? '当前筛选暂无往来' : '还没有客户往来'}</p>
+          <small>可通过顶部「同步收件箱」拉取来信，或在对话中寻找潜在买家。</small>
+        </div>
+      ) : null}
+    </section>
+  );
+
+  /* ---------- 中栏：往来阅读 + 底部直写回复 ---------- */
   const threadPane = (
-    <section className={`inbox-thread${mobilePane === 'thread' ? ' inbox-pane-active' : ''}`} aria-label="沟通时间线">
+    <section className={`inbox-thread mc-thread${mobilePane === 'thread' ? ' inbox-pane-active' : ''}`} aria-label="邮件往来与回复">
       {selected ? (
         <>
-          <header className="inbox-thread-head">
-            <div>
-              <h2>{customerDisplayName(selected)}</h2>
-              <p>{[selected.countryCode, selected.buyerType].filter(Boolean).join(' · ') || '客户档案'}</p>
-            </div>
-            <div className="rg-action-bar">
-              {data && ['OWNER', 'ADMIN', 'OPERATOR'].includes(role) && selected.status !== 'DISQUALIFIED' && (
-                <ContactPreference key={selected.id} companyId={data.companyId} customer={selected} onChange={refreshEmail} />
-              )}
-              {taskLink ? (
-                <Link to={taskLink} className="rg-btn rg-btn-primary">
-                  {guideTask === 'prepare-reply' ? '准备回复' : '准备联系草稿'}
-                </Link>
-              ) : null}
-            </div>
-          </header>
-          <div className="inbox-thread-scroll">
-            {!blocked && selectedConversation?.state === 'CHECK_HISTORY' && (
-              <div className="inbox-queue-tools">最新消息和原会话状态不一致，请核对谁最后回复、是否已在站外联系，再决定下一步。</div>
-            )}
-            {blocked && (
-              <div className="inbox-queue-tools">
-                {blocked}
-                {selected.status === 'VERIFYING' && !['VIEWER', 'REVIEWER'].includes(role) && (
-                  <button className="rg-btn" onClick={() => setMobilePane('ops')}>
-                    查看客户核验
+          <header className="mc-thread-head">
+            <div className="mc-thread-customer">
+              <div className="mc-thread-customer-title">
+                <h2>{customerDisplayName(selected)}</h2>
+                {selectedIsExercise ? <span className="mc-demo-mark">演练示例</span> : null}
+                {selectedPrimaryEmail ? (
+                  <span className="mc-head-email" title={selectedPrimaryEmail}>
+                    {selectedPrimaryEmail}
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    className="inbox-text-action"
+                    onClick={() => {
+                      setChannelTargetId(selected.id);
+                      setChannelOpen(true);
+                    }}
+                  >
+                    + 登记邮箱
                   </button>
                 )}
               </div>
-            )}
+              <p className="mc-head-sub">
+                {[
+                  selected.countryCode,
+                  selected.buyerType,
+                  selectedSequence?.status === 'ACTIVE' ? `托管序列第 ${selectedSequence.currentStep}/${selectedSequence.maxSteps} 步` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ') || '客户档案'}
+              </p>
+            </div>
+
+            <div className="mc-head-actions">
+              {data && canWrite && selected.status !== 'DISQUALIFIED' ? (
+                <ContactPreference key={selected.id} companyId={data.companyId} customer={selected} onChange={refreshAll} />
+              ) : null}
+              <Link to={quotationUrlForSelected} className="rg-btn rg-btn-sm">
+                <FileTextOutlined /> 报价
+              </Link>
+              <button
+                type="button"
+                className="mc-icon-toggle"
+                title={railVisible ? '收起右侧客户栏（拓宽阅读与写信区）' : '展开右侧客户栏'}
+                aria-pressed={railVisible}
+                onClick={() => setRailVisible((v) => !v)}
+              >
+                {railVisible ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+              </button>
+            </div>
+          </header>
+
+          <div ref={threadScrollRef} className="inbox-thread-scroll mc-thread-scroll">
+            {!blocked && selectedConversation?.state === 'CHECK_HISTORY' ? (
+              <section className="mc-reconcile-card" role="status">
+                <div className="mc-reconcile-text">
+                  <strong>会话状态待核对</strong>
+                  <span>最新记录为「{selectedLastMsg?.direction === 'OUTBOUND' ? '我方发出' : '客户发来'}」，核对后可一键确认：</span>
+                </div>
+                {canWrite ? (
+                  <div className="mc-reconcile-actions">
+                    <Button
+                      size="small"
+                      type={selectedLastMsg?.direction === 'OUTBOUND' ? 'primary' : 'default'}
+                      icon={<CheckCircleOutlined />}
+                      loading={reconciling}
+                      onClick={() => void handleReconcileConversation(selected.id, 'WAITING_CUSTOMER')}
+                    >
+                      等待客户
+                    </Button>
+                    <Button
+                      size="small"
+                      type={selectedLastMsg?.direction === 'INBOUND' ? 'primary' : 'default'}
+                      loading={reconciling}
+                      onClick={() => void handleReconcileConversation(selected.id, 'NEEDS_REPLY')}
+                    >
+                      仍需回复
+                    </Button>
+                  </div>
+                ) : null}
+              </section>
+            ) : null}
+
+            {blocked ? (
+              <div className="mc-reconcile-card is-blocked">
+                <span>{blocked}</span>
+                {selected.status === 'VERIFYING' && canWrite ? (
+                  <button type="button" className="rg-btn rg-btn-sm" onClick={() => setMobilePane('ops')}>
+                    查看核验
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+
             {!blocked &&
               data?.followUps
                 .filter(
@@ -464,10 +757,12 @@ export function InboxPage() {
                 )
                 .sort((a, b) => Date.parse(a.dueAt) - Date.parse(b.dueAt))
                 .map((plan) => (
-                  <section key={plan.id} className="inbox-queue-tools">
-                    <strong>到期跟进</strong> · {plan.recommendedAction || '核对上次沟通'} · {new Date(plan.dueAt).toLocaleString('zh-CN')}
+                  <section key={plan.id} className="mc-followup-strip">
+                    <strong>到期跟进</strong> · {plan.recommendedAction || '核对上次沟通'} ·{' '}
+                    <span className="mc-tabular">{new Date(plan.dueAt).toLocaleString('zh-CN')}</span>
                   </section>
                 ))}
+
             {!blocked &&
               data?.opportunities
                 ?.filter((o) => o.customerId === selected.id && ['ACTIVE', 'ON_HOLD'].includes(o.status))
@@ -475,13 +770,15 @@ export function InboxPage() {
                   a.id === params.get('opportunityId') ? -1 : b.id === params.get('opportunityId') ? 1 : a.date.localeCompare(b.date),
                 )
                 .map((o) => (
-                  <section key={o.id} className="inbox-queue-tools">
-                    <strong>{o.title}</strong>
+                  <section key={o.id} className="mc-opp-strip">
                     <div>
-                      {o.action} · {o.date && new Date(o.date).toLocaleString('zh-CN')} · {memberNameOf(data.members, o.owner)}
+                      <strong>{o.title}</strong>
+                      <div className="mc-opp-meta">
+                        {o.action} · {o.date && new Date(o.date).toLocaleString('zh-CN')} · {memberNameOf(data.members, o.owner)}
+                      </div>
                     </div>
                     <Link
-                      className="rg-btn"
+                      className="rg-btn rg-btn-sm"
                       to={
                         '/quotation?' +
                         new URLSearchParams({
@@ -496,69 +793,154 @@ export function InboxPage() {
                     </Link>
                   </section>
                 ))}
+
             <Timeline
               key={`timeline-${selected.id}`}
               messages={selectedMessages}
               total={conversationMap.get(selected.id)?.messageCount ?? 0}
               customerId={selected.id}
+              customerName={customerDisplayName(selected)}
+              customerEmail={selectedPrimaryEmail}
+              senderEmail={mailStatus?.mailbox.senderEmail}
               readAvailable={readAvailable}
               probing={false}
+              canTranslate={canWrite}
+              onTranslated={(items) => handleTranslated(selected.id, items)}
+              onQuickReply={canWrite && !blocked ? handleQuickReply : undefined}
             />
+
             <InboxReplyDrafts
-              blocked={!!blocked}
+              blocked={Boolean(blocked)}
               key={`drafts-${selected.id}`}
               customerId={selected.id}
               revision={emailRevision}
-              onChanged={refreshEmail}
+              onChanged={refreshAll}
+              onLoadIntoComposer={canWrite ? handleLoadDraftIntoComposer : undefined}
             />
           </div>
+
+          {data && canWrite ? (
+            <div className={`mc-composer-dock ${composerExpanded ? 'is-expanded' : 'is-collapsed'}`}>
+              {composerExpanded ? (
+                <MailComposer
+                  companyId={data.companyId}
+                  customer={selected}
+                  hasHistory={selectedMessages.length > 0}
+                  emailChannels={selectedEmailChannels}
+                  mailbox={mailStatus?.mailbox ?? null}
+                  attachableSources={mailStatus?.attachableSources ?? []}
+                  quotes={mailStatus?.quotes ?? []}
+                  scopedSettingsUrl={scopedSettingsUrl}
+                  blocked={Boolean(blocked)}
+                  isExercise={selectedIsExercise}
+                  externalSeed={composerSeed}
+                  onCollapse={() => setComposerExpanded(false)}
+                  onRegisterEmail={() => {
+                    setChannelTargetId(selected.id);
+                    setChannelOpen(true);
+                  }}
+                  onSentOrSaved={() => refreshAll()}
+                />
+              ) : (
+                <div className="mc-quick-reply">
+                  <Input
+                    size="small"
+                    bordered={false}
+                    className="mc-quick-input"
+                    disabled={Boolean(blocked)}
+                    value={quickIntent}
+                    onChange={(e) => setQuickIntent(e.target.value)}
+                    onKeyDown={(e) => {
+                      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !blocked) {
+                        e.preventDefault();
+                        handleQuickTranslateSubmit();
+                      }
+                    }}
+                    placeholder={
+                      blocked ? '当前客户受限，暂不可写信' : `直接输入中文给 ${customerDisplayName(selected)} 回信，按 ⌘+Enter 一键转外语…`
+                    }
+                  />
+                  <div className="mc-quick-actions">
+                    {quickIntent.trim() ? (
+                      <Button
+                        size="small"
+                        type="primary"
+                        icon={<TranslationOutlined />}
+                        disabled={Boolean(blocked)}
+                        onClick={handleQuickTranslateSubmit}
+                      >
+                        AI 转外语
+                      </Button>
+                    ) : (
+                      <Button size="small" icon={<ThunderboltOutlined />} disabled={Boolean(blocked)} onClick={handleQuickAiDraft}>
+                        {selectedMessages.length > 0 ? 'AI 拟回复' : 'AI 拟开发信'}
+                      </Button>
+                    )}
+                    <Button size="small" type="text" icon={<UpOutlined />} disabled={Boolean(blocked)} onClick={openInlineComposer}>
+                      展开
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : null}
         </>
       ) : (
         <div className="inbox-empty inbox-thread-empty">
           <InboxOutlined />
-          <p>从左侧选择一位客户查看沟通时间线</p>
-          <small>时间线展示中英文对照、方向、渠道与时间。</small>
+          <p>暂无客户往来记录</p>
+          <small>可通过顶部「写新邮件」或前往对话寻找潜在买家后开始沟通。</small>
         </div>
       )}
     </section>
   );
 
-  const opsPane = selected ? (
-    <div className={`inbox-ops-wrap${mobilePane === 'ops' ? ' inbox-pane-active' : ''}`}>
-      <OpsPanel
-        companyId={data?.companyId}
-        customer={selected}
-        members={data?.members ?? []}
-        ownerName={memberNameOf(data?.members ?? [], selected.ownerUserId)}
-        onImport={() => {
-          setImportFocusShot(false);
-          setImportOpen(true);
-        }}
-        onScreenshot={() => {
-          setImportFocusShot(true);
-          setImportOpen(true);
-        }}
-        onRegisterChannel={() => setChannelOpen(true)}
-        onAddMemory={() => setMemoryOpen(true)}
-        onEditCustomer={() => setEditOpen(true)}
-        verificationRevision={verificationRevision}
-        onVerificationReady={() => {
-          handleActionSaved('客户已通过核验，可以准备联系草稿');
-          setMobilePane('thread');
-        }}
-      />
-    </div>
-  ) : null;
+  /* ---------- 右栏：客户速览 / AI 档案双 Tab ---------- */
+  const opsPane =
+    selected && (railVisible || mobilePane === 'ops') ? (
+      <div className={`inbox-ops-wrap mc-rail-wrap${mobilePane === 'ops' ? ' inbox-pane-active' : ''}`}>
+        <OpsPanel
+          companyId={data?.companyId}
+          customer={selected}
+          members={data?.members ?? []}
+          ownerName={memberNameOf(data?.members ?? [], selected.ownerUserId)}
+          emailChannels={selectedEmailChannels}
+          sequence={selectedSequence}
+          quotationUrl={quotationUrlForSelected}
+          onImport={() => {
+            setImportFocusShot(false);
+            setImportOpen(true);
+          }}
+          onScreenshot={() => {
+            setImportFocusShot(true);
+            setImportOpen(true);
+          }}
+          onRegisterChannel={() => {
+            setChannelTargetId(selected.id);
+            setChannelOpen(true);
+          }}
+          onAddMemory={() => setMemoryOpen(true)}
+          onEditCustomer={() => setEditOpen(true)}
+          onSequenceChanged={refreshAll}
+          verificationRevision={verificationRevision}
+          onVerificationReady={() => {
+            handleActionSaved('客户已通过核验，可以开始邮件触达');
+            setMobilePane('thread');
+          }}
+        />
+      </div>
+    ) : null;
+
+  const newMailCustomer = newMailCustomerId ? (customerMap.get(newMailCustomerId) ?? null) : null;
 
   return (
     <PageShell
       page={selected ? { page: 'inbox', customerId: selected.id } : undefined}
-      title="客户与询盘"
-      subtitle="集中查看高意向询盘、托管多步序列进度、沟通时间线与报价直达。"
+      title="邮件中心"
       wide
       fixedViewport
       actions={
-        <button type="button" className="rg-btn rg-btn-sm" onClick={() => void load(true)} disabled={refreshing || boot === 'loading'}>
+        <button type="button" className="rg-btn rg-btn-sm" onClick={() => refreshAll()} disabled={refreshing || boot === 'loading'}>
           <ReloadOutlined spin={refreshing} /> 刷新
         </button>
       }
@@ -575,22 +957,33 @@ export function InboxPage() {
         <div className="page-error">
           <InboxOutlined />
           <p>{bootError}</p>
-          <small>统一会话依附于企业工作区。</small>
+          <small>邮件中心依附于企业工作区。</small>
           <Link to={conversationUrl(companyParam)} className="rg-btn rg-btn-sm">
             返回对话
           </Link>
         </div>
       ) : null}
-      {data?.companyId ? <InboxEmailControls key={data.companyId} companyId={data.companyId} onChanged={refreshEmail} /> : null}
 
-      {boot === 'ready' ? (
+      {boot === 'ready' && data?.companyId ? (
         <>
-          <nav className="inbox-mobile-tabs" aria-label="会话页分区切换">
+          <MailCenterBar
+            companyId={data.companyId}
+            status={mailStatus}
+            loadingStatus={loadingMailStatus}
+            customers={data.customers}
+            scopedSettingsUrl={scopedSettingsUrl}
+            scopedApprovalsUrl={scopedApprovalsUrl}
+            onComposeNew={openNewMailDrawer}
+            onSynced={refreshAll}
+            onClaimedCustomer={(cid) => chooseCustomer(cid)}
+          />
+
+          <nav className="inbox-mobile-tabs" aria-label="邮件中心分区切换">
             {(
               [
-                ['list', '会话列表'],
-                ['thread', '时间线'],
-                ['ops', '客户操作'],
+                ['list', '列表'],
+                ['thread', '邮件往来'],
+                ['ops', '客户档案'],
               ] as const
             ).map(([pane, label]) => (
               <button
@@ -604,7 +997,8 @@ export function InboxPage() {
               </button>
             ))}
           </nav>
-          <div className={`inbox-layout${selected ? '' : ' inbox-layout-idle'}`}>
+
+          <div className={`inbox-layout mc-workbench${selected ? '' : ' inbox-layout-idle'}${!railVisible ? ' is-rail-collapsed' : ''}`}>
             {listPane}
             {threadPane}
             {opsPane}
@@ -624,8 +1018,11 @@ export function InboxPage() {
           />
           <ChannelDialog
             open={channelOpen}
-            customer={selected}
-            onClose={() => setChannelOpen(false)}
+            customer={(channelTargetId ? customerMap.get(channelTargetId) : null) ?? selected}
+            onClose={() => {
+              setChannelOpen(false);
+              setChannelTargetId('');
+            }}
             onSaved={() => handleActionSaved('联系渠道已保存')}
           />
           <MemoryDialog
@@ -644,6 +1041,69 @@ export function InboxPage() {
           />
         </>
       ) : null}
+
+      <Drawer title="写新邮件" open={newMailOpen} onClose={() => setNewMailOpen(false)} width={680} destroyOnClose>
+        <div className="mc-new-mail-drawer">
+          <div className="mc-new-mail-picker">
+            <label>选择收件客户</label>
+            <Select
+              showSearch
+              optionFilterProp="label"
+              placeholder="从企业客户工作库选择收件客户"
+              style={{ width: '100%' }}
+              value={newMailCustomerId || undefined}
+              onChange={setNewMailCustomerId}
+              options={(data?.customers ?? []).map((c) => {
+                const em = emailChannelsByCustomer
+                  .get(c.id)
+                  ?.find((ch) => ['VERIFIED', 'OPERATOR_CONFIRMED'].includes(ch.verificationStatus))?.address;
+                return {
+                  value: c.id,
+                  label: `${c.legalName}${c.countryCode ? ` (${c.countryCode})` : ''}${em ? ` · ${em}` : ' · 未登记邮箱'}`,
+                };
+              })}
+            />
+          </div>
+
+          {data && newMailCustomer ? (
+            <MailComposer
+              variant="drawer"
+              companyId={data.companyId}
+              customer={newMailCustomer}
+              hasHistory={messagesFor(newMailCustomer.id).length > 0}
+              emailChannels={emailChannelsByCustomer.get(newMailCustomer.id) ?? []}
+              mailbox={mailStatus?.mailbox ?? null}
+              attachableSources={mailStatus?.attachableSources ?? []}
+              quotes={mailStatus?.quotes ?? []}
+              scopedSettingsUrl={scopedSettingsUrl}
+              blocked={
+                newMailCustomer.status === 'DISQUALIFIED' || Boolean(newMailCustomer.restriction) || newMailCustomer.status === 'VERIFYING'
+              }
+              isExercise={Boolean(
+                newMailCustomer.isExercise ||
+                  emailChannelsByCustomer.get(newMailCustomer.id)?.some((ch) => ch.address.toLowerCase().endsWith('.invalid')),
+              )}
+              onRegisterEmail={() => {
+                setChannelTargetId(newMailCustomer.id);
+                setChannelOpen(true);
+              }}
+              onSentOrSaved={({ sent }) => {
+                refreshAll();
+                if (sent) {
+                  chooseCustomer(newMailCustomer.id);
+                  setNewMailOpen(false);
+                }
+              }}
+            />
+          ) : (
+            <div className="inbox-empty">
+              <p>请先选择一位客户，或先在对话中查找并入库潜在买家。</p>
+            </div>
+          )}
+        </div>
+      </Drawer>
     </PageShell>
   );
 }
+
+export { EditOutlined };

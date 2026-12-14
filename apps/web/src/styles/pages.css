@@ -2036,9 +2036,9 @@
   flex: none;
 }
 .inbox-thread-scroll {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 12px;
-  align-content: start;
   min-width: 0;
 }
 .inbox-ops-actions-extra {
@@ -2128,12 +2128,14 @@
 }
 
 .inbox-timeline {
-  display: grid;
+  display: flex;
+  flex-direction: column;
+  flex: none;
   gap: 0;
   background: var(--surface-raised);
   border: 1px solid var(--line-soft);
   border-radius: 2px;
-  overflow: hidden;
+  overflow: visible;
 }
 .inbox-timeline-tools {
   display: flex;
@@ -2328,11 +2330,20 @@
 /* ----- 右栏：客户操作面板 ----- */
 .inbox-ops-wrap {
   min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
 }
 .inbox-ops {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   align-content: start;
+  min-width: 0;
+  max-width: 100%;
+}
+.inbox-ops > * {
+  min-width: 0;
+  max-width: 100%;
 }
 .inbox-ops-card {
   padding: 14px 16px;
@@ -2340,7 +2351,10 @@
   border: 1px solid var(--line-soft);
   border-radius: 2px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
+  min-width: 0;
+  max-width: 100%;
 }
 .inbox-ops-card h3 {
   margin: 0;

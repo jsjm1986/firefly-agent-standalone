@@ -21,6 +21,7 @@ import {
 } from '@firefly/shared';
 import {
   computeTradeCapabilityAssessment,
+  inferAssessmentRegionScope,
   summarizeTradeAssessment,
   type AssessmentContextInput,
   type LlmAssessmentOverlay,
@@ -241,13 +242,13 @@ async function runLlmEvidenceAnalysis(
 ): Promise<{ overlay: LlmAssessmentOverlay; provider: string; model: string } | null> {
   if (!deps.chatProvider || deps.env.MODEL_PROVIDER === 'fake' || deps.chatProvider instanceof FakeChatProvider) return null;
 
-  const perSourceBudget = Math.max(800, Math.min(4500, Math.floor(24_000 / Math.max(1, context.sources.length))));
-  const sourceSnippets = context.sources.slice(0, 12).map((s) => ({
+  const perSourceBudget = Math.max(1500, Math.min(8000, Math.floor(60_000 / Math.max(1, context.sources.length))));
+  const sourceSnippets = context.sources.slice(0, 20).map((s) => ({
     title: s.title,
     kind: s.kind,
     excerpt: s.extractedText.slice(0, perSourceBudget),
   }));
-  const claimsList = context.claims.slice(0, 60).map((c) => ({
+  const claimsList = context.claims.slice(0, 120).map((c) => ({
     category: c.category,
     product: c.product ?? null,
     status: c.status,
@@ -256,9 +257,12 @@ async function runLlmEvidenceAnalysis(
   }));
 
   const indicatorGuide = ASSESSMENT_INDICATOR_CATALOG.map((m) => `${m.code}（${m.label}）：${m.description}`).join('\n');
+  const region = inferAssessmentRegionScope(context);
 
   const systemPrompt = [
-    '你是四川省经信厅与商务厅「工业企业外贸能力诊断评估」首席评估专家。',
+    region.scope === 'SICHUAN'
+      ? '你是四川省经信厅与商务厅「工业企业外贸能力诊断评估」首席评估专家。'
+      : '你是「全国工业企业外贸能力诊断评估（六力模型）」首席评估专家。严禁对非四川企业硬套四川地方文件（如川商发、成都海关、四川省商务厅等）。',
     '请严格基于提供的企业全部资料库文本、企业画像主张、系统业务事实与企业补充快答，逐项评估 24 项二级指标。',
     '硬性纪律：',
     '1. 绝不臆测资料中不存在的认证、专利、海外客户、出口实绩、财务或产能数据；',
@@ -272,7 +276,7 @@ async function runLlmEvidenceAnalysis(
   const userPayload = {
     company: context.company,
     supplement: context.supplement,
-    profileSummary: context.profile ? JSON.stringify(context.profile).slice(0, 4000) : null,
+    profileSummary: context.profile ? JSON.stringify(context.profile).slice(0, 16_000) : null,
     claims: claimsList,
     sources: sourceSnippets,
     workspaceFacts: {

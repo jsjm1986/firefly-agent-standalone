@@ -1303,6 +1303,17 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
           aiSearchCtx,
         };
       });
+      const loadedAiSearchCtx = loaded.aiSearchCtx ?? {
+        aiDirectivesText: '',
+        hsCodes: [],
+        cpvCodes: [],
+        localKeywords: [],
+        negativeKeywords: [],
+        excludedBuyerTypes: [],
+        targetBuyerRoles: [],
+        playbooks: [],
+        productSpec: null,
+      };
       const checkSelection = async () => {
         if (input.planActivation) await checkPlan(repository, p, input.companyId, input.targetMarketId!, input.planActivation);
         const current = await matchingTarget(repository, p, input.companyId, {
@@ -1331,7 +1342,7 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
         const buyerTypeStr = String(lead.buyerType ?? '');
         const haystack = `${String(lead.legalName ?? '')} ${buyerTypeStr}`.toLowerCase();
         if (
-          loaded.aiSearchCtx.excludedBuyerTypes.some((type) => {
+          loadedAiSearchCtx.excludedBuyerTypes.some((type) => {
             const clean = type.trim();
             if (!clean) return false;
             return (
@@ -1342,7 +1353,7 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
           return false;
         }
         if (
-          loaded.aiSearchCtx.negativeKeywords.some((kw) => {
+          loadedAiSearchCtx.negativeKeywords.some((kw) => {
             const clean = kw.trim();
             return clean.length >= 2 && clean.length <= 40 && haystack.includes(clean.toLowerCase());
           })
@@ -1442,23 +1453,23 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
       const targetCountry = strArr(criteria['countries'])[0]!;
       const globalPlanInput: GlobalDiscoveryPlanInput = {
         productName: scopeText(criteria['product']) || '主营产品',
-        ...(loaded.aiSearchCtx.productSpec?.offeringMode ? { offeringMode: loaded.aiSearchCtx.productSpec.offeringMode } : {}),
-        ...(loaded.aiSearchCtx.productSpec?.industryLabel || loaded.company.industry
-          ? { industryLabel: loaded.aiSearchCtx.productSpec?.industryLabel || loaded.company.industry }
+        ...(loadedAiSearchCtx.productSpec?.offeringMode ? { offeringMode: loadedAiSearchCtx.productSpec.offeringMode } : {}),
+        ...(loadedAiSearchCtx.productSpec?.industryLabel || loaded.company.industry
+          ? { industryLabel: loadedAiSearchCtx.productSpec?.industryLabel || loaded.company.industry }
           : {}),
         countryCode: targetCountry,
         buyerSegments: strArr(criteria['buyerSegments']),
-        targetBuyerRoles: loaded.aiSearchCtx.targetBuyerRoles,
-        englishNames: loaded.aiSearchCtx.productSpec?.searchPack.englishNames ?? [],
-        positiveKeywords: loaded.aiSearchCtx.productSpec?.searchPack.positiveKeywords ?? [],
+        targetBuyerRoles: loadedAiSearchCtx.targetBuyerRoles,
+        englishNames: loadedAiSearchCtx.productSpec?.searchPack.englishNames ?? [],
+        positiveKeywords: loadedAiSearchCtx.productSpec?.searchPack.positiveKeywords ?? [],
         localKeywords: [
-          ...loaded.aiSearchCtx.localKeywords,
+          ...loadedAiSearchCtx.localKeywords,
           ...(scopeText(criteria['procurementKeyword']) ? [scopeText(criteria['procurementKeyword'])] : []),
         ],
-        negativeKeywords: loaded.aiSearchCtx.negativeKeywords,
-        excludedBuyerTypes: loaded.aiSearchCtx.excludedBuyerTypes,
-        hsCodes: [...(scopeText(criteria['hsCode']) ? [scopeText(criteria['hsCode'])] : []), ...loaded.aiSearchCtx.hsCodes],
-        cpvCodes: [...(scopeText(criteria['cpvCode']) ? [scopeText(criteria['cpvCode'])] : []), ...loaded.aiSearchCtx.cpvCodes],
+        negativeKeywords: loadedAiSearchCtx.negativeKeywords,
+        excludedBuyerTypes: loadedAiSearchCtx.excludedBuyerTypes,
+        hsCodes: [...(scopeText(criteria['hsCode']) ? [scopeText(criteria['hsCode'])] : []), ...loadedAiSearchCtx.hsCodes],
+        cpvCodes: [...(scopeText(criteria['cpvCode']) ? [scopeText(criteria['cpvCode'])] : []), ...loadedAiSearchCtx.cpvCodes],
         applications: strArr(criteria['applications']),
       };
       const globalPlan: GlobalDiscoveryPlan = buildGlobalDiscoveryPlan(globalPlanInput);
@@ -1492,7 +1503,7 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
               ...obj(criteria['procurementKeywords']),
             },
           },
-          loaded.aiSearchCtx,
+          loadedAiSearchCtx,
         );
         const fresh = await lookupProcurement(scope, [targetCountry]);
         const baseline = await watchedNotices(repository, p, input.companyId, loaded.market, targetCountry);
@@ -1632,7 +1643,7 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
         }
         let discovery;
         let sourceWarning: string | undefined;
-        const aiSearchCtx = loaded.aiSearchCtx;
+        const aiSearchCtx = loadedAiSearchCtx;
         const enrichedCriteria = {
           ...criteria,
           ...(!criteria['cpvCode'] && aiSearchCtx.cpvCodes[0] ? { cpvCode: aiSearchCtx.cpvCodes[0] } : {}),
@@ -1715,10 +1726,10 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
             try {
               const enrichedSupplementCriteria = {
                 ...criteria,
-                ...(!criteria['cpvCode'] && loaded.aiSearchCtx.cpvCodes[0] ? { cpvCode: loaded.aiSearchCtx.cpvCodes[0] } : {}),
-                ...(loaded.aiSearchCtx.negativeKeywords.length ? { negativeKeywords: loaded.aiSearchCtx.negativeKeywords } : {}),
-                ...(loaded.aiSearchCtx.excludedBuyerTypes.length ? { excludedBuyerTypes: loaded.aiSearchCtx.excludedBuyerTypes } : {}),
-                ...(loaded.aiSearchCtx.aiDirectivesText ? { aiDirectives: loaded.aiSearchCtx.aiDirectivesText } : {}),
+                ...(!criteria['cpvCode'] && loadedAiSearchCtx.cpvCodes[0] ? { cpvCode: loadedAiSearchCtx.cpvCodes[0] } : {}),
+                ...(loadedAiSearchCtx.negativeKeywords.length ? { negativeKeywords: loadedAiSearchCtx.negativeKeywords } : {}),
+                ...(loadedAiSearchCtx.excludedBuyerTypes.length ? { excludedBuyerTypes: loadedAiSearchCtx.excludedBuyerTypes } : {}),
+                ...(loadedAiSearchCtx.aiDirectivesText ? { aiDirectives: loadedAiSearchCtx.aiDirectivesText } : {}),
                 globalDiscoveryPlan: compactGlobalPlan,
               };
               const result = await gateway.discoverBuyers({

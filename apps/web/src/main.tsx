@@ -22,6 +22,7 @@ import './styles/shell.css';
 import './styles/pages.css';
 import './styles/autopilot.css';
 import './styles/assessment.css';
+import './styles/mail-center.css';
 
 function readInvitation(): string | null {
   return new URLSearchParams(window.location.hash.slice(1)).get('invite') || null;

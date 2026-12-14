@@ -24,10 +24,11 @@ function emptyItem(): PriceCatalogItem {
     moq: 100,
     leadTime: '25-30 days after deposit',
     paymentTerms: '30% T/T deposit, 70% before shipment',
-    unitsPerPackage: 10,
-    packageGrossKg: '20',
-    packageNetKg: '18',
-    packageCbm: '0.06',
+    unitsPerPackage: 1,
+    packageGrossKg: '',
+    packageNetKg: '',
+    packageCbm: '',
+    packagingConfirmed: false,
     loadingPort: 'Shanghai',
     attachmentSourceIds: [],
   };
@@ -75,14 +76,18 @@ export function PriceCatalogPanel({ companyId, canWrite }: { companyId: string; 
         message.warning(`「${row.productName}」建议毛利率须在 0–94% 之间`);
         return;
       }
+      const gross = String(row.packageGrossKg ?? '').trim();
+      const net = String(row.packageNetKg ?? '').trim();
+      const cbm = String(row.packageCbm ?? '').trim();
       if (
-        !/^\d+(\.\d{1,4})?$/.test(String(row.packageGrossKg).trim()) ||
-        !/^\d+(\.\d{1,4})?$/.test(String(row.packageNetKg).trim()) ||
-        !/^\d+(\.\d{1,6})?$/.test(String(row.packageCbm).trim())
+        (gross && !/^\d+(\.\d{1,4})?$/.test(gross)) ||
+        (net && !/^\d+(\.\d{1,4})?$/.test(net)) ||
+        (cbm && !/^\d+(\.\d{1,6})?$/.test(cbm))
       ) {
         message.warning(`「${row.productName}」箱规毛重、净重或体积格式无效`);
         return;
       }
+      row.packagingConfirmed = Boolean(gross && cbm);
     }
     setBusy(true);
     try {

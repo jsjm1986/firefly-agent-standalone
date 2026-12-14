@@ -23,8 +23,16 @@ export const marketResearchScope = z.looseObject({
     .describe('使用 enterprise_brief.products 中原样的 name。用途放入 applications，不要把说明拼入名称。'),
   hsCode: z
     .string()
-    .regex(/^\d{6}$/, '请输入六位 HS 税号')
-    .optional(),
+    .optional()
+    .transform((raw) => {
+      if (raw === undefined) return undefined;
+      const trimmed = raw.trim();
+      if (!trimmed) return undefined;
+      const digits = trimmed.replace(/[^0-9]/g, '');
+      if (digits.length >= 6 && digits.length <= 10) return digits.slice(0, 6);
+      return trimmed;
+    })
+    .refine((val) => val === undefined || /^\d{6}$/.test(val), '请输入六位 HS 税号'),
   sourceMode: z.enum(['official', 'archive', 'live', 'procurement']).optional(),
   studyPeriod: z.string().max(40).optional(),
   countries: marketNames.optional().describe('限定市场的国家/地区，优先使用两位代码，例如 ["BR"]。也接受目录中的中文或英文国名。'),

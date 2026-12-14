@@ -43,12 +43,32 @@ export function ProfileClarificationBlock({ runId }: { runId: string }) {
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
+    let cleanupVis: (() => void) | undefined;
+    let polls = 0;
     async function load() {
       try {
         const next = await apiRequest<Task>(endpoint, { signal: controller.signal });
         if (controller.signal.aborted) return;
         setTask(next);
-        if (!terminal(next.status)) timer = setTimeout(() => void load(), next.status === 'waiting' ? 3000 : 900);
+        polls += 1;
+        if (!terminal(next.status)) {
+          const delay = next.status === 'waiting' ? 4000 : Math.min(3000, 1500 + polls * 250);
+          timer = setTimeout(() => {
+            if (controller.signal.aborted) return;
+            if (!document.hidden) void load();
+            else {
+              const onVis = () => {
+                if (!document.hidden) {
+                  document.removeEventListener('visibilitychange', onVis);
+                  cleanupVis = undefined;
+                  if (!controller.signal.aborted) void load();
+                }
+              };
+              document.addEventListener('visibilitychange', onVis);
+              cleanupVis = () => document.removeEventListener('visibilitychange', onVis);
+            }
+          }, delay);
+        }
       } catch (cause) {
         if (controller.signal.aborted) return;
         setError(cause instanceof Error ? cause.message : '无法读取画像澄清');
@@ -58,6 +78,7 @@ export function ProfileClarificationBlock({ runId }: { runId: string }) {
     return () => {
       controller.abort();
       clearTimeout(timer);
+      cleanupVis?.();
     };
   }, [endpoint, refresh]);
 

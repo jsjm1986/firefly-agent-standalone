@@ -231,7 +231,7 @@ function ToolGroup({ items }: { items: ToolItem[] }) {
   );
 }
 
-function ErrorCard({ item }: { item: Extract<StreamItem, { kind: 'error' }> }) {
+function ErrorCard({ item, onRetry }: { item: Extract<StreamItem, { kind: 'error' }>; onRetry?: () => void }) {
   return (
     <section className="stream-error-note" aria-label="执行出现问题">
       <div className="stream-error-note-head">
@@ -239,7 +239,14 @@ function ErrorCard({ item }: { item: Extract<StreamItem, { kind: 'error' }> }) {
         {item.code ? <code>{item.code}</code> : null}
       </div>
       <p>{item.message || '模型服务暂时不可用，任务没有继续执行。'}</p>
-      <small>可以在对话中要求重试，或换个说法继续。</small>
+      <div className="stream-error-note-foot">
+        <small>可点击一键重试，或在下方换个说法继续。</small>
+        {onRetry ? (
+          <button type="button" className="rg-btn rg-btn-sm" onClick={onRetry}>
+            重试上一条
+          </button>
+        ) : null}
+      </div>
     </section>
   );
 }
@@ -384,6 +391,7 @@ export function MessageStream({
   dispatchAction,
   onApprovalDecided,
   onQuickPrompt,
+  onRetryLast,
   welcome,
 }: {
   items: StreamItem[];
@@ -391,6 +399,7 @@ export function MessageStream({
   dispatchAction: UiActionDispatcher;
   onApprovalDecided: (approvalId: string, decision: 'approved' | 'rejected') => void;
   onQuickPrompt?: (prompt: string) => void;
+  onRetryLast?: () => void;
   welcome?: WelcomeDossierProps;
 }) {
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -575,7 +584,7 @@ export function MessageStream({
         );
       case 'approval':
         return (
-          <div className="stream-approval" id={'conversation-task-' + entry.approvalId} tabIndex={-1}>
+          <div className="stream-approval" id={'conversation-task-' + entry.approvalId} data-focus-id={entry.approvalId} tabIndex={-1}>
             <ApprovalCardView
               approvalId={entry.approvalId}
               tool={entry.tool}
@@ -600,7 +609,7 @@ export function MessageStream({
           </div>
         );
       case 'error':
-        return <ErrorCard item={entry} />;
+        return <ErrorCard item={entry} onRetry={onRetryLast} />;
       default:
         return null;
     }

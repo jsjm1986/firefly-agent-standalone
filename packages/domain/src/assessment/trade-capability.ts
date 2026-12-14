@@ -22,6 +22,7 @@ import {
   type AssessedIndicator,
   type AssessmentDimensionCode,
   type AssessmentGrade,
+  type AssessmentRegionScope,
   type AssessmentSoftLinkage,
   type BottleneckCode,
   type CultivationTier,
@@ -110,6 +111,74 @@ const NEGATED_CONTROL_RE =
 
 const EXPORT_TRACK_RECORD_RE =
   /(?:已?出口(?:至|到|过)|远销(?:至|到)?|销往(?:海外|欧美|东南亚|拉美|中东|非洲)|海外(?:供货|交付|中标|装机|运行|工程业绩)|出口业绩|出口实绩|exported\s+to|overseas\s+(?:delivery|deliveries|track\s+record|projects?\s+completed))/i;
+
+const SICHUAN_REGION_RE =
+  /四川|成都|绵阳|德阳|宜宾|泸州|乐山|自贡|南充|眉山|遂宁|内江|资阳|达州|攀枝花|广元|巴中|雅安|广安|阿坝|甘孜|凉山|天府新区|蓉城|川企|川商|川菜|川茶|蜀川|sichuan|chengdu/i;
+
+const OTHER_PROVINCE_RE =
+  /江苏|苏州|无锡|南京|常州|南通|徐州|扬州|昆山|太仓|张家港|浙江|杭州|宁波|温州|嘉兴|绍兴|台州|义乌|金华|湖州|广东|深圳|广州|东莞|佛山|珠海|中山|惠州|汕头|江门|上海|北京|天津|重庆|山东|青岛|济南|烟台|潍坊|威海|淄博|福建|厦门|福州|泉州|漳州|莆田|安徽|合肥|芜湖|马鞍山|湖北|武汉|襄阳|宜昌|湖南|长沙|株洲|湘潭|河南|郑州|洛阳|河北|石家庄|唐山|保定|沧州|廊坊|陕西|西安|宝鸡|咸阳|辽宁|沈阳|大连|鞍山|吉林|长春|黑龙江|哈尔滨|江西|南昌|赣州|广西|南宁|柳州|桂林|云南|昆明|贵州|贵阳|海南|海口|三亚|山西|太原|内蒙古|呼和浩特|包头|新疆|乌鲁木齐|甘肃|兰州|宁夏|银川|青海|西宁|西藏|拉萨|香港|澳门|台湾|\b(jiangsu|suzhou|wuxi|nanjing|zhejiang|hangzhou|ningbo|guangdong|shenzhen|guangzhou|dongguan|foshan|shanghai|beijing|tianjin|chongqing|shandong|qingdao|fujian|xiamen|anhui|hefei|hubei|wuhan|hunan|changsha|henan|zhengzhou|shaanxi|xi'an|liaoning|dalian)\b/i;
+
+/** 自动判断企业归属区域口径：显式归属非川省市的企业切换为全国通用版，川企或未标注地区默认延续四川贸产融合政企版。 */
+export function inferAssessmentRegionScope(input: AssessmentContextInput): { scope: AssessmentRegionScope; label: string } {
+  const companyNames = `${input.company.legalName} ${input.company.displayName}`;
+  if (SICHUAN_REGION_RE.test(companyNames)) {
+    return { scope: 'SICHUAN', label: '四川贸产融合政企版' };
+  }
+  if (OTHER_PROVINCE_RE.test(companyNames)) {
+    return { scope: 'NATIONAL', label: '全国工业企业通用版' };
+  }
+  const extraText = [
+    input.profile ? JSON.stringify(input.profile).slice(0, 2000) : '',
+    ...input.sources.slice(0, 6).map((s) => `${s.title} ${s.extractedText.slice(0, 800)}`),
+    input.supplement?.extraNote ?? '',
+  ].join(' ');
+  if (SICHUAN_REGION_RE.test(extraText)) {
+    return { scope: 'SICHUAN', label: '四川贸产融合政企版' };
+  }
+  if (OTHER_PROVINCE_RE.test(extraText)) {
+    return { scope: 'NATIONAL', label: '全国工业企业通用版' };
+  }
+  return { scope: 'SICHUAN', label: '四川贸产融合政企版' };
+}
+
+function localizeTextForNational(text: string): string {
+  return text
+    .replaceAll('四川省商务厅', '地方商务主管部门')
+    .replaceAll('四川省经信厅', '地方工信主管部门')
+    .replaceAll('四川省农业农村厅', '地方农业农村部门')
+    .replaceAll('四川省贸促会', '当地贸促会')
+    .replaceAll('省委金融办', '地方金融管理部门')
+    .replaceAll('成都海关', '当地海关')
+    .replaceAll('中国信保四川分公司', '中国信保当地分公司')
+    .replaceAll(
+      '省商务厅「百企领航·千企升级」外综服购买服务试点，委托外综服企业一站式代办备案/报关/退税',
+      '外贸综合服务企业（外综服）一站式代办海关备案、报关、收汇与退税',
+    )
+    .replaceAll('省商务厅推荐的外综服代理模式', '外贸综合服务（外综服）代理模式')
+    .replaceAll('省经信厅工业企业技术改造', '地方工信部门工业企业技术改造')
+    .replaceAll('省级/市州国际市场准入与产品认证费用补贴', '省市级国际市场准入与产品认证费用补贴')
+    .replaceAll('「川行天下」境外重点展会展位费补贴与经贸团组对接', '境外重点专业展会展位费补贴与经贸团组对接')
+    .replaceAll('结合「川行天下」境外专业展', '结合境外专业展会')
+    .replaceAll('衔接《四川省特色农产品“出川出海”行动方案（2026—2030年）》，', '聚焦特色农产品与食品轻纺出海，')
+    .replaceAll('依托「贸产融合」与「百企领航·千企升级」梯度培育机制', '依托出口企业梯度培育与贸产融合机制')
+    .replaceAll('按四川工业企业外贸能力通用六力标准权重', '按工业企业外贸能力通用六力标准权重')
+    .replaceAll('依托四川天然气化工与清洁能源基地优势', '依托清洁能源与化工制造产业基础')
+    .replaceAll('四川机械装备净创汇主力', '机械装备制造净创汇主力')
+    .replaceAll('全省外向度最高产业', '行业外向度高')
+    .replaceAll('四川特色优势明显但外向度偏低', '特色品类优势明显但外向度偏低')
+    .replaceAll('提升「四川造」自主品牌溢价', '提升自主制造品牌国际溢价')
+    .replaceAll('带动省内配套中小企业抱团出海', '带动上下游配套中小企业抱团出海')
+    .replaceAll('对接四川装备/EPC 链主企业', '对接行业装备/EPC 链主企业')
+    .replaceAll('对四川制造企业首单最友好', '对国内制造企业首单最友好')
+    .replaceAll('签约四川外综服首单代理', '签约本地外综服首单代理')
+    .replaceAll('申报省级认证补贴', '申报地方国际认证费用补贴')
+    .replaceAll('归属四川「', '归属「')
+    .replaceAll('」优势赛道', '」重点赛道')
+    .replaceAll('同步对接四川经信/商务专项政策', '同步对接地方工信/商务专项扶持政策')
+    .replaceAll('地方经信/商务主管部门', '地方工信/商务主管部门')
+    .replaceAll('经信/商务', '工信/商务')
+    .replaceAll('四川', '本地');
+}
 
 /** 自动根据企业名称、行业、产品与资料正文推断最匹配的四川六大优势产业（用户显式指定优先）。 */
 export function inferSichuanIndustry(input: AssessmentContextInput): SichuanIndustryCode {
@@ -623,8 +692,16 @@ export function computeTradeCapabilityAssessment(args: {
 }): TradeCapabilityAssessment {
   const { context, llmOverlay } = args;
   const supplement = context.supplement;
+  const region = inferAssessmentRegionScope(context);
+  const isSichuan = region.scope === 'SICHUAN';
+  const localize = (text: string): string => (isSichuan ? text : localizeTextForNational(text));
   const industry: SichuanIndustryCode = supplement?.industry ?? llmOverlay?.industry ?? inferSichuanIndustry(context);
-  const industryProfile = SICHUAN_INDUSTRY_PROFILES[industry];
+  const rawIndustryProfile = SICHUAN_INDUSTRY_PROFILES[industry];
+  const industryProfile = {
+    ...rawIndustryProfile,
+    statusJudgment: localize(rawIndustryProfile.statusJudgment),
+    policyFocus: localize(rawIndustryProfile.policyFocus),
+  };
 
   // 1. 合并确定性基线与 AI 取证覆盖（补充快答明确作答的指标由确定性逻辑保底不被 AI 漂移覆盖）
   const base = buildDeterministicIndicators(context);
@@ -848,8 +925,8 @@ export function computeTradeCapabilityAssessment(args: {
         severity: idx === 0 || cand.priority >= 82 ? 'HIGH' : 'MEDIUM',
         manifestation: cat.manifestation,
         evidenceReason: cand.reason,
-        policyTools: cat.policyTools,
-        authorities: cat.authorities,
+        policyTools: cat.policyTools.map(localize),
+        authorities: cat.authorities.map(localize),
         fireflyAction: cat.fireflyAction,
         fireflyRoute: cat.fireflyRoute,
       };
@@ -863,10 +940,10 @@ export function computeTradeCapabilityAssessment(args: {
     pathRationale = '企业产品、认证与组织能力均较完备，建议直接自营出口并叠加 AI 精准客户开发与品牌海外布局。';
   } else if (supplement?.capacitySpare === 'SATURATED' || (industry === 'EQUIPMENT_MFG' && (indByCode.get('OA4')?.score ?? 0) < 50)) {
     recommendedPath = 'CHAIN_LEADER_SUPPORT';
-    pathRationale = '建议优先以核心配套商身份对接四川装备/EPC 链主企业「借船出海」，降低自建海外渠道与交付压力。';
+    pathRationale = localize('建议优先以核心配套商身份对接四川装备/EPC 链主企业「借船出海」，降低自建海外渠道与交付压力。');
   } else if (supplement?.customsAndLicense === 'NONE' || bottlenecks.some((b) => b.code === 'T2' || b.code === 'T5')) {
     recommendedPath = 'FOREIGN_TRADE_SERVICE';
-    pathRationale = '首单建议采用省商务厅推荐的外综服代理模式（一站式解决海关备案、报关、收汇、退税），同步由萤火 AI 托管获客。';
+    pathRationale = localize('首单建议采用省商务厅推荐的外综服代理模式（一站式解决海关备案、报关、收汇、退税），同步由萤火 AI 托管获客。');
   } else if (industry === 'FOOD_TEXTILE' || industry === 'ELECTRONIC_INFO') {
     recommendedPath = 'CROSS_BORDER_PILOT';
     pathRationale = '建议通过小批量样单 + 跨境电商/海外仓低成本试单验证产品复购率，再逐步放大 B2B 批单规模。';
@@ -879,7 +956,7 @@ export function computeTradeCapabilityAssessment(args: {
     .slice(0, 2)
     .map((p) => FIRST_ORDER_PATH_LABELS[p]);
 
-  // 7. 四川政企政策适配清单（依据文档川商发〔2025〕16号、百企领航、出川出海与 T1-T8）
+  // 7. 政企政策适配清单（川企承接川商发〔2025〕16号/出川出海，非川企切换全国通用商务/工信政策口径）
   const policyMatches: PolicyMatchItem[] = [];
   for (const b of bottlenecks) {
     policyMatches.push({
@@ -890,19 +967,36 @@ export function computeTradeCapabilityAssessment(args: {
       linkedBottleneck: b.code,
     });
   }
-  policyMatches.push({
-    policyName: '《四川省推进贸产融合发展实施方案》（川商发〔2025〕16号）适贸优势产品培育',
-    authority: '四川省商务厅 / 四川省经信厅',
-    matchReason: `归属「${industryProfile.shortLabel}」赛道，对应「${tierMeta.label}」梯度培育政策。`,
-    actionTip: industryProfile.policyFocus,
-  });
-  if (industry === 'FOOD_TEXTILE') {
+  if (isSichuan) {
     policyMatches.push({
-      policyName: '《四川省特色农产品“出川出海”行动方案（2026—2030年）》',
-      authority: '四川省农业农村厅 / 四川省商务厅 / 四川省经信厅',
-      matchReason: '食品轻纺及特色农产品出口享有专项国际认证、冷链与海外推广扶持。',
-      actionTip: '优先核查目标国食品/农残准入清单，申报境外品牌展销支持。',
+      policyName: '《四川省推进贸产融合发展实施方案》（川商发〔2025〕16号）适贸优势产品培育',
+      authority: '四川省商务厅 / 四川省经信厅',
+      matchReason: `归属「${industryProfile.shortLabel}」赛道，对应「${tierMeta.label}」梯度培育政策。`,
+      actionTip: industryProfile.policyFocus,
     });
+    if (industry === 'FOOD_TEXTILE') {
+      policyMatches.push({
+        policyName: '《四川省特色农产品“出川出海”行动方案（2026—2030年）》',
+        authority: '四川省农业农村厅 / 四川省商务厅 / 四川省经信厅',
+        matchReason: '食品轻纺及特色农产品出口享有专项国际认证、冷链与海外推广扶持。',
+        actionTip: '优先核查目标国食品/农残准入清单，申报境外品牌展销支持。',
+      });
+    }
+  } else {
+    policyMatches.push({
+      policyName: '地方商务 / 工信「外贸主体梯度培育与稳外贸」专项扶持政策',
+      authority: '地方商务主管部门 / 地方工信主管部门',
+      matchReason: `归属「${industryProfile.shortLabel}」赛道，对应「${tierMeta.label}」梯度培育政策。`,
+      actionTip: industryProfile.policyFocus,
+    });
+    if (industry === 'FOOD_TEXTILE') {
+      policyMatches.push({
+        policyName: '特色农产品与食品轻纺出口质量认证及品牌出海扶持政策',
+        authority: '地方农业农村部门 / 地方商务主管部门',
+        matchReason: '食品轻纺及特色农产品出口享有专项国际认证、冷链与海外推广扶持。',
+        actionTip: '优先核查目标国食品/农残准入清单，申报境外品牌展销支持。',
+      });
+    }
   }
 
   // 8. 目标市场建议（优先衔接系统已有市场分析报告 + LLM 建议 + 行业通用推荐）
@@ -929,7 +1023,7 @@ export function computeTradeCapabilityAssessment(args: {
       targetMarketAdvice.push(
         {
           regionOrCountry: '东南亚（越南 / 马来西亚 / 印尼）',
-          fitReason: 'RCEP 关税便利、基建与制造业升级需求旺盛，且认证门槛与运距对四川制造企业首单最友好。',
+          fitReason: localize('RCEP 关税便利、基建与制造业升级需求旺盛，且认证门槛与运距对四川制造企业首单最友好。'),
           entryRequirement: '建议备齐英文规格书、ISO 9001 及 RCEP 原产地证，优先 T/T 预付款试单。',
         },
         {
@@ -956,7 +1050,7 @@ export function computeTradeCapabilityAssessment(args: {
       milestones: [
         mode === 'INITIAL_AUTO' ? '补齐 8 题补充快答，升级为完整版《一企一档》外贸诊断报告' : '确认企业画像、英文产品目录与外币底价表',
         supplement?.customsAndLicense === 'NONE'
-          ? '启动海关报关单位备案或签约四川外综服首单代理'
+          ? localize('启动海关报关单位备案或签约四川外综服首单代理')
           : '核验海关/外汇收结汇通道并申领小微出口信保统保',
         '绑定企业发信邮箱并完成 SPF/DKIM/DMARC 域名送达体检',
       ],
@@ -970,7 +1064,7 @@ export function computeTradeCapabilityAssessment(args: {
         '基于全球市场报告锁定 2–3 个优先目标国，批量核验精准买家决策人邮箱',
         '开启萤火 AI 稳健批示托管，持续执行多步开发信与样品跟进',
         bottlenecks.some((b) => b.code === 'T3')
-          ? '同步启动核心市场产品认证申请并申报省级认证补贴'
+          ? localize('同步启动核心市场产品认证申请并申报省级认证补贴')
           : '对高意向 RFQ 使用确定性报价器出具正式英文报价单与 PI',
       ],
       kpi: '累计触达 100+ 核验海外买家，获得 ≥5 条有效询盘并落地首笔试单/样单',
@@ -981,7 +1075,7 @@ export function computeTradeCapabilityAssessment(args: {
       objective: '跑通首单交付退税闭环，放大稳定复购客户池',
       milestones: [
         '完成首单发运、收汇核销与出口退税（或外综服结算）闭环',
-        '结合「川行天下」境外专业展或线上数字营销，扩大目标国代理商与大客户开发',
+        localize('结合「川行天下」境外专业展或线上数字营销，扩大目标国代理商与大客户开发'),
         '将首单交付案例沉淀回企业资料库，提升海外买家信任背书',
       ],
       kpi: '实现 2–3 家稳定海外买家复购，报价转化率持续提升',
@@ -993,7 +1087,7 @@ export function computeTradeCapabilityAssessment(args: {
       milestones: [
         '使用本系统重新运行年度外贸能力评估，对比 V1 与年度版六力雷达跃升曲线',
         '梳理全年出口额、毛利率、认证获取与买家反馈，制定次年重点国别深耕计划',
-        '对接经信/商务梯度培育与白名单金融授信政策，规划自主品牌或链主协同出海',
+        localize('对接经信/商务梯度培育与白名单金融授信政策，规划自主品牌或链主协同出海'),
       ],
       kpi:
         cultivationTier === 'SEED_BREAKTHROUGH'
@@ -1011,15 +1105,19 @@ export function computeTradeCapabilityAssessment(args: {
   const finScore = dimByCode.get('FINANCE_RISK')?.score ?? 0;
 
   const threeLayerDiagnosis = {
-    potency:
+    potency: localize(
       llmOverlay?.potencyNote ??
-      (Math.round((productScore + techScore) / 2) >= 65
-        ? `具备明确出海潜力（产品适贸力 ${productScore} 分、技术质量力 ${techScore} 分），归属四川「${industryProfile.shortLabel}」优势赛道，产品与制造底盘具备国际比较优势。`
-        : `出海潜力初步显现但证据尚待夯实（产品适贸力 ${productScore} 分、技术质量力 ${techScore} 分），建议先补齐产品技术规格、HS 编码与国际认证材料。`),
-    capability:
+        (Math.round((productScore + techScore) / 2) >= 65
+          ? `具备明确出海潜力（产品适贸力 ${productScore} 分、技术质量力 ${techScore} 分），归属四川「${industryProfile.shortLabel}」优势赛道，产品与制造底盘具备国际比较优势。`
+          : `出海潜力初步显现但证据尚待夯实（产品适贸力 ${productScore} 分、技术质量力 ${techScore} 分），建议先补齐产品技术规格、HS 编码与国际认证材料。`),
+    ),
+    capability: localize(
       llmOverlay?.capabilityNote ??
-      `综合评估 ${totalScore} 分，判定为「${gradeMeta.label}」·「${tierMeta.label}」${redlineTriggered ? '（触发合规红线警示，已封顶至 C 类）' : ''}；当前组织保障力 ${orgScore} 分、财务风控力 ${finScore} 分，资料证据覆盖率 ${dataCoveragePct}%。`,
-    bottleneckSummary: `当前首要卡点集中在 ${bottlenecks.map((b) => `${b.code} ${b.label.split('（')[0]}`).join('、')}，建议首选「${FIRST_ORDER_PATH_LABELS[recommendedPath].split('（')[0]}」路径切入，同步对接四川经信/商务专项政策。`,
+        `综合评估 ${totalScore} 分，判定为「${gradeMeta.label}」·「${tierMeta.label}」${redlineTriggered ? '（触发合规红线警示，已封顶至 C 类）' : ''}；当前组织保障力 ${orgScore} 分、财务风控力 ${finScore} 分，资料证据覆盖率 ${dataCoveragePct}%。`,
+    ),
+    bottleneckSummary: localize(
+      `当前首要卡点集中在 ${bottlenecks.map((b) => `${b.code} ${b.label.split('（')[0]}`).join('、')}，建议首选「${FIRST_ORDER_PATH_LABELS[recommendedPath].split('（')[0]}」路径切入，同步对接四川经信/商务专项政策。`,
+    ),
   };
 
   // 11. 待补充关键问题列表（供初诊页面和对话引导）
@@ -1060,6 +1158,8 @@ export function computeTradeCapabilityAssessment(args: {
     id: args.id,
     companyId: context.company.id,
     companyName: context.company.displayName || context.company.legalName,
+    regionScope: region.scope,
+    regionLabel: region.label,
     version: args.version,
     mode,
     assessedAt: args.assessedAt,
@@ -1079,7 +1179,7 @@ export function computeTradeCapabilityAssessment(args: {
     cultivationTier,
     cultivationTierLabel: tierMeta.label,
     cultivationThreshold: tierMeta.threshold,
-    cultivationMeasures: tierMeta.coreMeasures,
+    cultivationMeasures: tierMeta.coreMeasures.map(localize),
     enterpriseHonors: (supplement?.enterpriseHonors ?? []).map((h) => ENTERPRISE_HONOR_LABELS[h]),
     dataCoveragePct,
     evidenceCount,

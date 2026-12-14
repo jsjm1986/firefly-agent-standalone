@@ -185,11 +185,24 @@ export function defineProfileClarification(deps: Deps, profileAnalysis: ProfileA
           ...(input.preferredProduct ? { preferredProduct: input.preferredProduct } : {}),
         });
         if (!next) return null;
-        const current = (await deps.repository.listWorkspaceRecords(principal, input.companyId, GAP, next.key))[0];
+        const allCompanyGaps = await deps.repository.listWorkspaceRecords(principal, input.companyId, GAP);
+        const current = allCompanyGaps.find((g) => g.recordKey === next.key);
         if (current?.data['status'] === 'OPEN' && current.data['runId'] === ctx.runId) {
           return { ...next, recordId: current.id, recordRevision: Number(current.data['revision']) };
         }
         if (current?.data['status'] === 'OPEN' && current.data['runId'] !== input.previousRunId) return null;
+        // 释放同企业其他已过期的旧 OPEN 澄清记录，确保同一企业同时仅有一条活跃待补问题
+        for (const stale of allCompanyGaps) {
+          if (stale.recordKey === next.key || stale.data['status'] !== 'OPEN') continue;
+          const staleRunId = typeof stale.data['runId'] === 'string' ? stale.data['runId'] : '';
+          if (staleRunId && staleRunId === ctx.runId) continue;
+          await deps.repository
+            .writeWorkspaceRevision(principal, input.companyId, GAP, stale.recordKey, Number(stale.data['revision']), {
+              ...stale.data,
+              status: 'RELEASED',
+            })
+            .catch(() => undefined);
+        }
         const record = await deps.repository.writeWorkspaceRevision(
           principal,
           input.companyId,

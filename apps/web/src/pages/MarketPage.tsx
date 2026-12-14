@@ -250,15 +250,21 @@ export function MarketPage() {
   const [portfolioBarRefreshKey, setPortfolioBarRefreshKey] = useState(0);
   const prevPortfolioSigRef = useRef<string>('');
   const viewParam = params.get('view');
-  const activeView: 'report' | 'explorer' | 'playbook' = viewParam === 'explorer' || viewParam === 'playbook' ? viewParam : 'report';
+  const hasLegacyReport = (base?.versions.length ?? 0) > 0;
+  const activeView: 'report' | 'explorer' | 'playbook' =
+    viewParam === 'explorer' || viewParam === 'playbook' || viewParam === 'report'
+      ? viewParam
+      : boot === 'ready' && !hasLegacyReport
+        ? 'explorer'
+        : 'report';
   const switchMarketView = useCallback(
     (next: 'report' | 'explorer' | 'playbook') => {
       const sp = new URLSearchParams(params);
-      if (next === 'report') sp.delete('view');
+      if (next === 'report' && hasLegacyReport) sp.delete('view');
       else sp.set('view', next);
       setParams(sp, { replace: true });
     },
-    [params, setParams],
+    [params, setParams, hasLegacyReport],
   );
   const [expanded, setExpanded] = useState('');
   const [compareList, setCompareList] = useState<string[]>([]);

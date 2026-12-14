@@ -6,9 +6,13 @@ import { useWorkspace } from '../../WorkspaceScope';
  * - 记一条客户记忆（memory-add：七类中文类别，可关联来源消息）；
  * - 客户状态/下一步编辑（update-customer；READY_FOR_OUTREACH 门槛错误中文原样展示）。
  */
-import { Alert, Button, Checkbox, Input, Modal, Select, Tag } from 'antd';
+import { FileTextOutlined, MailOutlined, PauseCircleOutlined, PlayCircleOutlined } from '@ant-design/icons';
+import { Alert, App, Button, Checkbox, Input, Modal, Select } from 'antd';
 import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import type { OutreachSequenceRecord } from '@firefly/shared';
 import { addMemory, registerChannel, updateCustomer, type InboxCustomer, type InboxMember, type InboxMessage } from '../../api/inbox';
+import { toggleCustomerSequence, type MailCenterEmailChannel } from '../../api/mail-center';
 import { CustomerVerification } from './CustomerVerification';
 import { BuyerAiBriefPanel } from '../../components/BuyerAiBriefPanel';
 import { formatFullTime } from '../../utils/time';
@@ -404,11 +408,15 @@ export function OpsPanel({
   customer,
   members,
   ownerName,
+  emailChannels = [],
+  sequence,
+  quotationUrl,
   onImport,
   onScreenshot,
   onRegisterChannel,
   onAddMemory,
   onEditCustomer,
+  onSequenceChanged,
   verificationRevision,
   onVerificationReady,
 }: {
@@ -416,106 +424,239 @@ export function OpsPanel({
   customer: InboxCustomer;
   members: InboxMember[];
   ownerName: string;
+  emailChannels?: MailCenterEmailChannel[];
+  sequence?: OutreachSequenceRecord;
+  quotationUrl?: string;
   onImport: () => void;
   onScreenshot: () => void;
   onRegisterChannel: () => void;
   onAddMemory: () => void;
   onEditCustomer: () => void;
+  onSequenceChanged?: () => void;
   verificationRevision: number;
   onVerificationReady: () => void;
 }) {
+  const { message } = App.useApp();
   const { role } = useWorkspace();
+  const canWrite = !['VIEWER', 'REVIEWER'].includes(role);
+  const [togglingSeq, setTogglingSeq] = useState(false);
+  const [railTab, setRailTab] = useState<'overview' | 'ai'>('overview');
   const memoryCount = customer.memory.filter((entry) => !customer.memory.some((other) => other.replaces === entry.id)).length;
+
+  useEffect(() => {
+    setRailTab('overview');
+  }, [customer.id]);
+
+  const handleToggleSequence = async () => {
+    if (!companyId || !sequence || togglingSeq) return;
+    const action = sequence.status === 'ACTIVE' ? 'PAUSE' : 'RESUME';
+    setTogglingSeq(true);
+    try {
+      await toggleCustomerSequence(companyId, customer.id, action);
+      message.success(action === 'PAUSE' ? '已暂停该客户的托管发信序列' : '已恢复该客户的托管发信序列');
+      onSequenceChanged?.();
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : '操作托管序列失败');
+    } finally {
+      setTogglingSeq(false);
+    }
+  };
+
+  const seqStatusLabel: Record<string, string> = {
+    ACTIVE: '自动推进中',
+    PAUSED: '已暂停',
+    COMPLETED: '已完成',
+    STOPPED_REPLY: '客户已回复',
+    STOPPED_OPTOUT: '客户退订',
+    STOPPED_BOUNCE: '硬退信停止',
+  };
+
   return (
-    <aside className="inbox-ops">
-      {customer.status === 'VERIFYING' ? (
-        <CustomerVerification
-          key={customer.id}
-          customerId={customer.id}
-          revision={verificationRevision}
-          onRegisterChannel={onRegisterChannel}
-          onReady={onVerificationReady}
-        />
+    <aside className="inbox-ops mc-rail">
+      {companyId ? (
+        <div className="mc-rail-tabs" role="tablist" aria-label="客户信息分区">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={railTab === 'overview'}
+            className={railTab === 'overview' ? 'is-active' : ''}
+            onClick={() => setRailTab('overview')}
+          >
+            客户速览
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={railTab === 'ai'}
+            className={railTab === 'ai' ? 'is-active' : ''}
+            onClick={() => setRailTab('ai')}
+          >
+            AI 档案与情报
+          </button>
+        </div>
       ) : null}
-      <section className="inbox-ops-card">
-        <h3>客户信息</h3>
-        <dl className="inbox-ops-meta">
-          <div>
-            <dt>状态</dt>
-            <dd>
-              <Tag color={customer.status === 'READY_FOR_OUTREACH' ? 'green' : customer.status === 'DISQUALIFIED' ? 'default' : 'blue'}>
-                {CUSTOMER_STATUS_ZH[customer.status] ?? customer.status ?? '未知'}
-              </Tag>
-            </dd>
-          </div>
-          <div>
-            <dt>负责人</dt>
-            <dd>{ownerName || '未分配'}</dd>
-          </div>
-          <div>
-            <dt>地区 / 类型</dt>
-            <dd>{[customer.countryCode, customer.buyerType].filter(Boolean).join(' · ') || '—'}</dd>
-          </div>
-          <div>
-            <dt>下一步</dt>
-            <dd>{customer.nextAction || '尚未安排'}</dd>
-          </div>
-          {customer.nextActionAt ? (
-            <div>
-              <dt>计划时间</dt>
-              <dd>{formatFullTime(customer.nextActionAt)}</dd>
-            </div>
+
+      {railTab === 'overview' ? (
+        <div className="mc-rail-sheet">
+          {customer.status === 'VERIFYING' ? (
+            <CustomerVerification
+              key={customer.id}
+              customerId={customer.id}
+              revision={verificationRevision}
+              onRegisterChannel={onRegisterChannel}
+              onReady={onVerificationReady}
+            />
           ) : null}
-          <div>
-            <dt>客户记忆</dt>
-            <dd>{memoryCount ? `${memoryCount} 条` : '暂无'}</dd>
-          </div>
-          <div>
-            <dt>联系人</dt>
-            <dd>{customer.contacts.length ? `${customer.contacts.length} 位` : '暂无'}</dd>
-          </div>
-        </dl>
-        {customer.tags.length ? (
-          <div className="inbox-ops-tags">
-            {customer.tags.slice(0, 6).map((tag) => (
-              <span key={tag}>{tag}</span>
-            ))}
-          </div>
-        ) : null}
-      </section>
-      <section className="inbox-ops-card">
-        <h3>操作</h3>
-        {['VIEWER', 'REVIEWER'].includes(role) ? (
-          <p>请交给运营或管理员录入往来和维护客户信息。</p>
-        ) : (
-          <>
-            <div className="inbox-ops-actions">
-              <button type="button" className="rg-btn rg-btn-primary" onClick={onRegisterChannel}>
-                登记已确认渠道
-              </button>
-              <button type="button" className="rg-btn" onClick={onEditCustomer}>
-                编辑状态与下一步
-              </button>
+
+          <section className="mc-rail-block">
+            <div className="mc-rail-block-head">
+              <h3>联系邮箱</h3>
+              {canWrite ? (
+                <button type="button" className="inbox-text-action" onClick={onRegisterChannel}>
+                  添加
+                </button>
+              ) : null}
             </div>
-            <details className="hs-details">
-              <summary>线下补录与辅助工具</summary>
-              <div className="inbox-ops-actions inbox-ops-actions-extra">
-                <button type="button" className="rg-btn" onClick={onImport}>
-                  手工录入往来
+            {emailChannels.length > 0 ? (
+              <ul className="mc-ops-email-list">
+                {emailChannels.map((ch) => {
+                  const ok = ['VERIFIED', 'OPERATOR_CONFIRMED'].includes(ch.verificationStatus);
+                  return (
+                    <li key={ch.id}>
+                      <span className="mc-ops-email-addr" title={ch.address}>
+                        <MailOutlined />
+                        <span>{ch.address}</span>
+                      </span>
+                      <span className={`mc-verify-label ${ok ? 'is-ok' : ''}`}>{ok ? '已核验' : '待核验'}</span>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <p className="mc-ops-empty-note">尚未登记邮箱，添加后即可直接收发。</p>
+            )}
+          </section>
+
+          {sequence ? (
+            <section className="mc-rail-block">
+              <div className="mc-rail-block-head">
+                <h3>{sequence.stage === 'POST_QUOTE' ? '报价跟进序列' : '托管开发序列'}</h3>
+                <span className="mc-rail-pill">{seqStatusLabel[sequence.status] ?? sequence.status}</span>
+              </div>
+              <dl className="inbox-ops-meta">
+                <div>
+                  <dt>进度</dt>
+                  <dd className="mc-tabular">
+                    第 {sequence.currentStep} / {sequence.maxSteps} 步
+                  </dd>
+                </div>
+                {sequence.nextStepAt && sequence.status === 'ACTIVE' ? (
+                  <div>
+                    <dt>下次触达</dt>
+                    <dd className="mc-tabular">{formatFullTime(sequence.nextStepAt)}</dd>
+                  </div>
+                ) : null}
+                {sequence.pausedReason ? (
+                  <div>
+                    <dt>说明</dt>
+                    <dd>{sequence.pausedReason}</dd>
+                  </div>
+                ) : null}
+              </dl>
+              {canWrite && (sequence.status === 'ACTIVE' || sequence.status === 'PAUSED') ? (
+                <div className="mc-seq-action">
+                  <Button
+                    size="small"
+                    block
+                    loading={togglingSeq}
+                    icon={sequence.status === 'ACTIVE' ? <PauseCircleOutlined /> : <PlayCircleOutlined />}
+                    onClick={() => void handleToggleSequence()}
+                  >
+                    {sequence.status === 'ACTIVE' ? '暂停序列' : '恢复序列'}
+                  </Button>
+                </div>
+              ) : null}
+            </section>
+          ) : null}
+
+          <section className="mc-rail-block">
+            <div className="mc-rail-block-head">
+              <h3>基本档案</h3>
+              {canWrite ? (
+                <button type="button" className="inbox-text-action" onClick={onEditCustomer}>
+                  编辑
                 </button>
-                <button type="button" className="rg-btn" onClick={onScreenshot}>
-                  截图导入
-                </button>
-                <button type="button" className="rg-btn" onClick={onAddMemory}>
-                  记一条客户记忆
+              ) : null}
+            </div>
+            <dl className="inbox-ops-meta">
+              <div>
+                <dt>状态</dt>
+                <dd>{CUSTOMER_STATUS_ZH[customer.status] ?? customer.status ?? '未知'}</dd>
+              </div>
+              <div>
+                <dt>地区</dt>
+                <dd>{[customer.countryCode, customer.buyerType].filter(Boolean).join(' · ') || '—'}</dd>
+              </div>
+              <div>
+                <dt>负责人</dt>
+                <dd>{ownerName || '未分配'}</dd>
+              </div>
+              <div>
+                <dt>下一步</dt>
+                <dd>{customer.nextAction || '尚未安排'}</dd>
+              </div>
+              {customer.nextActionAt ? (
+                <div>
+                  <dt>计划时间</dt>
+                  <dd className="mc-tabular">{formatFullTime(customer.nextActionAt)}</dd>
+                </div>
+              ) : null}
+              <div>
+                <dt>记忆 / 人</dt>
+                <dd className="mc-tabular">
+                  {memoryCount} 条记忆 · {customer.contacts.length} 位联系人
+                </dd>
+              </div>
+            </dl>
+          </section>
+
+          {canWrite ? (
+            <section className="mc-rail-block">
+              <div className="mc-rail-quick-grid">
+                {quotationUrl ? (
+                  <Link to={quotationUrl} className="rg-btn rg-btn-sm">
+                    <FileTextOutlined /> 去报价
+                  </Link>
+                ) : null}
+                <button type="button" className="rg-btn rg-btn-sm" onClick={onRegisterChannel}>
+                  登记渠道
                 </button>
               </div>
-            </details>
-          </>
-        )}
-      </section>
-      {companyId ? (
-        <BuyerAiBriefPanel companyId={companyId} customerId={customer.id} canWrite={!['VIEWER', 'REVIEWER'].includes(role)} compact />
+              <details className="hs-details mc-rail-more">
+                <summary>线下补录与记忆</summary>
+                <div className="mc-rail-more-links">
+                  <button type="button" className="inbox-text-action" onClick={onImport}>
+                    手工录入往来
+                  </button>
+                  <button type="button" className="inbox-text-action" onClick={onScreenshot}>
+                    截图识别导入
+                  </button>
+                  <button type="button" className="inbox-text-action" onClick={onAddMemory}>
+                    记一条客户记忆
+                  </button>
+                </div>
+              </details>
+            </section>
+          ) : null}
+
+          {companyId ? (
+            <button type="button" className="mc-rail-ai-jump" onClick={() => setRailTab('ai')}>
+              查看 AI 切入角度、红线与权威情报
+            </button>
+          ) : null}
+        </div>
+      ) : companyId ? (
+        <BuyerAiBriefPanel companyId={companyId} customerId={customer.id} canWrite={canWrite} compact />
       ) : null}
     </aside>
   );

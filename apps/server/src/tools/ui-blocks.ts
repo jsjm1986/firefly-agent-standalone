@@ -1530,6 +1530,7 @@ const TRADE_DOCUMENT_MISSING_NOTE: Record<string, string> = {
 /** 报价版本配套单证清单；url 指向前端报价/单证工作台。 */
 export function documentChecklistBlock(version: QuoteVersion, documents: TradeDocument[] = []): UiBlock {
   const versionId = text(version['id']) ?? '';
+  const companyId = text(version['companyId']) ?? '';
   const input = rec(version['input']);
   const rows = Object.keys(TRADE_DOCUMENT_ZH).map((type) => {
     const existing = documents
@@ -1543,7 +1544,9 @@ export function documentChecklistBlock(version: QuoteVersion, documents: TradeDo
       note: existing
         ? `已生成草稿${text(existing['status']) ? `（${text(existing['status'])}）` : ''}${formatZhDate(existing.createdAt) ? ` · ${formatZhDate(existing.createdAt)}` : ''}`
         : (TRADE_DOCUMENT_MISSING_NOTE[type] ?? '尚未生成'),
-      url: versionId ? `/trade?version=${encodeURIComponent(versionId)}` : undefined,
+      url: versionId
+        ? `/quotation/${encodeURIComponent(versionId)}${companyId ? `?company=${encodeURIComponent(companyId)}` : ''}`
+        : undefined,
       updatedAt: formatZhDateTime(existing?.createdAt),
     });
   });

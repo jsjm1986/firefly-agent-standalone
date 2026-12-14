@@ -1364,6 +1364,18 @@ export class MemoryRepository implements Repository {
     return message;
   }
 
+  async updateConversationMessageTranslation(
+    principal: Principal,
+    messageId: string,
+    chineseText: string,
+  ): Promise<ConversationMessage | null> {
+    const existing = this.conversationMessages.get(messageId);
+    if (!existing || existing.tenantId !== principal.tenantId) return null;
+    const updated: ConversationMessage = { ...existing, chineseText };
+    this.conversationMessages.set(messageId, updated);
+    return updated;
+  }
+
   async listConversationMessages(principal: Principal, conversationId: string): Promise<ConversationMessage[]> {
     return [...this.conversationMessages.values()]
       .filter((item) => item.tenantId === principal.tenantId && item.conversationId === conversationId)

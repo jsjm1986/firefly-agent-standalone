@@ -1414,6 +1414,7 @@ export interface Repository {
   listConversations(principal: Principal, companyId: string): Promise<Conversation[]>;
   updateConversation(principal: Principal, conversationId: string, patch: UpdateConversationPatch): Promise<Conversation | null>;
   createConversationMessage(principal: Principal, input: CreateConversationMessageInput): Promise<ConversationMessage>;
+  updateConversationMessageTranslation(principal: Principal, messageId: string, chineseText: string): Promise<ConversationMessage | null>;
   listConversationMessages(principal: Principal, conversationId: string): Promise<ConversationMessage[]>;
   /**
    * 批量取多个会话的最近消息（工作区聚合防 N+1 与全量加载）：

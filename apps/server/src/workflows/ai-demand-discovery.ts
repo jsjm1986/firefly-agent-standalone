@@ -442,6 +442,7 @@ const qualificationResponseSchema = z.object({
       verdict: z.enum(AI_BUYER_VERDICTS).catch('UNVERIFIED'),
       matchScore: z.coerce.number().min(0).max(100).catch(50),
       buyerCategory: z.string().trim().min(1).max(40).default('待核买方'),
+      cleanCompanyName: z.string().trim().min(2).max(80).optional(),
       demandReason: z.string().trim().min(2).max(200),
       outreachAngle: z.string().trim().max(180).optional(),
     }),
@@ -489,12 +490,14 @@ export async function qualifyProspectsWithAi(
     '- POTENTIAL_PARTNER：虽非直接终端，但可作为本地代理、渠道伙伴或系统集成合作方；',
     '- COMPETITOR：同行制造商/同品类源头工厂/与我方直接竞争的品牌原厂（必须拦截）；',
     '- UPSTREAM_SUPPLIER：给我方提供原材料、通用设备或辅料的上游供应商（必须拦截）；',
-    '- IRRELEVANT：新闻站、行业媒体、招聘/黄页聚合、政府纯公告或跨行毫无业务关联的企业（必须拦截）。',
+    '- IRRELEVANT：新闻站、行业媒体、券商/投行研报站（如 domain 属银行/资本/证券却报道某上市公司）、招聘/黄页聚合、政府纯公告或跨行毫无业务关联的企业（必须拦截）。',
     '规则：',
-    '1. 即使候选摘要信息较少，只要企业名称/域名/主营明显属于目标下游行业且在目标国经营，可给 QUALIFIED_BUYER 或 POTENTIAL_PARTNER（分数 55–85）；若明显是同行、媒体、目录或无关行业，坚决判 COMPETITOR 或 IRRELEVANT（分数 ≤ 30）。',
-    '2. demandReason 用 1 句大白话中文说明「它为什么可能需要我方产品 / 用在哪个业务环节」（被拦截项则写清拦截原因，如「德国同品类制造商，属竞争对手」）。',
-    '3. outreachAngle 用 1 句简短中文写首封开发信最容易打动对方的切入点（被拦截项可省略）。',
-    '4. 严格输出单个 JSON 对象：{ "evaluations": [{ "id", "verdict", "matchScore", "buyerCategory", "demandReason", "outreachAngle" }] }，必须覆盖输入列表中的每一个 id。',
+    '1. 务必核对 domain 与企业主体是否一致——若 domain 是银行/投行/券商/新闻站/行业黄页/地方商会名录（例如 anbcapital、chemie.de、firmen-*、*-region.de、reuters 等），即便网页标题写了某制造业公司名，也必须判 IRRELEVANT（分数 ≤ 20）。',
+    '2. 即使候选摘要信息较少，只要企业名称/域名/主营明显属于目标下游行业且在目标国经营，可给 QUALIFIED_BUYER 或 POTENTIAL_PARTNER（分数 55–85）；若明显是同行、媒体、目录或无关行业，坚决判 COMPETITOR 或 IRRELEVANT（分数 ≤ 30）。',
+    '3. demandReason 用 1 句大白话中文说明「它为什么可能需要我方产品 / 用在哪个业务环节」（被拦截项则写清拦截原因，如「德国同品类制造商，属竞争对手」）。',
+    '4. outreachAngle 用 1 句简短中文写首封开发信最容易打动对方的切入点（被拦截项可省略）。',
+    '5. 若输入 name 看起来是网页 SEO 标题（如「某某产品 in 国家」或纯域名如 foo.com.sa），请从 summary/excerpt/domain 中提炼该企业真实简称填入 cleanCompanyName（若原 name 已是干净企业名则省略）。',
+    '6. 严格输出单个 JSON 对象：{ "evaluations": [{ "id", "verdict", "matchScore", "buyerCategory", "cleanCompanyName"?, "demandReason", "outreachAngle" }] }，必须覆盖输入列表中的每一个 id。',
   ].join('\n');
 
   const compactCandidates = batch.map((c) => ({
@@ -546,8 +549,16 @@ export async function qualifyProspectsWithAi(
         qualified.push({ ...cand, aiVerdict: 'UNVERIFIED', aiQualificationStage: 'HEURISTIC' });
         continue;
       }
+      const cleanName =
+        ev.cleanCompanyName &&
+        ev.cleanCompanyName.length >= 2 &&
+        !/^https?:\/\//i.test(ev.cleanCompanyName) &&
+        !/^[a-z0-9-]+\.[a-z]{2,}(?:\.[a-z]{2,})?$/i.test(ev.cleanCompanyName)
+          ? ev.cleanCompanyName
+          : cand.legalName;
       const enriched: ProspectPoolItem = {
         ...cand,
+        legalName: cleanName,
         aiVerdict: ev.verdict,
         aiBuyerCategory: ev.buyerCategory,
         buyerRole: ev.buyerCategory || cand.buyerRole,

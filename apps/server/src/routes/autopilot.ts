@@ -10,8 +10,10 @@
  */
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { AppError, quickConfirmProfileSchema } from '@firefly/shared';
+import { AppError, quickConfirmProfileSchema, type Principal } from '@firefly/shared';
+import { renderTradeDocumentPdf } from '@firefly/domain';
 import { authenticate, requireRole } from '../auth/index.js';
+import { createTradeDocumentForQuote } from './trade-documents.js';
 import { assertContact } from '../db/customer-verification.js';
 import { factsFingerprint } from '../db/profile-facts.js';
 import { reconcileQuestions, researchState } from '../workflows/business-state.js';
@@ -57,6 +59,278 @@ import type { WorkflowRunner } from '../workflows/runner.js';
 export type AutopilotRoutesContext = AutopilotDeps & {
   workflowRunner: WorkflowRunner;
 };
+
+export const sendQuoteEmailInputSchema = z.object({
+  subject: z.string().trim().min(1).max(240).optional(),
+  note: z.string().trim().max(3000).optional(),
+  body: z.string().trim().min(1).max(8000).optional(),
+  targetLanguage: z.string().trim().min(2).max(40).optional(),
+  toEmail: z.string().trim().email().optional(),
+  attachPdf: z.boolean().optional().default(true),
+  documentType: z.enum(['QUOTATION', 'PI']).optional(),
+});
+
+export async function sendQuoteEmailWithPdf(
+  context: Pick<AutopilotDeps, 'repository' | 'env' | 'smtpTransport' | 'sendZohoEmail'>,
+  principal: Principal,
+  companyId: string,
+  versionId: string,
+  rawBody: unknown,
+) {
+  const { repository: repo, env } = context;
+  const company = await repo.getCompany(principal, companyId);
+  if (!company) throw new AppError(404, 'COMPANY_NOT_FOUND', '未找到可访问的企业');
+  const body = sendQuoteEmailInputSchema.parse(rawBody ?? {});
+
+  const versions = await repo.listQuoteVersions(principal.tenantId, companyId);
+  const version = versions.find((v) => v.id === versionId);
+  if (!version) throw new AppError(404, 'QUOTE_VERSION_NOT_FOUND', '未找到该正式报价版本');
+  const quoteInput = version.input as Record<string, unknown>;
+  const quoteResult = version.result as Record<string, unknown>;
+  const customerId = typeof quoteInput['customerId'] === 'string' ? quoteInput['customerId'] : '';
+  if (!customerId) throw new AppError(409, 'QUOTE_CUSTOMER_REQUIRED', '该报价未关联客户，无法直接发送');
+
+  const customer = await repo.getCustomer(principal, customerId);
+  if (!customer || customer.companyId !== companyId) throw new AppError(404, 'CUSTOMER_NOT_FOUND', '报价关联客户不存在');
+  if (customer.profile?.['sourceType'] === 'EXERCISE' || customer.domain?.endsWith('.invalid')) {
+    throw new AppError(409, 'EXERCISE_CHANNEL', '演练客户不支持真实外发报价邮件');
+  }
+
+  const channels = await repo.listCustomerChannels(principal, customerId);
+  const emailChannel = body.toEmail
+    ? channels.find(
+        (c) =>
+          c.type === 'EMAIL' &&
+          c.address.toLowerCase() === body.toEmail!.toLowerCase() &&
+          ['VERIFIED', 'OPERATOR_CONFIRMED'].includes(c.verificationStatus),
+      )
+    : channels.find((c) => c.type === 'EMAIL' && ['VERIFIED', 'OPERATOR_CONFIRMED'].includes(c.verificationStatus));
+  if (!emailChannel) {
+    throw new AppError(409, 'EMAIL_CHANNEL_UNVERIFIED', '该客户尚无已核验邮箱，请先在客户档案登记并确认收件邮箱');
+  }
+
+  await assertContact(repo, principal, { companyId, customerId, channelId: emailChannel.id }, 'quotation');
+
+  const smtp = await loadStoredSmtpMailbox(repo, principal, companyId);
+  const zoho = await repo.getEmailConnection(principal, companyId).catch(() => null);
+  // 与托管引擎 resolveMailTransport / email-connections.ts 保持一致：已连接的 Zoho 优先，否则走已启用的通用 SMTP
+  const useZoho = Boolean(zoho?.status === 'CONNECTED' && context.sendZohoEmail);
+  const useSmtp = !useZoho && Boolean(smtp?.enabled && smtp.status !== 'DISABLED');
+  if (!useSmtp && !useZoho) {
+    throw new AppError(409, 'EMAIL_NOT_CONNECTED', '尚未绑定可用企业邮箱，请先在「设置 → 发信邮箱」完成配置');
+  }
+
+  const term = String(quoteInput['term'] ?? 'EXW');
+  const currency = String(quoteInput['currency'] ?? 'USD');
+  const total = String(quoteResult['computedTotal'] ?? 'TBD');
+  const validUntil = String(quoteInput['validUntil'] ?? '');
+  const goods = Array.isArray(quoteInput['goods']) ? (quoteInput['goods'] as Array<Record<string, unknown>>) : [];
+  const conditions = (quoteInput['conditions'] ?? {}) as Record<string, unknown>;
+  const goodsLines = goods
+    .map(
+      (g, idx) =>
+        `${idx + 1}. ${String(g['description'] ?? 'Product')} — Qty: ${String(g['quantity'] ?? '')} ${String(g['unit'] ?? 'pcs')}`,
+    )
+    .join('\n');
+
+  // 准备正式报价单 / 形式发票 PDF 附件（SMTP 通道默认随邮件发送真实 PDF 单证）
+  let pdfAttachment: { filename: string; contentType: string; content: Buffer } | undefined;
+  let attachedDocumentType: 'QUOTATION' | 'PI' | undefined;
+  let attachedDocumentId: string | undefined;
+  if (useSmtp && body.attachPdf !== false) {
+    try {
+      const existingDocs = await repo.listTradeDocuments(principal, companyId, version.id);
+      const desiredType: 'QUOTATION' | 'PI' =
+        body.documentType ?? (existingDocs.some((d) => String(d['type']) === 'PI') ? 'PI' : 'QUOTATION');
+      let targetDoc = existingDocs
+        .filter((d) => String(d['type']) === desiredType)
+        .sort((a, b) => String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')))[0];
+      if (!targetDoc) {
+        const created = await createTradeDocumentForQuote(repo, principal, companyId, version.id, { type: desiredType });
+        targetDoc = created.document;
+      }
+      const pdfBytes = await renderTradeDocumentPdf({
+        document: targetDoc as unknown as Parameters<typeof renderTradeDocumentPdf>[0]['document'],
+        version: version as unknown as Parameters<typeof renderTradeDocumentPdf>[0]['version'],
+      });
+      const filename = `${desiredType}-V${version.revision}-${targetDoc.id.slice(0, 8)}.pdf`;
+      pdfAttachment = { filename, contentType: 'application/pdf', content: Buffer.from(pdfBytes) };
+      attachedDocumentType = desiredType;
+      attachedDocumentId = targetDoc.id;
+    } catch {
+      /* 若 PDF 生成意外失败，不阻断正文报价发送 */
+    }
+  }
+
+  const docTitleEn = attachedDocumentType === 'PI' ? 'Proforma Invoice (PI)' : 'Official Quotation';
+  const subject = body.subject || `${docTitleEn} V${version.revision} (${term} ${currency} ${total}) - ${company.displayName}`;
+  const emailBody =
+    body.body ||
+    [
+      `Dear ${customer.legalName} Team,`,
+      '',
+      body.note
+        ? body.note
+        : pdfAttachment
+          ? `Please find attached our ${docTitleEn} (${pdfAttachment.filename}) along with the key terms below:`
+          : `Please find below our formal quotation (Revision V${version.revision}) for your review:`,
+      '',
+      `Trade Term: ${term}`,
+      `Total Amount: ${currency} ${total}`,
+      validUntil ? `Valid Until: ${validUntil}` : '',
+      conditions['leadTime'] ? `Lead Time: ${String(conditions['leadTime'])}` : '',
+      conditions['payment'] ? `Payment Terms: ${String(conditions['payment'])}` : '',
+      goodsLines ? `\nItems:\n${goodsLines}` : '',
+      '',
+      'Please let us know if you need any technical datasheet, sample arrangement, or proforma invoice.',
+      '',
+      `Best regards,`,
+      company.displayName,
+    ]
+      .filter((line) => line !== '')
+      .join('\n');
+
+  const chineseSummary = `已向 ${customer.legalName} 发送${attachedDocumentType === 'PI' ? '形式发票 (PI)' : '正式报价单'} V${version.revision}（${term} ${currency} ${total}${pdfAttachment ? `，附 ${pdfAttachment.filename}` : ''}）`;
+  const conversation = await repo.ensureConversation(principal, companyId, customerId);
+  const priorMsgs = await repo.listConversationMessages(principal, conversation.id);
+  const threadHeaders = extractMailThreadHeaders(priorMsgs);
+  const policy = await getAutopilotPolicy(repo, principal, companyId);
+
+  if (useSmtp) {
+    const sent = await sendViaSmtpMailbox({
+      repo,
+      env,
+      principal,
+      companyId,
+      to: emailChannel.address,
+      subject,
+      body: emailBody,
+      ...(pdfAttachment ? { attachments: [pdfAttachment] } : {}),
+      ...threadHeaders,
+      dailySendCap: policy.dailySendCap,
+      warmupEnabled: policy.warmupEnabled,
+      warmupStartDate: policy.warmupStartDate,
+      bounceThresholdPct: policy.bounceCircuitThresholdPct,
+      transport: context.smtpTransport ?? defaultSmtpTransport,
+    });
+    const extRef = `smtp:${sent.messageId}`;
+    const msg = await repo.createConversationMessage(principal, {
+      companyId,
+      conversationId: conversation.id,
+      customerId,
+      channelId: emailChannel.id,
+      channelType: 'EMAIL',
+      direction: 'OUTBOUND',
+      origin: 'SMTP_API',
+      originalText: `Subject: ${subject}\n\n${emailBody}`,
+      chineseText: chineseSummary,
+      externalReference: extRef,
+      occurredAt: new Date().toISOString(),
+    });
+    await scheduleOutboundFollowUp(repo, principal, conversation, msg, version.id);
+    await markCustomerRfqHandledByQuotation(repo, principal, companyId, customerId);
+    let postQuoteSequence = false;
+    if (policy.autoFollowUpPostQuote) {
+      await startPostQuoteFollowUpSequence(repo, principal, companyId, {
+        customerId,
+        customerName: customer.legalName,
+        countryCode: customer.countryCode,
+        channelId: emailChannel.id,
+        quoteVersionId: version.id,
+      });
+      postQuoteSequence = true;
+    }
+    await repo.appendAudit(principal, {
+      action: 'QUOTATION_SENT_BY_EMAIL',
+      entityType: 'quote_version',
+      entityId: version.id,
+      after: {
+        customerId,
+        toEmail: emailChannel.address,
+        transport: 'SMTP',
+        messageId: extRef,
+        postQuoteSequence,
+        attachedPdfFilename: pdfAttachment?.filename ?? null,
+      },
+    });
+    return {
+      sent: true,
+      transport: 'SMTP' as const,
+      toEmail: emailChannel.address,
+      customerName: customer.legalName,
+      revision: version.revision,
+      messageId: extRef,
+      subject,
+      postQuoteSequence,
+      attachedPdfFilename: pdfAttachment?.filename ?? null,
+      attachedDocumentType: attachedDocumentType ?? null,
+      attachedDocumentId: attachedDocumentId ?? null,
+    };
+  }
+
+  // Zoho 分支：通过正式回复草稿走现有 Zoho 发送管线
+  const draft = await repo.createReplyDraft(principal, {
+    companyId,
+    conversationId: conversation.id,
+    customerId,
+    channelId: emailChannel.id,
+    channelType: 'EMAIL',
+    targetLanguage: 'en',
+    subject,
+    chineseText: chineseSummary,
+    localizedText: emailBody,
+    rationale: [`发送正式报价单 V${version.revision}`],
+    communicationSummary: chineseSummary,
+    missingInformation: [],
+    recommendedNextAction: '3 天后跟进报价反馈',
+    warnings: [],
+    evidenceClaimIds: [],
+    basisMessageId: priorMsgs.at(-1)?.id ?? null,
+    modelProvider: 'quotation',
+    modelName: 'deterministic',
+    modelMode: 'live',
+    parentDraftId: null,
+  });
+  await repo.transitionReplyDraft(principal, draft.id, 'DRAFT', 'REVIEWED');
+  const zohoRes = await context.sendZohoEmail!(principal, draft.id, 'reply', companyId, {
+    from: zoho!.primarySender,
+    to: emailChannel.address,
+    subject,
+    body: emailBody,
+  });
+  const extRef = String(zohoRes.draft.externalReference ?? 'zoho');
+  await markCustomerRfqHandledByQuotation(repo, principal, companyId, customerId);
+  let postQuoteSequence = false;
+  if (policy.autoFollowUpPostQuote) {
+    await startPostQuoteFollowUpSequence(repo, principal, companyId, {
+      customerId,
+      customerName: customer.legalName,
+      countryCode: customer.countryCode,
+      channelId: emailChannel.id,
+      quoteVersionId: version.id,
+    });
+    postQuoteSequence = true;
+  }
+  await repo.appendAudit(principal, {
+    action: 'QUOTATION_SENT_BY_EMAIL',
+    entityType: 'quote_version',
+    entityId: version.id,
+    after: { customerId, toEmail: emailChannel.address, transport: 'ZOHO', messageId: extRef, postQuoteSequence },
+  });
+  return {
+    sent: true,
+    transport: 'ZOHO' as const,
+    toEmail: emailChannel.address,
+    customerName: customer.legalName,
+    revision: version.revision,
+    messageId: extRef,
+    subject,
+    postQuoteSequence,
+    attachedPdfFilename: null,
+    attachedDocumentType: null,
+    attachedDocumentId: null,
+  };
+}
 
 const companyParams = z.object({ companyId: z.string().uuid() });
 const decideBodySchema = z.object({
@@ -331,199 +605,7 @@ export async function registerAutopilotRoutes(app: FastifyInstance, context: Aut
 
   app.post('/api/v1/companies/:companyId/quotations/:versionId/send-email', { preHandler: write }, async (request) => {
     const { companyId, versionId } = companyParams.extend({ versionId: z.string().uuid() }).parse(request.params);
-    const company = await requireCompany(request.user, companyId);
-    const body = z
-      .object({
-        subject: z.string().trim().min(1).max(240).optional(),
-        note: z.string().trim().max(3000).optional(),
-        body: z.string().trim().min(1).max(8000).optional(),
-        targetLanguage: z.string().trim().min(2).max(40).optional(),
-        toEmail: z.string().trim().email().optional(),
-      })
-      .parse(request.body ?? {});
-
-    const versions = await repo.listQuoteVersions(request.user.tenantId, companyId);
-    const version = versions.find((v) => v.id === versionId);
-    if (!version) throw new AppError(404, 'QUOTE_VERSION_NOT_FOUND', '未找到该正式报价版本');
-    const quoteInput = version.input as Record<string, unknown>;
-    const quoteResult = version.result as Record<string, unknown>;
-    const customerId = typeof quoteInput['customerId'] === 'string' ? quoteInput['customerId'] : '';
-    if (!customerId) throw new AppError(409, 'QUOTE_CUSTOMER_REQUIRED', '该报价未关联客户，无法直接发送');
-
-    const customer = await repo.getCustomer(request.user, customerId);
-    if (!customer || customer.companyId !== companyId) throw new AppError(404, 'CUSTOMER_NOT_FOUND', '报价关联客户不存在');
-    if (customer.profile?.['sourceType'] === 'EXERCISE' || customer.domain?.endsWith('.invalid')) {
-      throw new AppError(409, 'EXERCISE_CHANNEL', '演练客户不支持真实外发报价邮件');
-    }
-
-    const channels = await repo.listCustomerChannels(request.user, customerId);
-    const emailChannel = body.toEmail
-      ? channels.find(
-          (c) =>
-            c.type === 'EMAIL' &&
-            c.address.toLowerCase() === body.toEmail!.toLowerCase() &&
-            ['VERIFIED', 'OPERATOR_CONFIRMED'].includes(c.verificationStatus),
-        )
-      : channels.find((c) => c.type === 'EMAIL' && ['VERIFIED', 'OPERATOR_CONFIRMED'].includes(c.verificationStatus));
-    if (!emailChannel) {
-      throw new AppError(409, 'EMAIL_CHANNEL_UNVERIFIED', '该客户尚无已核验邮箱，请先在客户档案登记并确认收件邮箱');
-    }
-
-    await assertContact(repo, request.user, { companyId, customerId, channelId: emailChannel.id }, 'quotation');
-
-    const smtp = await loadStoredSmtpMailbox(repo, request.user, companyId);
-    const zoho = await repo.getEmailConnection(request.user, companyId).catch(() => null);
-    // 与托管引擎 resolveMailTransport / email-connections.ts 保持一致：已连接的 Zoho 优先，否则走已启用的通用 SMTP
-    const useZoho = Boolean(zoho?.status === 'CONNECTED' && context.sendZohoEmail);
-    const useSmtp = !useZoho && Boolean(smtp?.enabled && smtp.status !== 'DISABLED');
-    if (!useSmtp && !useZoho) {
-      throw new AppError(409, 'EMAIL_NOT_CONNECTED', '尚未绑定可用企业邮箱，请先在「设置 → 发信邮箱」完成配置');
-    }
-
-    const term = String(quoteInput['term'] ?? 'EXW');
-    const currency = String(quoteInput['currency'] ?? 'USD');
-    const total = String(quoteResult['computedTotal'] ?? 'TBD');
-    const validUntil = String(quoteInput['validUntil'] ?? '');
-    const goods = Array.isArray(quoteInput['goods']) ? (quoteInput['goods'] as Array<Record<string, unknown>>) : [];
-    const conditions = (quoteInput['conditions'] ?? {}) as Record<string, unknown>;
-    const goodsLines = goods
-      .map(
-        (g, idx) =>
-          `${idx + 1}. ${String(g['description'] ?? 'Product')} — Qty: ${String(g['quantity'] ?? '')} ${String(g['unit'] ?? 'pcs')}`,
-      )
-      .join('\n');
-
-    const subject = body.subject || `Official Quotation V${version.revision} (${term} ${currency} ${total}) - ${company.displayName}`;
-    const emailBody =
-      body.body ||
-      [
-        `Dear ${customer.legalName} Team,`,
-        '',
-        body.note ? body.note : `Please find below our formal quotation (Revision V${version.revision}) for your review:`,
-        '',
-        `Trade Term: ${term}`,
-        `Total Amount: ${currency} ${total}`,
-        validUntil ? `Valid Until: ${validUntil}` : '',
-        conditions['leadTime'] ? `Lead Time: ${String(conditions['leadTime'])}` : '',
-        conditions['payment'] ? `Payment Terms: ${String(conditions['payment'])}` : '',
-        goodsLines ? `\nItems:\n${goodsLines}` : '',
-        '',
-        'Please let us know if you need any technical datasheet, sample arrangement, or proforma invoice.',
-        '',
-        `Best regards,`,
-        company.displayName,
-      ]
-        .filter((line) => line !== '')
-        .join('\n');
-
-    const chineseSummary = `已向 ${customer.legalName} 发送正式报价单 V${version.revision}（${term} ${currency} ${total}）`;
-    const conversation = await repo.ensureConversation(request.user, companyId, customerId);
-    const priorMsgs = await repo.listConversationMessages(request.user, conversation.id);
-    const threadHeaders = extractMailThreadHeaders(priorMsgs);
-    const policy = await getAutopilotPolicy(repo, request.user, companyId);
-
-    if (useSmtp) {
-      const sent = await sendViaSmtpMailbox({
-        repo,
-        env,
-        principal: request.user,
-        companyId,
-        to: emailChannel.address,
-        subject,
-        body: emailBody,
-        ...threadHeaders,
-        dailySendCap: policy.dailySendCap,
-        warmupEnabled: policy.warmupEnabled,
-        warmupStartDate: policy.warmupStartDate,
-        bounceThresholdPct: policy.bounceCircuitThresholdPct,
-        transport: context.smtpTransport ?? defaultSmtpTransport,
-      });
-      const extRef = `smtp:${sent.messageId}`;
-      const msg = await repo.createConversationMessage(request.user, {
-        companyId,
-        conversationId: conversation.id,
-        customerId,
-        channelId: emailChannel.id,
-        channelType: 'EMAIL',
-        direction: 'OUTBOUND',
-        origin: 'SMTP_API',
-        originalText: `Subject: ${subject}\n\n${emailBody}`,
-        chineseText: chineseSummary,
-        externalReference: extRef,
-        occurredAt: new Date().toISOString(),
-      });
-      await scheduleOutboundFollowUp(repo, request.user, conversation, msg, version.id);
-      await markCustomerRfqHandledByQuotation(repo, request.user, companyId, customerId);
-      let postQuoteSequence = false;
-      if (policy.autoFollowUpPostQuote) {
-        await startPostQuoteFollowUpSequence(repo, request.user, companyId, {
-          customerId,
-          customerName: customer.legalName,
-          countryCode: customer.countryCode,
-          channelId: emailChannel.id,
-          quoteVersionId: version.id,
-        });
-        postQuoteSequence = true;
-      }
-      await repo.appendAudit(request.user, {
-        action: 'QUOTATION_SENT_BY_EMAIL',
-        entityType: 'quote_version',
-        entityId: version.id,
-        after: { customerId, toEmail: emailChannel.address, transport: 'SMTP', messageId: extRef, postQuoteSequence },
-      });
-      return { sent: true, transport: 'SMTP', toEmail: emailChannel.address, messageId: extRef, subject, postQuoteSequence };
-    }
-
-    // Zoho 分支：通过正式回复草稿走现有 Zoho 发送管线
-    const draft = await repo.createReplyDraft(request.user, {
-      companyId,
-      conversationId: conversation.id,
-      customerId,
-      channelId: emailChannel.id,
-      channelType: 'EMAIL',
-      targetLanguage: 'en',
-      subject,
-      chineseText: chineseSummary,
-      localizedText: emailBody,
-      rationale: [`发送正式报价单 V${version.revision}`],
-      communicationSummary: chineseSummary,
-      missingInformation: [],
-      recommendedNextAction: '3 天后跟进报价反馈',
-      warnings: [],
-      evidenceClaimIds: [],
-      basisMessageId: priorMsgs.at(-1)?.id ?? null,
-      modelProvider: 'quotation',
-      modelName: 'deterministic',
-      modelMode: 'live',
-      parentDraftId: null,
-    });
-    await repo.transitionReplyDraft(request.user, draft.id, 'DRAFT', 'REVIEWED');
-    const zohoRes = await context.sendZohoEmail!(request.user, draft.id, 'reply', companyId, {
-      from: zoho!.primarySender,
-      to: emailChannel.address,
-      subject,
-      body: emailBody,
-    });
-    const extRef = String(zohoRes.draft.externalReference ?? 'zoho');
-    await markCustomerRfqHandledByQuotation(repo, request.user, companyId, customerId);
-    let postQuoteSequence = false;
-    if (policy.autoFollowUpPostQuote) {
-      await startPostQuoteFollowUpSequence(repo, request.user, companyId, {
-        customerId,
-        customerName: customer.legalName,
-        countryCode: customer.countryCode,
-        channelId: emailChannel.id,
-        quoteVersionId: version.id,
-      });
-      postQuoteSequence = true;
-    }
-    await repo.appendAudit(request.user, {
-      action: 'QUOTATION_SENT_BY_EMAIL',
-      entityType: 'quote_version',
-      entityId: version.id,
-      after: { customerId, toEmail: emailChannel.address, transport: 'ZOHO', messageId: extRef, postQuoteSequence },
-    });
-    return { sent: true, transport: 'ZOHO', toEmail: emailChannel.address, messageId: extRef, subject, postQuoteSequence };
+    return sendQuoteEmailWithPdf(context, request.user, companyId, versionId, request.body);
   });
 
   /* ---------- 4. 企业基础价目与包装参数表 ---------- */

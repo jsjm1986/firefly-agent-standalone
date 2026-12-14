@@ -2209,6 +2209,21 @@ export class PostgresRepository implements Repository {
     });
   }
 
+  async updateConversationMessageTranslation(
+    principal: Principal,
+    messageId: string,
+    chineseText: string,
+  ): Promise<ConversationMessage | null> {
+    return this.tenantTx(principal.tenantId, async (c) => {
+      const r = await c.query('UPDATE conversation_messages SET chinese_text=$3 WHERE tenant_id=$1 AND id=$2 RETURNING *', [
+        principal.tenantId,
+        messageId,
+        chineseText,
+      ]);
+      return r.rows[0] ? mapConversationMessage(r.rows[0]) : null;
+    });
+  }
+
   async listConversationMessages(principal: Principal, id: string): Promise<ConversationMessage[]> {
     return this.tenantTx(principal.tenantId, async (c) =>
       (

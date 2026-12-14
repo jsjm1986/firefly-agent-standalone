@@ -172,7 +172,7 @@ export async function getMarketDiscoveryFrontier(
   planInput: GlobalDiscoveryPlanInput;
   dossier: CompanyDiscoveryDossier;
 }> {
-  const [{ planInput, frontierKey }, dossier] = await Promise.all([
+  let [{ planInput, frontierKey }, dossier] = await Promise.all([
     buildScopedPlanInput(repo, p, companyId, input),
     assembleCompanyDiscoveryDossier(repo, p, companyId, {
       countryCode: input.countryCode,
@@ -181,12 +181,33 @@ export async function getMarketDiscoveryFrontier(
       ...(input.industryLabel ? { industryLabel: input.industryLabel } : {}),
     }),
   ]);
-  const [frontierRows, knownIdentities, storedProspects, existingCustomers] = await Promise.all([
+  let [frontierRows, knownIdentities, storedProspects, existingCustomers] = await Promise.all([
     repo.listWorkspaceRecords(p, companyId, DISCOVERY_FRONTIER_KIND, frontierKey),
     repo.knownBuyerIdentities(p, companyId, planInput.countryCode).catch(() => []),
     loadProspectPool(repo, p, companyId, frontierKey),
     repo.listCustomers(p, companyId).catch(() => []),
   ]);
+
+  // 未显式指定产品名且默认 key 尚无记录时，优先复用该国已探索过的最高价值图谱，避免因产品别名分裂出多个空图谱
+  if (!input.productName?.trim() && !frontierRows.some((r) => r.recordKey === frontierKey)) {
+    const ccPrefix = `${planInput.countryCode}::`;
+    const sameCountryRows = await repo.listWorkspaceRecords(p, companyId, DISCOVERY_FRONTIER_KIND, ccPrefix).catch(() => []);
+    const bestExisting = sameCountryRows
+      .filter((r) => r.data && Array.isArray(r.data['slices']))
+      .sort((a, b) => {
+        const ua = Number(a.data['totalUniqueProspects'] ?? 0);
+        const ub = Number(b.data['totalUniqueProspects'] ?? 0);
+        if (ub !== ua) return ub - ua;
+        return Number(b.data['totalRounds'] ?? 0) - Number(a.data['totalRounds'] ?? 0);
+      })[0];
+    if (bestExisting && (Number(bestExisting.data['totalRounds'] ?? 0) > 0 || Number(bestExisting.data['totalUniqueProspects'] ?? 0) > 0)) {
+      frontierKey = bestExisting.recordKey;
+      const existingProd = typeof bestExisting.data['productName'] === 'string' ? bestExisting.data['productName'].trim() : '';
+      if (existingProd) planInput = { ...planInput, productName: existingProd };
+      frontierRows = [bestExisting];
+      storedProspects = await loadProspectPool(repo, p, companyId, frontierKey);
+    }
+  }
 
   const knownDomains = new Set<string>();
   const knownNames = new Set<string>();

@@ -4,7 +4,7 @@ import type { Claim, ProfileVersion } from '../db/types.js';
 // 一个产品的适用范围、生产条件或限制，不能同时充当「销售该产品」的证据。
 const category = (claim: Claim) => normalizedFactText(claim.category).replace(/[\s_-]+/g, '');
 export const isProductFact = (claim: Claim) =>
-  /^(?:core|main|primary|key)?(?:products?|services?)(?:name|line|scope|identity|category|model)?$|^(?:主营|主打|核心|主要)?(?:产品|服务|产品或服务)(?:名称|线|类别|范围|型号)?$|^型号$/.test(
+  /^(?:core|main|primary|key)?(?:products?|services?)(?:name|line|scope|identity|category|model|specs?|specifications?|standards?|parameters?|overview|specsandstandards?)?$|^(?:主营|主打|核心|主要)?(?:产品|服务|产品或服务)(?:名称|线|类别|范围|型号|规格|参数|信息|清单|特性|标准|规格与标准|规格参数|参数与标准)?$|^型号$/.test(
     category(claim),
   );
 
@@ -31,7 +31,7 @@ function statesUse(text: string) {
 }
 
 export const isUseFact = (claim: Claim) =>
-  /^(?:product|service|technical|intended|industry|target|typical|main)?(?:applications?|applicationscenarios?|uses?|usage|usecases?|applicability|applicationscope|applicationfield|applicationscene)$|^technicalscope$|^(?:产品|服务|主要|典型|适用)?(?:用途|应用|应用场景|应用领域|应用范围|技术范围|使用场景|场景)$/.test(
+  /^(?:product|service|technical|intended|industry|target|typical|main|primary|core|downstream)?(?:applications?|applicationscenarios?|uses?|usage|usecases?|applicability|applicationscope|applicationfield|applicationscene|scenarios?)$|^technicalscope$|^(?:产品|服务|主要|典型|适用|核心|行业|目标|下游)?(?:用途|应用|应用场景|应用领域|应用范围|应用行业|应用方向|技术范围|使用场景|使用领域|适用领域|场景|典型应用|适用对象与场景)$/.test(
     category(claim),
   ) &&
   statesUse(claim.claimText) &&
