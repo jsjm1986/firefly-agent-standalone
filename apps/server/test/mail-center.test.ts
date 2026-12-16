@@ -592,6 +592,7 @@ it('按当前产品和核准来源写作，隔离敏感和跨产品资料，模�
       });
     const ok = await compose({ mode: 'new_outreach', focus: ['样品或试用'] });
     expect(ok.statusCode).toBe(200);
+    expect(prompt).toContain('【销售依据】');
     expect(prompt).toContain('支持系统集成');
     expect(prompt).toContain('试用');
     expect(prompt).not.toContain('8800');

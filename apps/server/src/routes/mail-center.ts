@@ -13,7 +13,7 @@ import { dispatchOnce } from '../mail/dispatch-once.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { claimsForCustomer, linkedProducts, normalizedFactText } from '../db/profile-facts.js';
-import { salesContext } from '../workflows/sales-decision.js';
+import { salesContext, decideSales, salesDraftHint } from '../workflows/sales-decision.js';
 import { focusSchema, focusPrompt, AppError, type OutreachSequenceRecord, type Principal } from '@firefly/shared';
 import { effectiveDailySendCap, inferOutreachLanguage, renderTradeDocumentPdf } from '@firefly/domain';
 import { FakeChatProvider, type ChatProvider } from '@firefly/harness';
@@ -633,6 +633,7 @@ export async function registerMailCenterRoutes(app: FastifyInstance, context: Ma
 
     if (isRealChatProvider(chatProvider)) {
       try {
+        const salesDecision = body.mode === 'new_outreach' ? decideSales(context, customer) : undefined;
         const prompt = [
           `【我方企业】${company.displayName}（行业：${company.industry || '待核实'}）`,
           `【目标客户】${customer.legalName}（国家：${customer.countryCode || '未知'}，官网：${customer.domain || '未知'}）`,
@@ -642,6 +643,14 @@ export async function registerMailCenterRoutes(app: FastifyInstance, context: Ma
           approvedClaims.length ? approvedClaims.join('\n') : '暂无已核准事实（请仅陈述基础沟通与核实信息，勿承诺未核实认证）',
           '',
           ...(redlines.length ? ['【禁说红线（严格遵守）】', ...redlines.map((r) => `- ${r}`), ''] : []),
+          ...(salesDecision
+            ? [
+                '【销售依据】',
+                salesDraftHint(salesDecision),
+                ...(['HOLD', 'NURTURE'].includes(salesDecision.route) ? ['当前不建议首联：' + salesDecision.reason] : []),
+                '',
+              ]
+            : []),
           '【拟稿方向】',
           focusPrompt(body.focus) || '根据当前对话核实下一步，不假设买方有采购意向',
           '只有实物运输适用港口、装箱与贸易术语。服务业务请核对范围、交付、试用或验收。',

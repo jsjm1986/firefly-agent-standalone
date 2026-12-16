@@ -746,18 +746,23 @@ export async function supplyView(repo: Repository, p: Principal, companyId: stri
       if (historical && matches.length === 1) c.knownVia = 'CUSTOMER';
       if (c.purchases) c.purchases.cycle = historyOf(c.purchases.rows, c.company, country, [], now).cycle;
       const identity = buyerIdentity(country, c.company);
+      const excludedByRule =
+        rules.excludedBuyers.has(identity) ||
+        rules.badContacts.has(identity) ||
+        rules.excludedDomains.has(domain) ||
+        (!!crm &&
+          (rules.strategy.some((s) => s.countryCode === country && s.excludeBuyerTypes.some((t) => buyerTypeMatches(crm.buyerType, t))) ||
+            policies.blocked.has(crm.id)));
+      if (excludedByRule) c.excludedByRule = true;
+      else delete c.excludedByRule;
       const blocked =
         expired ||
         c.priority === 'HOLD' ||
         country !== trace.country ||
         matches.length > 1 ||
-        rules.excludedBuyers.has(identity) ||
-        rules.badContacts.has(identity) ||
-        rules.excludedDomains.has(domain) ||
+        excludedByRule ||
         (crm &&
-          (rules.strategy.some((s) => s.countryCode === country && s.excludeBuyerTypes.some((t) => buyerTypeMatches(crm.buyerType, t))) ||
-            policies.blocked.has(crm.id) ||
-            !['ACTIVE', 'READY_FOR_OUTREACH', 'NURTURING'].includes(crm.status) ||
+          (!['ACTIVE', 'READY_FOR_OUTREACH', 'NURTURING'].includes(crm.status) ||
             (domain && domainKey(crm.domain) && domainKey(crm.domain) !== domain)));
       const ctx = {
         market: !!target,

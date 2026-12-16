@@ -240,6 +240,7 @@ export type SupplyCandidate = {
   identityChecked: boolean;
   findings: ProcurementFinding[];
   replyConfirmed?: boolean;
+  excludedByRule?: boolean;
   priority: 'CHECK_FIRST' | 'CHECK' | 'HOLD';
   reason: string;
   next: string;

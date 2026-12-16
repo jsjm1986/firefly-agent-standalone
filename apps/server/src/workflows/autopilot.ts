@@ -4,7 +4,7 @@
  * 把原本割裂的「找买家 → 补联系人 → 核验入池 → 多步触达序列 → 收信分诊 → RFQ 报价预填 → 离屏战报」
  * 收束为一条受分级自治护栏（L1 全自动 / L2 批示包一键放行 / L3 红线人工拍板）约束的持久化闭环。
  */
-import { salesBasis, assertSalesRecipient, decideSales, chooseSalesChannel, salesContext } from './sales-decision.js';
+import { salesBasis, assertSalesRecipient, decideSales, chooseSalesChannel, salesContext, salesDraftHint } from './sales-decision.js';
 import { strategyForText } from './response-strategy.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -1979,7 +1979,7 @@ export async function runAutopilotCycle(
       const baseHint = isPostQuote
         ? POST_QUOTE_STEP_HINTS[Math.min(nextStep - 1, POST_QUOTE_STEP_HINTS.length - 1)]!
         : SEQUENCE_STEP_HINTS[Math.min(nextStep - 1, SEQUENCE_STEP_HINTS.length - 1)]!;
-      const salesHint = decision.route === 'RFQ' ? '先核对项目条件，不承诺投标或报价。' : '只了解需求，不声称对方正在采购。';
+      const salesHint = salesDraftHint(decision);
       const stepHint =
         (!isPostQuote && nextStep === 1 && isRoleAddress
           ? `${baseHint}（注：收件地址为企业采购/业务通用邮箱，请礼貌请对方协助转给负责该品类采购或技术评估的同事。）`

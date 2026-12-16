@@ -8,6 +8,7 @@ import {
   chooseSalesChannel,
   customerSalesPlan,
   salesBasis,
+  salesDraftHint,
   purchaseChecks,
   decideSales,
   type SalesContext,
@@ -102,7 +103,8 @@ describe('从企业原文到客户动作', () => {
   });
   it('同买方、在期项目和有效个人工作邮箱一一对应，审批前重读地址', () => {
     const t = trace();
-    const plan = () => decideSales({ ...ctx, traces: [t] }, customer);
+    const context = { ...ctx, traces: [t] };
+    const plan = () => decideSales(context, customer);
     const channels = ['other@alpha.co.uk', mailbox].map(
       (address, i) => ({ address, type: 'EMAIL', id: String(i), verificationStatus: 'VERIFIED' }) as CustomerChannel,
     );
@@ -110,25 +112,191 @@ describe('从企业原文到客户动作', () => {
     expect(chooseSalesChannel(plan(), channels)?.id).toBe('1');
     expect(chooseSalesChannel({ route: 'PROSPECT', reason: '' }, channels)).toBeUndefined();
     expect(() => assertSalesRecipient(plan(), channels[0]!.address)).toThrow('负责人');
+    const rfqBasis = salesBasis(context, customer, plan(), channels[1]!);
     t.candidates[0]!.buyerLink!.people[0]!.mail = 'DOMAIN';
     expect(plan().route).toBe('HOLD');
     t.candidates[0]!.buyerLink!.people[0]!.mail = 'CHECKED';
     t.candidates[0]!.website = 'https://beta.co.uk';
     expect(plan().route).toBe('HOLD');
     t.stale = true;
-    expect(() => assertSalesRecipient(plan(), mailbox)).toThrow('过期');
+    expect(plan()).toMatchObject({ route: 'PROSPECT' });
+    expect(plan().address).toBeUndefined();
+    expect(plan().evidence).toBeUndefined();
+    expect(() => assertSalesRecipient(plan(), mailbox)).not.toThrow();
+    expect(salesBasis(context, customer, plan(), channels[1]!)).not.toBe(rfqBasis);
   });
-  it('进口名录进入培育，不当成首联或当前需求，其他产品的项目不串用', () => {
+  it('进口名录作为主动开发依据，不当成首联或当前需求，其他产品的项目不串用', () => {
     const t = trace();
     const c = t.candidates[0]!;
     c.review!.demand = 'HISTORY';
     c.buyerLink!.evidence = 'IMPORT_LIST';
-    expect(decideSales({ ...ctx, traces: [t] }, customer).route).toBe('NURTURE');
+    const decision = decideSales({ ...ctx, traces: [t] }, customer);
+    expect(decision).toMatchObject({ route: 'PROSPECT', evidence: { basis: ['品类进口名录'], tenders: [] } });
+    expect(decision.address).toBeUndefined();
+    expect(decision.reason).toContain('不得声称');
     t.product = '其他产品';
-    expect(decideSales({ ...ctx, traces: [t] }, customer).route).toBe('PROSPECT');
+    const other = decideSales({ ...ctx, traces: [t] }, customer);
+    expect(other.route).toBe('PROSPECT');
+    expect(other.evidence).toBeUndefined();
     expect(buyerNameRelevance('Alpha Pumps Ltd', 'industrial heat pumps')).toBeGreaterThan(
       buyerNameRelevance('Industrial Ltd', 'industrial heat pumps'),
     );
+  });
+  it('相互冲突的采购证据仍暂停首联', () => {
+    const t = trace();
+    t.candidates[0]!.review!.demand = 'CONFLICT';
+    expect(decideSales({ ...ctx, traces: [t] }, customer).route).toBe('HOLD');
+  });
+  it('过期证据不作依据，但排除规则无论新旧都暂停首联', () => {
+    const t = trace();
+    t.stale = true;
+    t.candidates[0]!.excludedByRule = true;
+    expect(decideSales({ ...ctx, traces: [t] }, customer)).toMatchObject({
+      route: 'HOLD',
+      reason: '该客户在排除、暂缓或限制联系名单中，请核对后再联系',
+    });
+    const plain = trace();
+    plain.stale = true;
+    expect(decideSales({ ...ctx, traces: [plain] }, customer).route).toBe('PROSPECT');
+  });
+  it('排除规则命中的有效证据同样暂停首联', () => {
+    const t = trace();
+    t.candidates[0]!.excludedByRule = true;
+    expect(decideSales({ ...ctx, traces: [t] }, customer)).toMatchObject({
+      route: 'HOLD',
+      reason: '该客户在排除、暂缓或限制联系名单中，请核对后再联系',
+    });
+  });
+  it('旧报告版本的采购证据忽略，不阻止主动开发', () => {
+    const t = { ...trace(), reportId: 'OLD' };
+    const decision = decideSales({ ...ctx, traces: [t] }, customer);
+    expect(decision.route).toBe('PROSPECT');
+    expect(decision.evidence).toBeUndefined();
+  });
+  it('同国同产品的公开招标可作为有同类历史证据企业的联系背景', () => {
+    const vnCustomer = {
+      legalName: 'Truong Viet JSC',
+      countryCode: 'VN',
+      domain: 'truongviet.test',
+      status: 'READY_FOR_OUTREACH',
+      profile: { linkedProducts: [product] },
+    } as Customer;
+    const vnCtx: SalesContext = {
+      facts,
+      targets: [{ country: 'VN', product, reportId: 'R' }],
+      traces: [
+        {
+          country: 'VN',
+          product,
+          reportId: 'R',
+          buyer: 'Da Nang PC',
+          demands: [
+            { noticeId: 'IB-131', title: 'Gói thầu 131', url: 'https://example.test/131', deadline: '2026-12-28' },
+            { noticeId: 'IB-130', title: 'Gói thầu 130', url: 'https://example.test/130', deadline: '2026-12-28' },
+          ],
+          candidates: [
+            {
+              company: 'Truong Viet JSC',
+              website: 'https://truongviet.test',
+              priority: 'CHECK',
+              identityChecked: true,
+              review: { fit: 'REVIEW', demand: 'HISTORY', missing: ['x'] },
+              buyerLink: { evidence: 'IMPORT_LIST', people: [] },
+            },
+          ],
+        } as unknown as SupplyTrace,
+      ],
+    };
+    const early = decideSales(vnCtx, vnCustomer, new Date('2026-12-17T00:00:00Z'));
+    expect(early.route).toBe('PROSPECT');
+    expect(early.evidence?.basis).toEqual(['品类进口名录']);
+    expect(early.evidence?.tenders.map((t) => t.noticeId)).toEqual(['IB-130', 'IB-131']);
+    expect(early.evidence?.tenders[0]?.owner).toBe('Da Nang PC');
+    const hint = salesDraftHint(early);
+    expect(hint).toContain('Gói thầu 130');
+    expect(hint).toContain('不得声称对方参与投标');
+    const late = decideSales(vnCtx, vnCustomer, new Date('2026-12-29T00:00:00Z'));
+    expect(late.evidence?.tenders).toEqual([]);
+    const otherCustomer = { ...vnCustomer, legalName: 'Other VN Co', domain: 'other.test' } as Customer;
+    expect(decideSales(vnCtx, otherCustomer, new Date('2026-12-17T00:00:00Z')).evidence).toBeUndefined();
+    vnCtx.traces[0]!.stale = true;
+    expect(decideSales(vnCtx, vnCustomer, new Date('2026-12-17T00:00:00Z')).evidence).toBeUndefined();
+  });
+  it('无公开依据标签的匹配不生成开发依据，也不借用招标背景', () => {
+    const t = trace();
+    const c = t.candidates[0]!;
+    c.review = { fit: 'REVIEW', demand: 'UNKNOWN', missing: ['x'] };
+    c.buyerLink = { evidence: 'NONE', people: [] };
+    const tenderTrace = {
+      country: 'GB',
+      product,
+      reportId: 'R',
+      buyer: 'Da Nang PC',
+      demands: [{ noticeId: 'GB-1', title: 'Live tender', url: 'https://example.test/gb1', deadline: '2099-01-01' }],
+      candidates: [],
+    } as unknown as SupplyTrace;
+    const decision = decideSales({ ...ctx, traces: [t, tenderTrace] }, customer, new Date('2026-12-17T00:00:00Z'));
+    expect(decision.route).toBe('PROSPECT');
+    expect(decision.evidence).toBeUndefined();
+    expect(decision.reason).toBe('主动开发。只询问采购意向，不得声称客户正在采购');
+  });
+  it('招标可与历史证据分处不同采购跟踪，空采购方不渲染逗号', () => {
+    const vnCustomer = {
+      legalName: 'Truong Viet JSC',
+      countryCode: 'VN',
+      domain: 'truongviet.test',
+      status: 'READY_FOR_OUTREACH',
+      profile: { linkedProducts: [product] },
+    } as Customer;
+    const contractor = {
+      company: 'Truong Viet JSC',
+      website: 'https://truongviet.test',
+      priority: 'CHECK',
+      identityChecked: true,
+      review: { fit: 'REVIEW', demand: 'HISTORY', missing: ['x'] },
+      buyerLink: { evidence: 'IMPORT_LIST', people: [] },
+    };
+    const vnCtx: SalesContext = {
+      facts,
+      targets: [{ country: 'VN', product, reportId: 'R' }],
+      traces: [
+        {
+          country: 'VN',
+          product,
+          reportId: 'R',
+          buyer: '',
+          basis: 'HISTORY',
+          demands: [],
+          candidates: [contractor],
+        } as unknown as SupplyTrace,
+        {
+          country: 'VN',
+          product,
+          reportId: 'R',
+          buyer: 'Da Nang PC',
+          demands: [{ noticeId: 'IB-130', title: 'Gói thầu 130', url: 'https://example.test/130', deadline: '2026-12-28' }],
+          candidates: [],
+        } as unknown as SupplyTrace,
+      ],
+    };
+    const decision = decideSales(vnCtx, vnCustomer, new Date('2026-12-17T00:00:00Z'));
+    expect(decision.route).toBe('PROSPECT');
+    expect(decision.evidence?.tenders.map((t) => t.noticeId)).toEqual(['IB-130']);
+    expect(decision.evidence?.tenders[0]?.owner).toBe('Da Nang PC');
+    expect(
+      salesDraftHint({
+        route: 'PROSPECT',
+        reason: '',
+        evidence: {
+          basis: ['品类进口名录'],
+          tenders: [{ noticeId: 'IB-130', title: 'Gói thầu 130', url: '', deadline: '2026-12-28', owner: '' }],
+        },
+      }),
+    ).toContain('（截止 2026-12-28）');
+  });
+  it('拟稿提示按路由和证据生成', () => {
+    expect(salesDraftHint({ route: 'RFQ', reason: '' })).toContain('不承诺投标或报价');
+    expect(salesDraftHint({ route: 'PROSPECT', reason: '' })).toBe('只了解需求，不得声称对方正在采购。');
   });
   it('采购反馈按来信日期处理月底、半年、引用、冲突及退订', () => {
     const when = '2026-08-31T10:00:00Z';
@@ -186,7 +354,7 @@ describe('从企业原文到客户动作', () => {
 });
 
 describe('跨行业销售约束', () => {
-  it('历史采购不会因标点和公司后缀变化降级成普通开发；集团同域名不可合并', () => {
+  it('历史采购按标点和后缀归一后作为开发依据；集团同域名不合并证据', () => {
     const t = trace(),
       c = t.candidates[0]!;
     c.review!.demand = 'HISTORY';
@@ -199,10 +367,12 @@ describe('跨行业销售约束', () => {
     };
     const context = { ...ctx, traces: [t] };
     expect(customerSalesPlan(context, { ...customer, legalName: 'Alpha Limited.' }).products[0]).toMatchObject({
-      route: 'NURTURE',
+      route: 'PROSPECT',
       reviewAt: '2027-01-02',
     });
-    expect(decideSales(context, { ...customer, legalName: 'Alpha Europe Ltd' }).route).toBe('HOLD');
+    const group = decideSales(context, { ...customer, legalName: 'Alpha Europe Ltd' });
+    expect(group.route).toBe('PROSPECT');
+    expect(group.evidence).toBeUndefined();
     expect(purchaseChecks(context, { ...customer, legalName: 'Alpha Europe Ltd' })[0]?.people).toEqual([]);
     expect(decideSales({ ...context, blockedCountries: ['GB'] }, customer).route).toBe('HOLD');
   });
@@ -275,7 +445,8 @@ it('总联络地址仅展示同域、同国、近期可回查的转接线索，�
   const plan = customerSalesPlan(context, customer);
   expect(plan.checks[0]?.switchboards).toEqual([expect.objectContaining({ address: known.email })]);
   expect(plan.checks[0]?.people).toEqual([]);
-  expect(plan.decision.route).toBe('NURTURE');
+  expect(plan.decision.route).toBe('PROSPECT');
+  expect(plan.decision.address).toBeUndefined();
   t.stale = true;
   expect(customerSalesPlan(context, customer).checks[0]?.switchboards).toEqual([]);
 });

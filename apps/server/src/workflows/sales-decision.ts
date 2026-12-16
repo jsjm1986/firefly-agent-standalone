@@ -1,4 +1,13 @@
-import { buyerNext, buyerStage, buyerStages, type SupplyTrace, type Principal, type ProcurementWatch, AppError } from '@firefly/shared';
+import {
+  buyerNext,
+  buyerStage,
+  buyerStages,
+  type SupplyCandidate,
+  type SupplyTrace,
+  type Principal,
+  type ProcurementWatch,
+  AppError,
+} from '@firefly/shared';
 import { createHash } from 'node:crypto';
 import type { Customer, CustomerChannel, Repository, Claim, Opportunity } from '../db/types.js';
 import { linkedProducts, normalizedFactText as norm } from '../db/profile-facts.js';
@@ -42,11 +51,14 @@ export async function salesContext(repo: Repository, p: Principal, companyId: st
   };
 }
 
+export type SalesTender = { noticeId: string; title: string; url: string; deadline: string; owner: string };
+export type SalesEvidence = { basis: string[]; tenders: SalesTender[] };
 export type SalesDecision = {
   route: 'HOLD' | 'REVIEW' | 'PROSPECT' | 'RFQ' | 'NURTURE';
   reason: string;
   address?: string;
   product?: string;
+  evidence?: SalesEvidence;
 };
 type BuyerIdentity = Pick<Customer, 'legalName' | 'countryCode' | 'domain' | 'profile'>;
 // 只归一常见法律形式和排版，保留集团、分支和法律形式本身。
@@ -174,7 +186,56 @@ export function purchaseChecks(ctx: SalesContext, customer: BuyerIdentity) {
   });
 }
 
-export function decideSales(ctx: SalesContext, customer: Customer): SalesDecision {
+const EVIDENCE_BASIS_ORDER = ['历史交易', '历史投标/授标', '品类进口名录', '外采信号', '供应商入口', '历史采购记录'];
+function evidenceBasis(c: SupplyCandidate): string[] {
+  const basis: string[] = [];
+  const linkEvidence = c.buyerLink?.evidence;
+  if (linkEvidence === 'TRADE') basis.push('历史交易');
+  else if (linkEvidence === 'IMPORT_LIST') basis.push('品类进口名录');
+  else if (linkEvidence === 'SOURCING') basis.push('外采信号');
+  else if (linkEvidence === 'ENTRY') basis.push('供应商入口');
+  const kind = c.commercialEntry?.kind;
+  if (kind === 'BID' || kind === 'AWARD') basis.push('历史投标/授标');
+  else if (kind === 'CONTRACT' || kind === 'REPLENISH') basis.push('历史交易');
+  else if (kind === 'ACCESS') basis.push('供应商入口');
+  for (const row of c.purchases?.rows ?? []) {
+    if (row.origin === 'DOCUMENT') continue;
+    if (row.kind === 'AWARD') basis.push('历史投标/授标');
+    else if (row.period) basis.push('品类进口名录');
+    else if ((row.kind === 'CONTRACT' || row.kind === 'SHIPMENT') && row.scope === 'PRODUCT') basis.push('历史交易');
+  }
+  if (!basis.length && c.review?.demand === 'HISTORY') basis.push('历史采购记录');
+  return basis;
+}
+function salesTenders(ctx: SalesContext, customer: BuyerIdentity, product: string, now: Date): SalesTender[] {
+  const today = now.toISOString().slice(0, 10);
+  const tenders = new Map<string, SalesTender>();
+  for (const t of ctx.traces) {
+    if (t.stale || t.country !== customer.countryCode || norm(t.product) !== product) continue;
+    if (!ctx.targets.some((m) => m.reportId === t.reportId && m.country === customer.countryCode && norm(m.product) === product)) continue;
+    if (sameName(t.buyer ?? '', customer.legalName)) continue;
+    for (const d of t.demands ?? []) {
+      const deadline = String(d.deadline ?? '').slice(0, 10);
+      if (Number.isNaN(Date.parse(deadline)) || deadline < today || tenders.has(d.noticeId)) continue;
+      tenders.set(d.noticeId, { noticeId: d.noticeId, title: d.title || d.noticeId, url: d.url ?? '', deadline, owner: t.buyer ?? '' });
+    }
+  }
+  return [...tenders.values()].sort((a, b) => a.deadline.localeCompare(b.deadline) || a.noticeId.localeCompare(b.noticeId)).slice(0, 3);
+}
+export function salesDraftHint(decision: SalesDecision): string {
+  if (decision.route === 'RFQ') return '先核对项目条件和范围，不承诺投标或报价。';
+  let hint = '只了解需求，不得声称对方正在采购。';
+  const basis = decision.evidence?.basis;
+  if (basis?.length) hint += ' 可以说明我方从公开记录了解到对方有' + basis.join('、') + '，但不得据此推断当前需求。';
+  const tenders = decision.evidence?.tenders;
+  if (tenders?.length)
+    hint +=
+      ' 可以提及公开招标' +
+      tenders.map((t) => '「' + t.title.slice(0, 80) + '」（' + (t.owner ? t.owner + '，' : '') + '截止 ' + t.deadline + '）').join('、') +
+      '，说明我方可为该项目供货并询问对方是否参与；不得声称对方参与投标或负责该项目。';
+  return hint;
+}
+export function decideSales(ctx: SalesContext, customer: Customer, now: Date = new Date()): SalesDecision {
   const linked = linkedProducts(customer);
   const country = customer.countryCode;
   const candidates = matchingBuyers(ctx, customer);
@@ -185,13 +246,13 @@ export function decideSales(ctx: SalesContext, customer: Customer): SalesDecisio
   const hold = (reason: string): SalesDecision => ({ route: 'HOLD', reason });
   if (ctx.blockedCountries?.includes(country)) return hold('该国家已暂停或排除，请先在全球市场核对授权');
   if (customer.status === 'DISQUALIFIED') return hold('客户已排除');
+  if (candidates.some(({ c }) => c.excludedByRule)) return hold('该客户在排除、暂缓或限制联系名单中，请核对后再联系');
   if (products.size !== 1) return candidates.length ? hold('请核对本次采购对应的产品和项目') : review('先明确本次开发的产品或服务');
   const product = [...products][0]!;
   const targets = ctx.targets.filter((m) => norm(m.product) === product && m.country === country);
   const matches = candidates.filter(({ t }) => targets.some((m) => m.reportId === t.reportId));
   if ((ctx.registered?.some((m) => norm(m.product) === product && m.country === country) || candidates.length) && !targets.length)
     return hold('目标市场未启用或依据已变化，请重新确认');
-  if (candidates.length && !matches.length) return hold('采购证据与已选市场版本不一致，请刷新');
   const outcome = latestOutcome(ctx, customer, product);
   if (outcome?.status === 'ON_HOLD') return hold('商机已暂停，核对客户约定后再继续');
   if (outcome?.status === 'LOST' || outcome?.status === 'WON') {
@@ -201,22 +262,18 @@ export function decideSales(ctx: SalesContext, customer: Customer): SalesDecisio
     if (!newRequest) return { route: 'NURTURE', product, reason: outcomeAction(outcome) };
   }
   const readiness = commercialReadiness(ctx.facts, product, !!targets.length, false);
-  if (matches.length) {
-    const active = matches.filter(({ t }) => !t.stale);
-    if (!active.length) return hold('旧采购证据已过期或监测暂停，请先复查');
-    if (
-      active.some(
-        ({ c }) =>
-          !sameName(c.company, customer.legalName) || (c.website && customer.domain && domainKey(c.website) !== domainKey(customer.domain)),
-      )
-    )
-      return hold('名称或官网不一致，请核对买方主体及分支机构');
-    const explicitConflict = active.find(({ c }) => c.review?.demand === 'CONFLICT');
-    if (explicitConflict) return hold('发现暂不采购或相互冲突的证据，请复核范围');
-    const blocked = active.find(({ c }) => buyerStage(c) === 'HOLD');
-    if (blocked) return hold(buyerNext(blocked.c) || '采购证据存在冲突');
-    const demand = active.filter(({ c }) => ['FIRST', 'DEMAND', 'REPLIED'].includes(buyerStage(c)));
-    if (!demand.length) return { route: 'NURTURE', reason: '仅有历史或间接线索，按采购周期复查，不能作为在期询价首联' };
+  const active = matches.filter(({ t }) => !t.stale);
+  const consistent = ({ c }: { c: SupplyCandidate }) =>
+    sameName(c.company, customer.legalName) && !(c.website && customer.domain && domainKey(c.website) !== domainKey(customer.domain));
+  const valid = active.filter(consistent);
+  if (active.some((m) => !consistent(m) && ['FIRST', 'DEMAND', 'REPLIED'].includes(buyerStage(m.c))))
+    return hold('名称或官网不一致，请核对买方主体及分支机构');
+  const explicitConflict = valid.find(({ c }) => c.review?.demand === 'CONFLICT');
+  if (explicitConflict) return hold('发现暂不采购或相互冲突的证据，请复核范围');
+  const blocked = valid.find(({ c }) => buyerStage(c) === 'HOLD');
+  if (blocked) return hold(buyerNext(blocked.c) || '采购证据存在冲突');
+  const demand = valid.filter(({ c }) => ['FIRST', 'DEMAND', 'REPLIED'].includes(buyerStage(c)));
+  if (demand.length) {
     const checked = demand.filter(({ c }) => buyerStage(c) === 'FIRST');
     if (!checked.length) return hold(buyerNext(demand[0]!.c) || '核对项目和负责人');
     if (demand.length !== 1) return hold('存在多个采购项目，请按项目分别核对负责人和联系方式');
@@ -231,6 +288,17 @@ export function decideSales(ctx: SalesContext, customer: Customer): SalesDecisio
     if (emails.size !== 1 || !address || address.split('@')[1] !== host) return hold('请确认本次项目的唯一采购负责人和工作邮箱');
     if (!readiness.outreach) return hold(readiness.next);
     return { route: 'RFQ', address, product, reason: '在期需求与负责人邮箱已关联，请复核项目授权并审批首封' };
+  }
+  if (valid.length) {
+    if (!readiness.outreach) return review(readiness.next);
+    const basis = EVIDENCE_BASIS_ORDER.filter((b) => valid.some(({ c }) => evidenceBasis(c).includes(b)));
+    if (basis.length)
+      return {
+        route: 'PROSPECT',
+        product,
+        evidence: { basis, tenders: salesTenders(ctx, customer, product, now) },
+        reason: '有' + basis.join('、') + '的公开记录，可主动联系。只询问采购意向，不得声称客户正在采购',
+      };
   }
   if (!readiness.outreach) return review(readiness.next);
   return { route: 'PROSPECT', product, reason: '主动开发。只询问采购意向，不得声称客户正在采购' };
@@ -265,21 +333,25 @@ function outcomeAction(o: NonNullable<SalesContext['outcomes']>[number]) {
   if (/规格|技术|认证|spec|certif|technical/i.test(o.lostReason ?? '')) return '上次存在技术或准入差距，先核对新规格及可证明的改进';
   return '已失单，复盘原因，出现新采购信号后再评估';
 }
-export function customerSalesPlan(ctx: SalesContext, customer: Customer) {
+export function customerSalesPlan(ctx: SalesContext, customer: Customer, now: Date = new Date()) {
   const checks = purchaseChecks(ctx, customer);
   const links = linkedProducts(customer);
   const names = [
     ...new Set(links.length ? links : checks.length ? checks.map((x) => norm(x.product)) : profileProducts(ctx.facts).map(norm)),
   ];
-  const decision = decideSales(ctx, customer);
+  const decision = decideSales(ctx, customer, now);
   const products = names.map((product) => {
     const row =
       names.length === 1
         ? decision
-        : decideSales(ctx, {
-            ...customer,
-            profile: { ...customer.profile, linkedProducts: [product], researchOrigins: [], aiLinkedProducts: [] },
-          });
+        : decideSales(
+            ctx,
+            {
+              ...customer,
+              profile: { ...customer.profile, linkedProducts: [product], researchOrigins: [], aiLinkedProducts: [] },
+            },
+            now,
+          );
     const reviewAt = checks
       .filter((check) => norm(check.product) === product)
       .flatMap((check) => (check.reviewAt ? [check.reviewAt] : []))

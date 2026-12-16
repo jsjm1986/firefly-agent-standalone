@@ -177,7 +177,7 @@ export function defineOutreachBatch(repository: Repository, gateway: ModelGatewa
           }
           const channels = (await repository.listCustomerChannels(principal, customerId)).filter(verified);
           const selected = input.channels?.[customerId];
-          const { salesContext, decideSales } = await import('./sales-decision.js');
+          const { salesContext, decideSales, salesDraftHint } = await import('./sales-decision.js');
           const plan = decideSales(await salesContext(repository, principal, companyId), customer);
           const scoped = plan.address
             ? channels.filter((c) => c.type === 'EMAIL' && c.address.trim().toLowerCase() === plan.address)
@@ -196,12 +196,7 @@ export function defineOutreachBatch(repository: Repository, gateway: ModelGatewa
             : chooseBatchChannel(scoped, input.channelStrategy, batchAiCtx?.overrideChannelOrder);
           if (channel && !selected && scoped.filter((c) => c.type === channel.type).length > 1)
             return { legalName, code: 'RECIPIENT_REQUIRED', reason: '此渠道有多个已核验地址，请在客户详情中选择收件人' };
-          const context = [
-            plan.route === 'RFQ' ? '复核在期项目范围，不承诺投标或报价。' : '只探询需求，不得声称买方正在采购。',
-            focusPrompt(input.focus),
-          ]
-            .filter(Boolean)
-            .join(' ');
+          const context = [salesDraftHint(plan), focusPrompt(input.focus)].filter(Boolean).join(' ');
           if (channel) {
             try {
               await assertContact(repository, principal, { companyId, customerId, channelId: channel.id }, 'outreach');
