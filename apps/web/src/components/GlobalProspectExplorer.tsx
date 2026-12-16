@@ -1369,7 +1369,9 @@ export function GlobalProspectExplorer({
                               {BUYER_SOURCE_TIER_LABELS[item.sourceTier]}
                             </span>
                             {item.mxVerified === true ? (
-                              <span className="pe-tag pe-tag-ok">邮局可收信{item.mailProvider ? `·${item.mailProvider}` : ''}</span>
+                              <span className="pe-tag pe-tag-ok">
+                                域名有 MX，邮箱待核实{item.mailProvider ? `·${item.mailProvider}` : ''}
+                              </span>
                             ) : item.mxVerified === false ? (
                               <span className="pe-tag pe-tag-muted">暂无邮局记录</span>
                             ) : null}

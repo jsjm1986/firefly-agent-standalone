@@ -51,7 +51,18 @@ export function buyerTimeline(watch: ProcurementWatch, previous: BuyerMemory[] =
           add('SOURCE', row.date + ' · 补充的交易资料，待核原件', undefined, row.ref);
           continue;
         }
-        const kind = row.period ? '月度汇总，不能推算订单数' : row.kind === 'AWARD' ? '授标' : row.kind === 'SHIPMENT' ? '发货' : '合同';
+        const kind =
+          row.period === 'YEAR'
+            ? '年度进口商名录，未披露单据'
+            : row.period
+              ? '月度汇总，不能推算订单数'
+              : row.orderLine
+                ? '公开采购单行'
+                : row.kind === 'AWARD'
+                  ? '授标'
+                  : row.kind === 'SHIPMENT'
+                    ? '发货'
+                    : '合同';
         add(
           row.period ? 'SOURCE' : row.kind === 'AWARD' ? 'AWARD' : 'TRADE',
           [
@@ -59,6 +70,7 @@ export function buyerTimeline(watch: ProcurementWatch, previous: BuyerMemory[] =
             kind,
             row.scope === 'PRODUCT' ? '产品相关' : '仅品类相关',
             row.supplier,
+            row.contractEnd ? '公告到期日 ' + row.contractEnd : '',
             row.amount != null && row.currency ? row.currency + ' ' + row.amount : '',
           ]
             .filter(Boolean)
@@ -76,7 +88,7 @@ export function buyerTimeline(watch: ProcurementWatch, previous: BuyerMemory[] =
           edge.noticeId,
         );
       }
-      for (const page of c.supplierPages ?? []) add('ACCESS', '供应商准入 · ' + page.label, page.url);
+      for (const page of c.supplierPages ?? []) add('ACCESS', '采购与准入 · ' + page.label, page.url);
       const heads = c.findings.filter((f) => currentPurchasingHead(f, today));
       for (const f of heads) {
         const url = publicLink(f.sourceUrl);

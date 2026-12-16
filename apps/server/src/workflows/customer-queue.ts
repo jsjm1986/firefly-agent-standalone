@@ -1,3 +1,4 @@
+import { salesContext, customerSalesPlan } from './sales-decision.js';
 import { responseStrategy } from './response-strategy.js';
 import { contactPolicies } from '../db/contact-policy.js';
 import { accountAction } from '@firefly/domain';
@@ -34,17 +35,19 @@ export async function loadCustomerQueue(
     opportunity: Opportunity | null;
     followUp: FollowUpPlan | null;
     action: ReturnType<typeof accountAction>;
+    salesDecision: ReturnType<typeof customerSalesPlan>['decision'] | undefined;
     feedback: ReturnType<typeof responseStrategy>;
     now: number;
     restriction: import('../db/contact-policy.js').Restriction | null;
   }
 > {
-  const [conversations, opportunities, followUps, reachableIds, policies] = await Promise.all([
+  const [conversations, opportunities, followUps, reachableIds, policies, sales] = await Promise.all([
     repository.listConversations(principal, companyId),
     repository.listOpportunities(principal, companyId),
     repository.listFollowUpPlans(principal, companyId),
     repository.listReachableCustomerIds(principal, companyId),
     contactPolicies(repository, principal, companyId),
+    salesContext(repository, principal, companyId),
   ]);
   const reachable = new Set(reachableIds);
   const byCustomer = new Map(conversations.map((conversation) => [conversation.customerId, conversation] as const));
@@ -110,6 +113,17 @@ export async function loadCustomerQueue(
       action.dueAt = null;
       action.action = 'INBOX';
     }
+    let salesDecision;
+    if (!restriction && !conversation?.lastMessageAt && ['READY_FOR_OUTREACH', 'ACTIVE'].includes(customer.status)) {
+      const { decision: plan, products } = customerSalesPlan(sales, customer);
+      salesDecision = plan;
+      if (plan.route === 'HOLD' || plan.route === 'NURTURE') {
+        action.queue = plan.route === 'HOLD' ? 'VERIFY' : 'ENGAGED';
+        action.action = 'RECORD';
+        action.text = plan.reason;
+        action.dueAt = customer.nextActionAt ?? (plan.route === 'NURTURE' ? products[0]?.reviewAt : undefined) ?? null;
+      }
+    }
     const feedback =
       !restriction &&
       customer.status !== 'DISQUALIFIED' &&
@@ -120,12 +134,13 @@ export async function loadCustomerQueue(
         : undefined;
     if (feedback) {
       action.text = feedback.why + '。' + feedback.next;
+      if (feedback.action === 'reply' && lastMessage) action.dueAt = lastMessage.occurredAt;
       if (feedback.action !== 'reply') {
         action.queue = feedback.action === 'check' ? 'VERIFY' : 'ENGAGED';
         action.action = 'INBOX';
-        action.dueAt = null;
+        action.dueAt = feedback.dueAt ?? null;
       }
     }
-    return { conversation, lastMessage: lastMessage ?? null, opportunity, followUp, action, now, restriction, feedback };
+    return { salesDecision, conversation, lastMessage: lastMessage ?? null, opportunity, followUp, action, now, restriction, feedback };
   };
 }

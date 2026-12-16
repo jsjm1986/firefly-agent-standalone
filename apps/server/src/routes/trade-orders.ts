@@ -59,11 +59,12 @@ const orderData = tradeOrderInput.extend({
   opportunityId: z.string().uuid().nullable(),
   currency: z.string(),
   total: amount,
+  service: z.boolean().optional(),
   goods: z.array(goods).default([]),
   entries: z.array(entrySchema),
 });
 const quoteData = z.object({
-  input: z.object({ customerId: z.string().uuid(), simulation: z.boolean().optional(), currency: z.string() }),
+  input: z.object({ term: z.string().optional(), customerId: z.string().uuid(), simulation: z.boolean().optional(), currency: z.string() }),
   result: z.object({ ready: z.literal(true), computedTotal: amount }),
   opportunityId: z.string().uuid().optional(),
 });
@@ -140,7 +141,7 @@ function orderOf(row: WorkspaceRecord, today: string) {
   const paid = received >= total;
   const repurchase = data.entries.some((entry) => entry.type === 'REPURCHASE');
   const reminders = [
-    { type: 'SHIPMENT', label: '出运', dueAt: data.shipDueAt, completed: shipped },
+    { type: 'SHIPMENT', label: data.service ? '交付' : '出运', dueAt: data.shipDueAt, completed: shipped },
     { type: 'PAYMENT', label: '收款', dueAt: data.paymentDueAt, completed: paid },
     { type: 'REPURCHASE', label: '复购跟进', dueAt: data.repurchaseAt, completed: repurchase },
   ];
@@ -200,6 +201,22 @@ export function reviewTradeAmounts(orders: TradeOrder[], periodStart: string, pe
     }));
 }
 
+export function assertQuoteCurrent(input: Record<string, unknown>, day: string) {
+  if (input['simulation']) throw new AppError(409, 'SIMULATION_QUOTE', '试算报价不可发送或登记订单，请先签发正式版本');
+  const until = String(input['validUntil'] ?? '');
+  if (
+    !/^\d{4}-\d\d-\d\d$/.test(until) ||
+    !Number.isFinite(Date.parse(until)) ||
+    new Date(until).toISOString().slice(0, 10) !== until ||
+    until < day
+  )
+    throw new AppError(409, 'QUOTE_EXPIRED', '报价已过期或缺少有效期，请重新核对成本和条款并签发');
+  if (input['date'] && String(input['date']) > day) throw new AppError(409, 'QUOTE_NOT_EFFECTIVE', '报价尚未生效');
+}
+export async function assertQuoteSendable(repo: Repository, p: Principal, companyId: string, input: Record<string, unknown>) {
+  assertQuoteCurrent(input, businessDate(new Date(), await businessZone(repo, p, companyId)));
+}
+
 export async function createTradeOrder(
   repository: Repository,
   principal: Principal,
@@ -227,6 +244,7 @@ export async function createTradeOrder(
     opportunityId: facts.data.opportunityId ?? null,
     currency,
     total: facts.data.result.computedTotal,
+    ...(facts.data.input.term === 'SERVICE' ? { service: true } : {}),
     goods: items,
     entries: [],
   });
@@ -255,18 +273,21 @@ export async function createTradeOrder(
   // 下单后自动联动：停止未完结的多步开发/报价追单序列、更新客户状态与后续动作、同步商机为 WON
   try {
     const seqRows = await repository.listWorkspaceRecords(principal, companyId, 'OUTREACH_SEQUENCE', customerId);
-    const activeSeq = seqRows.find((r) => r.recordKey === customerId && r.data['status'] === 'ACTIVE');
+    const activeSeq = seqRows.find((r) => r.recordKey === customerId && ['ACTIVE', 'PAUSED'].includes(String(r.data['status'])));
     if (activeSeq) {
       await repository.updateWorkspaceRecord(principal, companyId, 'OUTREACH_SEQUENCE', customerId, {
         ...activeSeq.data,
         status: 'COMPLETED',
+        revision: Number(activeSeq.data['revision'] ?? 0) + 1,
         stopReason: `已登记正式外贸订单（${input.orderRef}），自动结束催单序列`,
         updatedAt: new Date().toISOString(),
       });
+      const { retireFollowups } = await import('../workflows/autopilot.js');
+      await retireFollowups(repository, principal, companyId, customerId);
     }
     await repository.updateCustomer(principal, customerId, {
       ...(customer.status !== 'ACTIVE' ? { status: 'ACTIVE' } : {}),
-      nextAction: `跟进订单 ${input.orderRef} 的生产备货、出运与回款`,
+      nextAction: `跟进订单 ${input.orderRef} 的交付与回款`,
       nextActionAt: input.shipDueAt || input.paymentDueAt || null,
     });
     if (facts.data.opportunityId) {

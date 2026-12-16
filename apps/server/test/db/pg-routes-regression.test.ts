@@ -241,7 +241,8 @@ describe.skipIf(!reachable)('routes 冒烟回归 · 真实 Postgres', () => {
         originalText: 'Please send your quotation.',
         chineseText: '请发来贵司报价。',
         externalReference: null,
-        occurredAt: new Date().toISOString(),
+        // The imported message predates the draft. Avoid racing the database server's clock.
+        occurredAt: new Date(Date.now() - 60000).toISOString(),
       });
       const replyDraft = await repository.createReplyDraft(principal, {
         companyId: company.id,

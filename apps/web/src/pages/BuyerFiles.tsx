@@ -1,4 +1,4 @@
-import type { BuyerEvent, BuyerFile, BuyerFilePage, BuyerReviewRequest } from '@firefly/shared';
+import type { BuyerArchetype, BuyerEvent, BuyerFile, BuyerFilePage, BuyerReviewRequest, OpportunityStage } from '@firefly/shared';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { conversationUrl } from '../WorkspaceScope';
@@ -8,6 +8,19 @@ import { countryNameZh } from '../utils/geography';
 const path = '/workspace/buyer-files';
 const limit = 8;
 const states = { DUE: '待复核', WATCH: '持续观察', DEFERRED: '已推迟', HOLD: '暂缓开发' };
+const stageLabels: Record<OpportunityStage, string> = {
+  QUALIFIED_REVIEW: '可提交评审',
+  ACTIONABLE_OUTREACH: '可审批首联',
+  ACTIVE_INVESTIGATION: '深度调查中',
+  WATCH_ONLY: '持续观察',
+};
+const archetypeLabels: Record<BuyerArchetype, string> = {
+  TENDER_OWNER: '公开招标业主',
+  TIER1_BIDDER_WINNER: '一线参标/历史中标方',
+  COMPONENT_IMPORTER: '核心部件进口/贸易商',
+  LOCAL_INTEGRATOR: '本地成套/集成商',
+  DIRECT_BUYER: '终端直采/准入企业',
+};
 const events: Record<BuyerEvent['kind'], string> = {
   FIRST: '首次发现',
   TRADE: '交易',
@@ -113,6 +126,13 @@ function FileRow({
     >
       <summary>
         <strong>{item.name}</strong> · {countryNameZh(item.country)}
+        {!held && item.checks?.[0]?.priorityTier && (
+          <>
+            {' · '}
+            <strong>{item.checks[0].priorityTier}级</strong>
+            {item.checks[0].opportunityStage && '（' + stageLabels[item.checks[0].opportunityStage] + '）'}
+          </>
+        )}
         {item.customerId && ' · 已有客户'}
         <span className={item.status === 'DUE' ? 'buyer-due' : ''}>
           {states[item.status]}
@@ -145,6 +165,119 @@ function FileRow({
           <p>
             <strong>{held ? '暂缓说明' : '下一步'}</strong> · {item.next}
           </p>
+          {!held &&
+            item.checks?.map((check) => (
+              <details key={check.product}>
+                <summary>
+                  {check.product}
+                  {check.priorityTier ? ' · ' + check.priorityTier + '级优先' : ''}
+                  {check.opportunityStage
+                    ? ' · ' + stageLabels[check.opportunityStage]
+                    : check.status === 'REVIEW'
+                      ? ' · 提交人工评审'
+                      : ' · 换供与采购权限待核'}
+                </summary>
+                {check.buyerArchetype && (
+                  <p>
+                    <strong>企业角色</strong> · {archetypeLabels[check.buyerArchetype]}
+                    {check.priorityScore !== undefined ? '（证据分 ' + check.priorityScore + '/100）' : ''}
+                  </p>
+                )}
+                <p>
+                  <strong>采购身份</strong> · {check.sourcing}
+                </p>
+                {check.demandSummary && (
+                  <p>
+                    <strong>需求窗口</strong> · 同市场在期项目 {check.demandSummary.openTenderCount} 个
+                    {check.demandSummary.nearestDeadline ? '（最近截止 ' + check.demandSummary.nearestDeadline + '）' : ''}
+                    {check.demandSummary.estimatedVolume ? ' · 折合用量：' + check.demandSummary.estimatedVolume : ''}
+                    {check.demandSummary.bundledPackage ? ' · 含配套/成套标包' : ''}
+                  </p>
+                )}
+                <p>
+                  <strong>换供条件</strong> · {check.access}
+                </p>
+                <p>
+                  <strong>决策权限</strong> · {check.authority}
+                </p>
+                <p>
+                  <strong>联系范围</strong> · {check.contact}
+                </p>
+                <p>
+                  <strong>采购节奏</strong> · {check.timing}
+                </p>
+                {!!check.decisionMakers?.length && (
+                  <div>
+                    <p>
+                      <strong>已定位负责人与岗位</strong>
+                    </p>
+                    <ul>
+                      {check.decisionMakers.map((dm, idx) => (
+                        <li key={idx}>
+                          {dm.name}（{dm.role}）{dm.contact ? ' · ' + dm.contact : ''} · {dm.authorityStatus}{' '}
+                          <Source url={dm.sourceUrl} title="来源" />
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {!!check.verifiedChannels?.length && (
+                  <div>
+                    <p>
+                      <strong>已核验联系渠道</strong>
+                    </p>
+                    <ul>
+                      {check.verifiedChannels.map((ch, idx) => (
+                        <li key={idx}>
+                          {ch.value}
+                          {ch.mx === 'FOUND' ? ' · MX正常' : ''} · {ch.permittedForOutreach ? '可审批首联' : '不可营销'} · {ch.note}{' '}
+                          <Source url={ch.sourceUrl} title="来源" />
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {check.outreachStrategy && (
+                  <div>
+                    <p>
+                      <strong>针对性开发切入</strong> · {check.outreachStrategy.entryAngle}
+                    </p>
+                    <p>
+                      <strong>首联必核</strong> · {check.outreachStrategy.verifyFirst.join('；')}
+                    </p>
+                    <p>
+                      <strong>推荐渠道</strong> · {check.outreachStrategy.recommendedChannel}
+                    </p>
+                    {!!check.outreachStrategy.avoidChannels.length && (
+                      <p>
+                        <strong>禁用渠道</strong> · {check.outreachStrategy.avoidChannels.join('；')}
+                      </p>
+                    )}
+                    <p>
+                      <strong>首联话术提纲</strong> · {check.outreachStrategy.firstTouchOutline}
+                    </p>
+                    {!!check.outreachStrategy.followUpMilestones.length && (
+                      <ul>
+                        {check.outreachStrategy.followUpMilestones.map((m, idx) => (
+                          <li key={idx}>
+                            {m.when} · {m.stage}：{m.objective}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+                <p>{check.next}</p>
+                {check.sources.map((s) => (
+                  <p key={s.url + s.note}>
+                    {s.note}{' '}
+                    <a href={s.url} target="_blank" rel="noreferrer">
+                      核对原文
+                    </a>
+                  </p>
+                ))}
+              </details>
+            ))}
           <FileEvidence item={item} />
           {!held && (
             <div className="buyer-file-actions">
@@ -356,7 +489,21 @@ export function BuyerFiles({
             <>
               <p aria-live="polite">
                 {page.total
-                  ? '共 ' + page.total + ' 家' + (filter.dueOnly ? '待复核' : '，' + page.due + ' 家待复核，' + page.held + ' 家暂缓')
+                  ? '共 ' +
+                    page.total +
+                    ' 家' +
+                    (filter.dueOnly ? '待复核' : '，' + page.due + ' 家待复核，' + page.held + ' 家暂缓') +
+                    (page.funnel && page.funnel.tierA + page.funnel.tierB + page.funnel.tierC > 0
+                      ? ' · 商机漏斗：可评审 ' +
+                        page.funnel.qualifiedReview +
+                        ' 家 / 可审批首联 ' +
+                        page.funnel.actionableOutreach +
+                        ' 家（A级 ' +
+                        page.funnel.tierA +
+                        ' 家、B级 ' +
+                        page.funnel.tierB +
+                        ' 家）'
+                      : '')
                   : filter.dueOnly
                     ? '暂无到期待复核的档案。'
                     : filter.query

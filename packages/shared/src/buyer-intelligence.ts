@@ -93,6 +93,7 @@ export type BuyerDiscoveredContact = {
   channelType: 'EMAIL' | 'PHONE' | 'LINKEDIN' | 'WHATSAPP';
   isRoleAddress?: boolean;
   mxVerified?: boolean;
+  emailVerified?: boolean;
   tier: BuyerSourceTier;
   sourceName: string;
   sourceUrl: string;

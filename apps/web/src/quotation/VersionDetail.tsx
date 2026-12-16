@@ -80,7 +80,10 @@ function DocumentPanel({
           <span className="qf-label">单证类型</span>
           <Select
             value={form.type}
-            options={DOC_TYPES.map((value) => ({ value, label: DOC_TYPE_ZH[value] }))}
+            options={DOC_TYPES.filter((t) => version.input.term !== 'SERVICE' || t !== 'PACKING').map((value) => ({
+              value,
+              label: DOC_TYPE_ZH[value],
+            }))}
             onChange={(next) => {
               setOrderId('');
               setForm({ ...emptyDocumentForm(), type: next });
@@ -117,12 +120,12 @@ function DocumentPanel({
         {showShipment ? (
           <label className="qf qf-wide">
             <span className="qf-label">
-              本批出运依据<em className="qf-required">*</em>
+              本批交付依据<em className="qf-required">*</em>
             </span>
             {order ? (
               <Select
                 value={form.shipmentRef || undefined}
-                placeholder="选择已登记的出运凭据"
+                placeholder="选择已登记的交付凭据"
                 options={order.entries
                   .filter((entry) => entry.type === 'SHIPMENT')
                   .map((entry) => ({ value: entry.reference, label: entry.reference }))}
@@ -131,7 +134,7 @@ function DocumentPanel({
             ) : (
               <Input
                 value={form.shipmentRef}
-                placeholder="本批全部报价货物的出运依据"
+                placeholder="本批全部报价项目的交付依据"
                 onChange={(event) => patch('shipmentRef', event.target.value)}
               />
             )}
@@ -203,6 +206,32 @@ export function VersionDetail({
 }) {
   const { message } = App.useApp();
   const [version, setVersion] = useState<QuoteVersionSnapshot | null>(null);
+  const [picked, selectDocs] = useState<string[]>([]);
+  const [exporting, toggleExport] = useState(false);
+  useEffect(() => selectDocs([]), [versionId, companyId]);
+  async function downloadBundle() {
+    if (!version || !picked.length || exporting) return;
+    toggleExport(true);
+    try {
+      const response = await fetch('/api/v1/companies/' + companyId + '/quotations/' + version.id + '/documents/bundle', {
+        method: 'POST',
+        headers: { authorization: 'Bearer ' + getToken(), 'content-type': 'application/json' },
+        body: JSON.stringify({ ids: picked }),
+      });
+      if (!response.ok || !response.headers.get('content-type')?.includes('application/zip'))
+        throw new Error('打包失败，请重新核对报价版本与所选单证。');
+      const href = URL.createObjectURL(await response.blob());
+      const a = document.createElement('a');
+      a.href = href;
+      a.download = '单证-V' + version.revision + '.zip';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(href), 2000);
+    } catch (e) {
+      message.error((e as Error).message);
+    } finally {
+      toggleExport(false);
+    }
+  }
   const [documents, setDocuments] = useState<TradeDocument[]>([]);
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [errorText, setErrorText] = useState('');
@@ -337,7 +366,12 @@ export function VersionDetail({
             <span className="rg-tag rg-tag-soft">{input.currency}</span>
             {input.simulation ? <span className="rg-tag quote-sim-tag">演练</span> : null}
             <span>保存于 {formatFullTime(version.createdAt)}</span>
-            {meta ? <span>{meta.label} · Incoterms® 2020</span> : null}
+            {meta ? (
+              <span>
+                {meta.label}
+                {input.term !== 'SERVICE' && ' · Incoterms® 2020'}
+              </span>
+            ) : null}
           </div>
         </div>
         <div className="quote-head-side">
@@ -407,7 +441,7 @@ export function VersionDetail({
         />
         {result?.goodsSubtotal ? (
           <p className="quote-subtotal-line">
-            货物小计 {input.currency} {result.goodsSubtotal}
+            {input.term === 'SERVICE' ? '服务' : '货物'}小计 {input.currency} {result.goodsSubtotal}
           </p>
         ) : null}
       </section>
@@ -503,7 +537,7 @@ export function VersionDetail({
           ) : null}
           {input.shipmentDate ? (
             <div className="rg-kv-item">
-              <span className="rg-kv-label">预计出运日</span>
+              <span className="rg-kv-label">预计交付日</span>
               <span className="rg-kv-value">{input.shipmentDate}</span>
             </div>
           ) : null}
@@ -527,7 +561,7 @@ export function VersionDetail({
               <span className="rg-kv-value">{input.route.destinationPort}</span>
             </div>
           ) : null}
-          {input.cargo?.packages ? (
+          {input.term !== 'SERVICE' && input.cargo?.packages ? (
             <div className="rg-kv-item">
               <span className="rg-kv-label">装运参数</span>
               <span className="rg-kv-value">
@@ -544,7 +578,7 @@ export function VersionDetail({
       <TradeOrdersPanel companyId={companyId} quoteId={versionId} canWrite={canWrite} canCreate={!input.simulation} state={orders} />
       <section className="quote-section">
         <h3>贸易单证</h3>
-        <p className="quote-section-note">按这份报价填写单证信息。分批出运时请选择对应批次，生成后可预览或下载。</p>
+        <p className="quote-section-note">按这份报价填写单证信息。分批交付时请选择对应批次，生成后可预览或下载。</p>
         {canWrite ? (
           <DocumentPanel
             companyId={companyId}
@@ -557,65 +591,87 @@ export function VersionDetail({
           />
         ) : null}
         {documents.length > 0 ? (
-          <ul className="quote-doc-list">
-            {documents.map((doc) => (
-              <li key={doc.id}>
-                <div className="quote-doc-main">
-                  <strong>{DOC_TYPE_ZH[doc.type] ?? doc.type}</strong>
-                  <small>
-                    {formatFullTime(doc.createdAt)}
-                    {doc.shipmentRef && ' · ' + doc.shipmentRef}
-                    {doc.shipmentTotal && ' · ' + input.currency + ' ' + doc.shipmentTotal}
-                    {doc.simulation ? ' · 演练' : ''} · {doc.id.slice(0, 8)}
-                  </small>
-                </div>
-                <span className="quote-doc-actions">
-                  <button
-                    type="button"
-                    className="rg-btn rg-btn-sm"
-                    onClick={() =>
-                      setPreview({ title: `${DOC_TYPE_ZH[doc.type] ?? doc.type} 预览`, html: buildDocumentHtml(doc, version) })
-                    }
-                  >
-                    预览
-                  </button>
-                  <button
-                    type="button"
-                    className="rg-btn rg-btn-sm rg-btn-primary"
-                    onClick={() => {
-                      const token = getToken();
-                      const url = `/api/v1/companies/${encodeURIComponent(companyId)}/quotations/${encodeURIComponent(version.id)}/documents/${encodeURIComponent(doc.id)}/pdf`;
-                      void fetch(url, { headers: token ? { authorization: `Bearer ${token}` } : {} })
-                        .then((r) => {
-                          if (!r.ok) throw new Error('PDF 生成失败');
-                          return r.blob();
-                        })
-                        .then((blob) => {
-                          const href = URL.createObjectURL(blob);
-                          const a = document.createElement('a');
-                          a.href = href;
-                          a.download = `${DOC_TYPE_ZH[doc.type] ?? doc.type}-V${version.revision}-${doc.id.slice(0, 8)}.pdf`;
-                          a.click();
-                          setTimeout(() => URL.revokeObjectURL(href), 1500);
-                        })
-                        .catch((err) => {
-                          message.error(err instanceof Error ? err.message : 'PDF 下载失败，请稍后重试');
-                        });
-                    }}
-                  >
-                    下载 PDF
-                  </button>
-                  <button
-                    type="button"
-                    className="rg-btn rg-btn-sm"
-                    onClick={() => downloadDocumentHtml(doc, version, DOC_TYPE_ZH[doc.type] ?? doc.type)}
-                  >
-                    下载 HTML
-                  </button>
-                </span>
-              </li>
-            ))}
-          </ul>
+          <>
+            <div className="wb-ui flex gap-2 items-center flex-wrap">
+              <button
+                type="button"
+                className="btn-outline"
+                onClick={() => selectDocs(picked.length ? [] : documents.slice(0, 25).map((d) => d.id))}
+              >
+                {picked.length ? '清空选择' : documents.length > 25 ? '选择前 25 份' : '全选本版本'}
+              </button>
+              <button type="button" className="btn-primary" disabled={!picked.length || exporting} onClick={downloadBundle}>
+                {exporting ? '正在打包…' : '打包下载 PDF（' + picked.length + '）'}
+              </button>
+              <span className="wb-muted">仅打包已生成的单证，请核对交付批次。</span>
+            </div>
+            <ul className="quote-doc-list">
+              {documents.map((doc) => (
+                <li key={doc.id}>
+                  <input
+                    type="checkbox"
+                    aria-label={'选择' + DOC_TYPE_ZH[doc.type] + ' ' + doc.id.slice(0, 8)}
+                    checked={picked.includes(doc.id)}
+                    disabled={exporting || (!picked.includes(doc.id) && picked.length >= 25)}
+                    onChange={(e) => selectDocs(e.target.checked ? [...picked, doc.id] : picked.filter((v) => v !== doc.id))}
+                  />
+                  <div className="quote-doc-main">
+                    <strong>{DOC_TYPE_ZH[doc.type] ?? doc.type}</strong>
+                    <small>
+                      {formatFullTime(doc.createdAt)}
+                      {doc.shipmentRef && ' · ' + doc.shipmentRef}
+                      {doc.shipmentTotal && ' · ' + input.currency + ' ' + doc.shipmentTotal}
+                      {doc.simulation ? ' · 演练' : ''} · {doc.id.slice(0, 8)}
+                    </small>
+                  </div>
+                  <span className="quote-doc-actions">
+                    <button
+                      type="button"
+                      className="rg-btn rg-btn-sm"
+                      onClick={() =>
+                        setPreview({ title: `${DOC_TYPE_ZH[doc.type] ?? doc.type} 预览`, html: buildDocumentHtml(doc, version) })
+                      }
+                    >
+                      预览
+                    </button>
+                    <button
+                      type="button"
+                      className="rg-btn rg-btn-sm rg-btn-primary"
+                      onClick={() => {
+                        const token = getToken();
+                        const url = `/api/v1/companies/${encodeURIComponent(companyId)}/quotations/${encodeURIComponent(version.id)}/documents/${encodeURIComponent(doc.id)}/pdf`;
+                        void fetch(url, { headers: token ? { authorization: `Bearer ${token}` } : {} })
+                          .then((r) => {
+                            if (!r.ok) throw new Error('PDF 生成失败');
+                            return r.blob();
+                          })
+                          .then((blob) => {
+                            const href = URL.createObjectURL(blob);
+                            const a = document.createElement('a');
+                            a.href = href;
+                            a.download = `${DOC_TYPE_ZH[doc.type] ?? doc.type}-V${version.revision}-${doc.id.slice(0, 8)}.pdf`;
+                            a.click();
+                            setTimeout(() => URL.revokeObjectURL(href), 1500);
+                          })
+                          .catch((err) => {
+                            message.error(err instanceof Error ? err.message : 'PDF 下载失败，请稍后重试');
+                          });
+                      }}
+                    >
+                      下载 PDF
+                    </button>
+                    <button
+                      type="button"
+                      className="rg-btn rg-btn-sm"
+                      onClick={() => downloadDocumentHtml(doc, version, DOC_TYPE_ZH[doc.type] ?? doc.type)}
+                    >
+                      下载 HTML
+                    </button>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </>
         ) : (
           <div className="rg-empty">尚未生成单证。</div>
         )}

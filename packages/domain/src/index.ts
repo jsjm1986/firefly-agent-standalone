@@ -7,7 +7,8 @@ export { domainKey, intakeRows, addMemory } from './intake/customer-intake.js';
 export type { IntakeRow, IntakeCustomer, MemoryEntry } from './intake/customer-intake.js';
 export * from './market/market-scope.js';
 export * from './research/research-origin.js';
-export { reviewPublicPages } from './research/source-check.js';
+export { buyerSite } from './intelligence/notice-review.js';
+export { reviewPublicPages, differentEntity } from './research/source-check.js';
 export { sourceDate } from './research/source-date.js';
 export * from './directory/integration-directory.js';
 export type { PublicResearchEvidence } from './gateways/model-gateway.js';
@@ -97,9 +98,17 @@ export * from './assessment/trade-capability.js';
 export { buyerTypeIsUnverified, buyerTypeMatches } from './market/buyer-segments.js';
 
 export type * from './intelligence/award-types.js';
-export { checkMailDomains } from './research/procurement-research.js';
-export { inspectSourcing } from './research/sourcing-signals.js';
-export { parseVietnamAwardPages } from './intelligence/vietnam-awards.js';
+export { checkMailDomains, departmentCards, linkedContactFindings, sharedMailbox } from './research/procurement-research.js';
+export { inspectSourcing, registrationWarning } from './research/sourcing-signals.js';
+export { parseVietnamAwardPages, vietnamArchiveLinks } from './intelligence/vietnam-awards.js';
+export { analyzeTenderQuantities, analyzeTenderScopeAndConditions } from './intelligence/tender-analyzer.js';
+export type {
+  TenderQuantityLine,
+  TenderQuantitySummary,
+  TenderConditionGate,
+  TenderConditionHit,
+  TenderScopeAnalysis,
+} from './intelligence/tender-analyzer.js';
 export { publicSubpage } from './source/website-fetcher.js';
 export { gradeRole, directoryPage, historicalPage } from './research/procurement-authority.js';
 
@@ -153,3 +162,5 @@ export {
   appendComplianceFooter,
 } from './outreach/delivery-policy.js';
 export type { InboundIntentKind, InboundIntentResult } from './outreach/delivery-policy.js';
+
+export { siteLookup, type SiteLookup } from './intelligence/buyer-sites.js';

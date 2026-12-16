@@ -1,3 +1,4 @@
+import { registerWorkbench } from './workbench.js';
 import { licensedFor } from '../env.js';
 import { careStatus, careRequest, changeCare } from '../workflows/care-plan.js';
 import { buyerFiles, buyerFileQuery, buyerReviewSchema, reviewBuyerFile } from '../workflows/buyer-files.js';
@@ -124,10 +125,12 @@ export async function registerWorkspaceRoutes(
     env: ServerEnv;
     repository: Repository;
     runtime: Pick<AgentRuntime<never>, 'getThread' | 'listEvents'>;
+    chatProvider?: import('@firefly/harness').ChatProvider;
     workflowRunner: WorkflowRunner;
   },
 ): Promise<void> {
   const repository = context.repository;
+  registerWorkbench(app, repository, context.chatProvider);
 
   app.get('/api/v1/workspace/companies', { preHandler: authenticate }, async (request) => ({
     role: request.user.role,

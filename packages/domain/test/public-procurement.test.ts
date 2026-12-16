@@ -4,6 +4,46 @@ import { createPublicProcurement } from '../src/intelligence/public-procurement.
 const at = Date.parse('2026-12-11T12:00:00Z');
 
 describe('独立公开采购来源', () => {
+  it('TED 结构化联络邮箱仅限单一买方、单一邮箱和未到期的产品公告', async () => {
+    const row = {
+      'publication-date': '2026-12-10',
+      'classification-cpv': ['48000000'],
+      'form-type': 'competition',
+      'notice-title': { deu: 'Software' },
+      'buyer-country': ['DEU'],
+      'buyer-name': { deu: ['Example GmbH'] },
+      'buyer-email': ['einkauf@buyer.test'],
+      'buyer-contact-point': ['Einkauf'],
+      'deadline-receipt-request-date-lot': ['2027-01-12'],
+    };
+    const variants = [
+      {},
+      { 'buyer-name': { deu: ['A', 'B'] } },
+      { 'buyer-email': ['info@a.test', 'info@b.test'] },
+      { 'buyer-email': ['privacy@buyer.test'] },
+      { 'form-type': 'result' },
+      { 'deadline-receipt-request-date-lot': ['2026-12-09'] },
+      { 'deadline-receipt-request-date-lot': [] },
+    ];
+    const reader = createPublicProcurement(
+      async () => Response.json({ notices: variants.map((v, i) => ({ ...row, ...v, 'publication-number': i + 1 + '-2026' })) }),
+      () => at,
+      async (rows) => {
+        for (const r of rows) r.mx = 'FOUND';
+      },
+    );
+    const notices = await reader.search({ product: 'software', procurementKeyword: 'software', cpvCode: '48000000', countryCode: 'DE' });
+    expect(notices).toHaveLength(7);
+    expect(notices.flatMap((n) => n.projectContacts ?? [])).toEqual([
+      expect.objectContaining({
+        email: 'einkauf@buyer.test',
+        purpose: 'PROJECT_ONLY',
+        kind: 'PUBLIC_INBOX',
+        mx: 'FOUND',
+        deadline: '2027-01-12',
+      }),
+    ]);
+  });
   it('TED 在同一分类下保留历史类别线索，并单列适用产品证据', async () => {
     let calls = 0;
     const reader = createPublicProcurement(
@@ -273,4 +313,40 @@ describe('独立公开采购来源', () => {
     const notices = await reader.search({ countryCode: 'DE', product: 'Übersetzungsdienst' });
     expect(notices.map((n) => n.contact?.email)).toEqual(['vergabe@buyer.example', undefined, undefined, undefined, undefined]);
   });
+});
+
+it('TED 分类下钻保留细分产品，分包、附属品类、续约和平台限制分别提示，同分类换词重新查询', async () => {
+  const row = {
+    'publication-date': '2026-12-10',
+    'classification-cpv': ['48210000'],
+    'form-type': 'competition',
+    'notice-title': { deu: 'Software' },
+    'buyer-country': ['DEU'],
+    'buyer-name': { deu: ['Example GmbH'] },
+    'buyer-email': ['einkauf@buyer.test'],
+    'buyer-internet-address': ['https://www.buyer.de/'],
+    'deadline-receipt-tender-date-lot': ['2027-01-12'],
+  };
+  const variants = [
+    {},
+    { 'buyer-internet-address': ['https://a.de/', 'https://b.de/'], 'main-classification-proc': ['45100000'] },
+    { 'description-proc': { deu: 'Verlängerung der Software' } },
+    { 'description-proc': { deu: 'Bieterfragen sind ausschließlich über das Vergabeportal zu senden.' } },
+    { 'main-classification-lot': ['48210000', '48210000'] },
+  ];
+  const reader = createPublicProcurement(
+    async () => Response.json({ notices: variants.map((v, i) => ({ ...row, ...v, 'publication-number': i + 1 + '-2026' })) }),
+    () => at,
+    async () => {},
+  );
+  const scope = { product: 'software', procurementKeyword: 'software', cpvCode: '48000000', countryCode: 'DE' };
+  const results = await reader.search(scope);
+  expect(results).toHaveLength(5);
+  expect(results[0]?.buyerWebsite).toBe('https://www.buyer.de/');
+  expect(results[1]?.buyerWebsite).toBeUndefined();
+  expect(results[1]?.reviewReasons?.join()).toContain('附属');
+  expect(results[2]?.reviewReasons?.join()).toContain('续约');
+  expect(results[3]?.projectContacts).toBeUndefined();
+  expect(results[4]?.reviewReasons?.join()).toContain('标段');
+  expect((await reader.search({ ...scope, procurementKeyword: 'inverters' }))[0]?.relevance).toBe('CATEGORY');
 });

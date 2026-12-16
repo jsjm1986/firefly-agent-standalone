@@ -1,12 +1,13 @@
 import { workConversations } from './customer-queue.js';
 import { contactPolicies } from '../db/contact-policy.js';
-import { AppError, type EnterpriseBrief, type Principal } from '@firefly/shared';
+import { priceCatalogItemSchema, AppError, type EnterpriseBrief, type Principal } from '@firefly/shared';
 import { directory } from '@firefly/domain';
 import type { Repository } from '../db/types.js';
 import { normalizedFactText } from '../db/profile-facts.js';
 import { researchState, unresolvedGaps } from './business-state.js';
 import { scopeList, scopeText } from './market-selection.js';
 import {
+  commercialReadiness,
   factsForProduct,
   hasFactSource,
   isProductFact,
@@ -39,6 +40,7 @@ export async function enterpriseBrief(repo: Repository, p: Principal, companyId:
     { blocked },
     assessment,
     marketPortfolio,
+    catalog,
   ] = await Promise.all([
     researchState(repo, p, companyId),
     repo.listSourceIndex(p, companyId),
@@ -51,11 +53,17 @@ export async function enterpriseBrief(repo: Repository, p: Principal, companyId:
     contactPolicies(repo, p, companyId),
     getLatestTradeAssessmentSummary(repo, p, companyId).catch(() => null),
     getGlobalMarketPortfolio(repo, p, companyId).catch(() => null),
+    repo.listWorkspaceRecords(p, companyId, 'PRICE_CATALOG', 'items'),
   ]);
   const sources = new Map(index.filter(enterpriseSource).map((s) => [s.id, s.title]));
   const backed = facts.filter((f) => hasFactSource(f) && sources.has(f.evidenceSourceId!));
   const pending = history.filter((f) => f.profileVersionId === profile?.id && ['DRAFT', 'PENDING'].includes(f.status));
   const matches = (name: string) => !product || normalizedFactText(name) === normalizedFactText(product);
+  const raw = catalog.find((r) => r.recordKey === 'items')?.data['items'];
+  const prices = (Array.isArray(raw) ? raw : []).flatMap((i) => {
+    const row = priceCatalogItemSchema.safeParse(i);
+    return row.success ? [row.data] : [];
+  });
   const products = profileProducts([...backed, ...pending.filter(isProductFact)], profile ?? undefined)
     .filter(matches)
     .map((name) => {
@@ -63,6 +71,24 @@ export async function enterpriseBrief(repo: Repository, p: Principal, companyId:
       return {
         name,
         confirmed: hasProduct,
+        readiness: commercialReadiness(
+          backed,
+          name,
+          progress.markets.some((m) => normalizedFactText(m.product) === normalizedFactText(name) && m.active.length > 0),
+          (() => {
+            const matched = prices.filter((i) => normalizedFactText(i.productName) === normalizedFactText(name));
+            const item = matched[0];
+            return (
+              matched.length === 1 &&
+              !!item &&
+              Number(item.exwUnitPrice) > 0 &&
+              !!item.leadTime &&
+              !!item.paymentTerms &&
+              !!item.loadingPort &&
+              !!item.defaultMarginPct
+            );
+          })(),
+        ),
         ready: hasProduct && hasUse,
         uses: unique(
           useFactsForProduct(backed, name)
@@ -177,7 +203,7 @@ export async function enterpriseBrief(repo: Repository, p: Principal, companyId:
       })),
     // 仅为内部研究方向。不能作为选定市场、成交记录或对外承诺。
     hints: {
-      buyers: unique(Array.isArray(buyers) ? buyers.map((row) => scopeText(obj(row)['segment'])) : []).slice(0, 6),
+      buyers: unique(Array.isArray(buyers) ? buyers.map((row) => scopeText(obj(row)['segment'])) : []),
       pastMarkets: scopeList(obj(body['exportCapability'])['markets']).slice(0, 8),
       gaps: scopeList(body['knowledgeGaps']).slice(0, 5),
       boundaries: scopeList(body['communicationBoundaries']).slice(0, 5),

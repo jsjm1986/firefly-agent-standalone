@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { AppError, type Principal } from '@firefly/shared';
 import { factsFingerprint, loadBusinessClaims, normalizedFactText } from '../db/profile-facts.js';
 import type { MarketAnalysis, Repository } from '../db/types.js';
-import { syncReportSelectionToPortfolio } from './global-market-portfolio.js';
+import { marketBlocks, syncReportSelectionToPortfolio } from './global-market-portfolio.js';
 
 export const scopeText = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
 export const scopeList = (value: unknown): string[] => (Array.isArray(value) ? value.map(scopeText).filter(Boolean) : []);
@@ -166,7 +166,9 @@ export async function saveMarketSelection(
   }
   const { product, fingerprint } = await currentReportBasis(repository, p, companyId, report, selection.state === 'ACTIVE');
   if (selection.state === 'ACTIVE') {
+    const blocked = await marketBlocks(repository, p, companyId);
     for (const code of codes) {
+      if (blocked.has(code)) throw new AppError(409, 'MARKET_BLOCKED', '国家已暂停或排除，请先核对全球市场设置');
       const blocker = marketMatchBlocker(report, code);
       if (blocker) throw new AppError(blocker.statusCode, blocker.code, code + ' · ' + blocker.message);
     }
@@ -227,7 +229,18 @@ export function marketMatchBlocker(report: MarketAnalysis, countryCode: string):
     return productRequired();
   }
   const priority = report.analysis['priorityCountries'];
-  const knownProcurement = scopeList(report.analysis['publicProcurementMarkets']).includes(countryCode);
+  const proof = report.analysis['categoryMarkets'];
+  const category =
+    Array.isArray(proof) &&
+    proof.some(
+      (item) =>
+        item?.countryCode === countryCode &&
+        item.hsCode === report.scope['hsCode'] &&
+        item.count > 0 &&
+        Date.parse(item.verifiedAt) <= Date.now() &&
+        Date.parse(item.latestPeriod) >= Date.now() - 1096 * 86400000,
+    );
+  const knownProcurement = category || scopeList(report.analysis['publicProcurementMarkets']).includes(countryCode);
   if (
     !knownProcurement &&
     report.modelMode === 'official-statistics' &&
@@ -295,6 +308,8 @@ export async function matchingTarget(
   if (!inScope.includes(target)) throw new AppError(409, 'TARGET_CHANGED', '目标市场或研究版本已变更，或与本次产品不一致，请重新选择');
   const reportId = scopeText(target.data['reportId']);
   const countryCode = scopeText(target.data['countryCode']);
+  if ((await marketBlocks(repository, p, companyId)).has(countryCode))
+    throw new AppError(409, 'MARKET_BLOCKED', '国家已暂停或排除，请先核对全球市场设置');
   const report = reportId ? await repository.getMarketAnalysis(p, companyId, reportId) : null;
   if (!report || report.version !== target.data['reportVersion'] || !reportCountries(report).has(countryCode)) {
     throw new AppError(409, 'TARGET_CHANGED', '目标市场缺少可核对的报告版本，请重新选择');

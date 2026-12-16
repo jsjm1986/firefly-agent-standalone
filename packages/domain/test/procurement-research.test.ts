@@ -349,3 +349,141 @@ describe('官网岗位和现任证据分级', () => {
     expect(result.evidence[0]?.sourceExcerpt).toBe('Eva Mayer, Einkaufsleiterin');
   });
 });
+it('买方官网首页缺少直链时，从公开地图选择采购目录，拒绝跨站及凭据链接，回读原文后才列入证据', async () => {
+  const home = 'https://agency.muster.de';
+  const legalName = 'Muster Procurement Agency';
+  const team = home + '/procurement/meet-team';
+  const requests: string[] = [];
+  const reader = {
+    fetch: async (url: string) => {
+      requests.push(url);
+      if (url.endsWith('/sitemap.xml'))
+        return makePage(
+          url,
+          '<urlset><loc>https://another.de/procurement/team</loc><loc>' +
+            home +
+            '/procurement/tenders?token=a</loc><loc>' +
+            team +
+            '</loc></urlset>',
+        );
+      if (url === team) return makePage(url, 'Eva Mayer, Einkaufsleiterin');
+      return { ...makePage(home, legalName), links: [] };
+    },
+  };
+  const docs = await reviewPublicPages(
+    reader,
+    [{ ...main, sourceUrl: home, evidenceType: 'ENTITY_IDENTITY', sourceExcerpt: legalName, countryCode: 'DE' }],
+    { legalName, domain: 'agency.muster.de', countryCode: 'DE', roles: [], useSitemap: true },
+  );
+  expect(requests).toEqual([home, home + '/sitemap.xml', team]);
+  expect(docs.findings).toContainEqual(
+    expect.objectContaining({ kind: 'PERSON', name: 'Eva Mayer', tenure: 'CURRENT_DIRECTORY', sourceUrl: team }),
+  );
+  expect(docs.evidence.some((e) => e.sourceUrl.endsWith('.xml'))).toBe(false);
+});
+it('长段落中的外部供应商登记说明保留原句，不能形成个人邮箱', () => {
+  const sentence = 'Für eine Aufnahme in die Bieterdatenbank wenden Sie sich bitte an vergabe@muster.de.';
+  const results = linkedContactFindings(
+    makePage('https://muster.de/ausschreibungen', 'Weitere Hinweise zum Verfahren. '.repeat(14) + sentence),
+    'https://muster.de',
+    'DE',
+    true,
+  );
+  expect(results).toMatchObject([{ kind: 'PORTAL', sourceExcerpt: sentence }]);
+  expect(results[0]?.email).toBeUndefined();
+});
+
+describe('采购负责人名片复查', () => {
+  const root = 'https://muster.de';
+  const read = (text: string, path = '/einkauf/') => linkedContactFindings(makePage(root + path, text), root, 'DE', true);
+  it.each([
+    ['Director of Procurement\nLena Braun\nEmail:\nlena.braun@muster.de', '/procurement/'],
+    ['Lena Braun (Leiterin Einkauf)\nTelefon: 0621 12345\nFax: 0621 12346\nE-Mail: lena.braun@muster.de', '/verwaltung/'],
+    ['Braun, Lena\nHead of Procurement\nProcurement\nlena.braun@muster.de', '/procurement/staff'],
+    ['Lena Braun\nEinkaufsleiterin\nTelefon: +49 671 23456\nEmail: lena.braun@muster.de', '/ansprechpersonen/'],
+    ['Directrice des achats\nLena Braun\nCourriel: lena.braun@muster.de', '/achats/'],
+  ])('支持各地公开部门页的明确条目 %s', (value, path) => {
+    expect(read(value, path)).toContainEqual(
+      expect.objectContaining({
+        kind: 'PERSON_EMAIL',
+        email: 'lena.braun@muster.de',
+        authority: 'PURCHASING_HEAD',
+        tenure: 'CURRENT_DIRECTORY',
+      }),
+    );
+  });
+  it('排除过期目录、新闻、歧义、跨人拼接及共享地址', () => {
+    const card = 'Director of Procurement\nLena Braun\nEmail: lena.braun@muster.de';
+    for (const rows of [
+      read(card, '/jobs/procurement/'),
+      read(card, '/news/procurement/'),
+      read('Former Staff\n' + card),
+      read(card.replace('Lena Braun', 'Lena Braun\nElena Meier')),
+      read(card.replace('lena.braun', 'procurement')),
+      read(card.replace('muster.de', 'external.org')),
+      read('Max Braun\n' + card),
+      read(card + '\nsecond@muster.de'),
+    ])
+      expect(rows.some((f) => f.kind === 'PERSON_EMAIL' && f.tenure === 'CURRENT_DIRECTORY')).toBe(false);
+  });
+  it('从采购入口再查同站名录，不扩展至第三层或站外', async () => {
+    const sourceUrl = 'https://muster.de';
+    const fetch = vi.fn(async (url: string) => {
+      if (url === sourceUrl)
+        return {
+          ...makePage(url, 'Muster GmbH – Informationen für unsere Lieferanten und Geschäftspartner'),
+          links: [{ url: '/procurement', label: 'Buying' }],
+        };
+      if (url.endsWith('sitemap.xml')) throw Error();
+      if (url.endsWith('/procurement'))
+        return {
+          ...makePage(url, 'Procurement'),
+          links: [
+            { url: '/procurement/team', label: 'Procurement team' },
+            { url: 'https://outside.de/team', label: 'Procurement team' },
+          ],
+        };
+      return { ...makePage(url, 'Anna Braun\nHead of Procurement'), links: [{ url: '/procurement/team/more', label: 'Procurement team' }] };
+    });
+    const r = await reviewPublicPages({ fetch }, [{ ...main, sourceUrl, evidenceType: 'ENTITY_IDENTITY', sourceExcerpt: 'Muster GmbH' }], {
+      domain: 'muster.de',
+      countryCode: 'DE',
+      legalName: 'Muster GmbH',
+      roles: [],
+      useSitemap: true,
+    });
+    expect(r.findings).toContainEqual(expect.objectContaining({ name: 'Anna Braun', tenure: 'CURRENT_DIRECTORY', anchorUrl: sourceUrl }));
+    expect(fetch.mock.calls.map((c) => c[0]).join(' ')).not.toMatch(/more|outside/);
+  });
+});
+
+it('同域未在首页导航的采购部门页须核对独立主体、页面原文及法人冲突', async () => {
+  const root = 'https://www.atlas.de/about';
+  const team = 'https://www.atlas.de/procurement/team';
+  const buyer = { domain: 'atlas.de', countryCode: 'DE', roles: [], legalName: 'Atlas GmbH', useSitemap: true };
+  const rows = [root, team].map((sourceUrl) => ({
+    ...main,
+    sourceUrl,
+    sourceExcerpt: 'Atlas GmbH',
+    evidenceType: 'ENTITY_IDENTITY',
+    countryCode: 'DE',
+  }));
+  const check = async (text: string, anchor = 'Official website of Atlas GmbH in Germany') =>
+    reviewPublicPages(
+      {
+        fetch: async (url: string) => ({
+          ...makePage(url, url === root ? anchor : text),
+          title: url === team ? 'Procurement team' : 'Company',
+          links: [],
+        }),
+      },
+      rows,
+      buyer,
+    );
+  const valid = await check('Emma Doe, Head of Procurement');
+  expect(valid.findings).toContainEqual(
+    expect.objectContaining({ name: 'Emma Doe', role: 'Head of Procurement', sourceUrl: team, anchorUrl: root }),
+  );
+  expect((await check('Other GmbH. Emma Doe, Head of Procurement')).findings).toEqual([]);
+  expect((await check('Emma Doe, Head of Procurement', 'Other GmbH')).findings).toEqual([]);
+});

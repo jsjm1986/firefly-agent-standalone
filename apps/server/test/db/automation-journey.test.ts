@@ -1,4 +1,8 @@
+import { materialUpload } from '../helpers/material-upload.js';
 import { verifyFixture } from '../verified-fixture.js';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -60,13 +64,223 @@ describe.skipIf(!reachable)('外贸自动化旅程与持久化写入', () => {
     ZOHO_REDIRECT_URI: 'https://app.example.com/api/v1/email-connections/zoho/callback',
     EMAIL_TOKEN_ENCRYPTION_KEY: 'journey-fixture-only-email-key',
   });
+  let uploadDir: string;
   beforeAll(async () => {
-    app = await buildServer({ env, modelGateway: gateway, emailDns: passingDns, fetchFn: emails.fetchFn });
+    uploadDir = await mkdtemp(join(tmpdir(), 'firefly-journey-'));
+    app = await buildServer({
+      env: { ...env, UPLOAD_DIR: uploadDir },
+      modelGateway: gateway,
+      emailDns: passingDns,
+      fetchFn: emails.fetchFn,
+    });
   });
   afterAll(async () => {
     await app?.close();
+    if (uploadDir) await rm(uploadDir, { recursive: true, force: true });
   });
 
+  it.each(['CIF', 'SERVICE'])('双行业用户旅程 %s 单一主体从已确认资料到交付、回款与复查', async (term) => {
+    const service = term === 'SERVICE';
+    const product = service ? '多语种软件订阅' : '玻璃绝缘子';
+    const text =
+      '本企业的核心产品为' + product + '，提供相关技术支持和实施培训，主要' + (service ? '用于出海企业的文档管理' : '用于高压输电线路');
+    const { principal, company, token } = await registerUser(app, randomUUID() + '@example.com', product + '企业');
+    const p = { ...principal, role: 'OWNER' as const },
+      companyId = company.id,
+      repo = app.repository,
+      headers = auth(token);
+    const base = '/api/v1/companies/' + companyId;
+    const thread = (await app.inject({ method: 'POST', url: '/api/v1/threads', headers, payload: {} })).json().thread;
+    const material = await materialUpload(app, headers, thread)({ 'product.txt': text }, { type: 'existing', companyId });
+    expect(material.companyId).toBe(companyId);
+    const source = (await repo.listSources(p, companyId)).find((row) => row.status === 'READY' && row.extractedText.includes(text))!;
+    expect(source).toBeDefined();
+    const fixture = { companyId, modelProvider: 'fixture', modelName: 'fixture', modelMode: 'live' };
+    const { profile, claims } = await repo.createProfile(p, {
+      ...fixture,
+      profile: {},
+      claims: ['CORE_PRODUCT', 'APPLICATION'].map((category) => ({
+        category,
+        product,
+        claimText: text,
+        evidenceSourceId: source.id,
+        evidenceExcerpt: text,
+        evidenceOrdinal: 0,
+        confidence: 0.99,
+        sensitive: false,
+      })),
+    });
+    for (const c of claims) await repo.decideClaim(p, c.id, 'APPROVED');
+    const { analysis } = await repo.createMarketAnalysis(p, {
+      ...fixture,
+      profileVersionId: profile.id,
+      scope: { product, countries: ['BR'] },
+      analysis: { sourceStatus: 'SOURCE_CHECKED', priorityCountries: [{ countryCode: 'BR', evidenceStatus: 'SOURCE_CHECKED' }] },
+      evidence: [],
+    });
+    const { saveMarketSelection } = await import('../../src/workflows/market-selection.js');
+    await saveMarketSelection(repo, p, companyId, analysis, { countryCodes: ['BR'], state: 'ACTIVE' });
+    const row = {
+      legalName: 'Buyer Brasil',
+      dedupeKey: 'BR:buyer',
+      domain: 'buyer.example',
+      countryCode: 'BR',
+      buyerType: '企业',
+      fitScore: 85,
+      intentScore: 50,
+      reachabilityScore: 0,
+      profile: {},
+      contacts: [],
+      evidence: [],
+    };
+    await repo.createDiscoveryJob(p, {
+      ...fixture,
+      marketAnalysisId: analysis.id,
+      mode: 'FOCUS',
+      criteria: { product },
+      targetCount: 1,
+      leads: [row],
+    });
+    const bench = async () => (await app.inject({ url: base + '/workbench', headers })).json();
+    const lead = (await bench()).leads[0];
+    expect(lead).toMatchObject({ product, legalName: row.legalName });
+    const collected = await app.inject({
+      method: 'POST',
+      url: '/api/v1/ui-actions',
+      headers,
+      payload: { action: 'import-leads', payload: { companyId, jobId: lead.jobId, leadIds: [lead.id] } },
+    });
+    expect(collected.statusCode, collected.body).toBe(200);
+    const customer = (await bench()).customers[0];
+    expect(customer).toMatchObject({ sourceLeadId: lead.id });
+    const mailbox = base + '/email-connection',
+      buyer = 'buyer@buyer.example',
+      sender = 'sales@manufacturer.example';
+    const channel = await repo.createCustomerChannel(p, {
+      companyId: company.id,
+      customerId: customer.id,
+      contactId: null,
+      type: 'EMAIL',
+      scope: 'COMPANY',
+      address: buyer,
+      displayName: 'Buyer',
+      verificationStatus: 'VERIFIED',
+      sourceUrl: null,
+    });
+    let requests = 0;
+    emails.setHandler((url, init) => {
+      if (url.includes('/oauth/v2/token'))
+        return json({ access_token: 'fixture-token', refresh_token: 'fixture-refresh', expires_in: 3600 });
+      if (url.endsWith('/api/accounts')) return json({ data: [{ accountId: 'test-account', primaryEmailAddress: sender }] });
+      if (url.endsWith('/messages') && init?.method === 'POST') {
+        requests++;
+        return json({ data: { messageId: 'fixture-' + requests } });
+      }
+      return new Response('', { status: 404 });
+    });
+    const post = (url: string, payload = {}) => app.inject({ method: 'POST', url, headers, payload });
+    await app.inject({
+      method: 'PUT',
+      url: mailbox,
+      headers,
+      payload: { domain: 'manufacturer.example', primarySender: sender, replyAddress: sender },
+    });
+    await post(mailbox + '/dns-check');
+    const state = new URL((await post(mailbox + '/oauth/start')).json().authorizationUrl).searchParams.get('state');
+    await app.inject({ url: '/api/v1/email-connections/zoho/callback?code=fixture&state=' + encodeURIComponent(state!), headers });
+    await verifyFixture(repo, p, customer.id);
+    const draft = await repo.createOutreachDraft(p, {
+      companyId: company.id,
+      customerId: customer.id,
+      channelId: channel.id,
+      channelType: 'EMAIL',
+      subject: 'Hello',
+      chineseText: '您好',
+      localizedText: 'Hello, may I send a catalogue?',
+      targetLanguage: 'en',
+      rationale: [],
+      warnings: [],
+      evidenceClaimIds: [],
+      modelProvider: 'fake',
+      modelName: 'fake',
+      modelMode: 'simulated',
+      parentDraftId: null,
+    });
+
+    const path = '/api/v1/outreach-drafts/' + draft.id;
+    const preview = (await app.inject({ url: path + '/email-preview', headers })).json();
+    expect((await post(path + '/send-email', preview)).statusCode).toBe(409);
+    const review = await post('/api/v1/ui-actions', { action: 'review-draft', payload: { draftId: draft.id } });
+    expect(review.statusCode, review.body).toBe(200);
+    const send = await post(path + '/send-email', preview);
+    expect(send.statusCode, send.body).toBe(200);
+    await post(path + '/send-email', preview);
+    expect(requests).toBe(1);
+    const conversation = await repo.getCustomerConversation(p, customer.id);
+    const receive = (originalText: string) =>
+      repo.createConversationMessage(p, {
+        companyId,
+        customerId: customer.id,
+        conversationId: conversation!.id,
+        channelId: channel.id,
+        channelType: 'EMAIL',
+        direction: 'INBOUND',
+        origin: 'MANUAL_IMPORT',
+        originalText,
+        chineseText: originalText.includes('remove') ? '请退订并停止联系。' : '请报价 300 单位。',
+        externalReference: null,
+        occurredAt: new Date().toISOString(),
+      });
+    await receive('Please send a quote for 300 units.');
+    expect((await repo.listConversationMessages(p, conversation!.id)).map((m) => m.direction)).toEqual(['OUTBOUND', 'INBOUND']);
+    const q = tradeCore.demo();
+    q.term = term;
+    q.simulation = false;
+    q.customerId = customer.id;
+    q.goods[0]!.description = product;
+    if (service) {
+      q.route.origin = 'Cloud subscription';
+      q.conditions.packingIncluded = false;
+      q.goods[0]!.unit = 'license';
+    }
+    const quote = await app.inject({
+      url: base + '/quotations',
+      headers: { ...headers, 'idempotency-key': randomUUID() },
+      method: 'POST',
+      payload: q,
+    });
+    expect(quote.statusCode, quote.body).toBe(201);
+    const { id: quoteId, result } = quote.json().version;
+    expect(Number(result.logisticsSubtotal) > 0).toBe(!service);
+    expect(result.tradeLabel.includes('Incoterms')).toBe(!service);
+    const doc = (payload: Record<string, unknown>) =>
+      app.inject({ url: base + '/quotations/' + quoteId + '/documents', method: 'POST', headers, payload });
+    expect((await doc({ type: 'QUOTATION' })).statusCode).toBe(200);
+    if (service) expect((await doc({ type: 'PACKING' })).json().error.code).toBe('SERVICE_NO_PACKING');
+    const orders = base + '/trade-orders';
+    const created = await app.inject({
+      url: orders,
+      headers,
+      method: 'POST',
+      payload: { quoteId, orderRef: 'PO-001', confirmation: '双方确认订单', repurchaseAt: '2024-05-06' },
+    });
+    expect(created.statusCode, created.body).toBe(200);
+    const orderId = created.json().order.id;
+    const record = (revision: number, entry: Record<string, unknown>) =>
+      app.inject({ url: orders + '/' + orderId, headers, method: 'PATCH', payload: { action: 'RECORD', revision, entry } });
+    expect((await record(1, { type: 'SHIPMENT', reference: 'DELIVERY-001', occurredOn: '2024-01-02', final: true })).statusCode).toBe(200);
+    expect((await doc({ type: 'INVOICE', orderId, shipmentRef: 'DELIVERY-001' })).statusCode).toBe(200);
+    const paid = await record(2, { type: 'PAYMENT', amount: result.computedTotal, reference: 'BANK-002', occurredOn: '2024-01-05' });
+    expect(paid.json().order).toMatchObject({ paid: true, shipped: true, due: ['REPURCHASE'] });
+    expect((await bench()).orders[0]).toMatchObject({ customerId: customer.id, shipped: !service });
+    await receive('Please remove me from your mailing list.');
+    const { assertContact } = await import('../../src/db/customer-verification.js');
+    await expect(assertContact(repo, p, { companyId, customerId: customer.id, channelId: channel.id }, 'outreach')).rejects.toMatchObject({
+      code: 'CONTACT_STOPPED',
+    });
+    expect(requests).toBe(1);
+    emails.calls.length = 0;
+  });
   it('开户直接使用本方服务资料，原文、商机和定时研究均按企业隔离，计划受市场和版本约束', async () => {
     const { principal: owner, company, token } = await registerUser(app, 'brief-' + randomUUID() + '@example.com', '星途咨询');
     const p = { ...owner, role: 'OWNER' as const };

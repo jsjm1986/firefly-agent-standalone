@@ -260,6 +260,7 @@ export function makeQuote(options: { today?: string; id?: string; description?: 
  * 逐行移植 —— 包括自定义 stage 费用的回退分支。
  */
 export function scope(q: QuoteInput, id: string): boolean {
+  if (q.term === 'SERVICE') return false;
   const t: IncotermRule = terms[q.term as IncotermId] || terms.EXW;
   if (!definitions.some((x) => x.id === id)) {
     const c = q.costs?.find((x) => x.id === id);
@@ -291,7 +292,18 @@ export function evaluate(input: QuoteInput, options: { today?: string } = {}): Q
   const warn = (code: string, message: string, path: string): void => {
     warnings.push({ code, message, path });
   };
-  const t = terms[q.term as IncotermId];
+  const service = q.term === 'SERVICE';
+  const t: IncotermRule = service
+    ? {
+        ...terms.EXW,
+        label: '服务交付',
+        name: 'Service delivery',
+        placeLabel: '服务交付范围或方式',
+        risk: '按双方确认的交付和验收条件执行',
+        cost: '服务费按明细核算',
+        note: '服务不适用国际货物贸易术语',
+      }
+    : terms[q.term as IncotermId];
   if (!t)
     return {
       ready: false,
@@ -309,7 +321,7 @@ export function evaluate(input: QuoteInput, options: { today?: string } = {}): Q
   if (!dateOk(q.date)) error('DATE', '报价日期无效', 'date');
   if (!dateOk(q.validUntil) || q.validUntil < q.date || q.validUntil < today) error('VALIDITY', '请填写尚未到期的报价有效期', 'validUntil');
   if (q.shipmentDate && (!dateOk(q.shipmentDate) || q.shipmentDate < q.date))
-    error('SHIP_DATE', '预计出运日应为有效的未来日期', 'shipmentDate');
+    error('SHIP_DATE', service ? '请核对预计交付日期' : '预计出运日应为有效的未来日期', 'shipmentDate');
   if (!q.route[t.place]?.trim()) error('NAMED_PLACE', '请填写' + t.placeLabel, 'route.' + t.place);
   if (t.sea && !['sea', 'inland_waterway'].includes(q.route.mode))
     error('MODE', q.term + ' 仅适用于海运或内河运输；请选择适合当前运输方式的术语', 'route.mode');
@@ -320,7 +332,7 @@ export function evaluate(input: QuoteInput, options: { today?: string } = {}): Q
     error('HANDOVER_PLACE', '请明确承运人交接地点', 'route.handover');
   if (t.main && q.route.destinationCharges === 'unknown')
     error('DEST_SCOPE', '请确认目的地卸货 / 操作费用在运输合同中的承担方式', 'route.destinationCharges');
-  if (!q.conditions.packingIncluded)
+  if (!service && !q.conditions.packingIncluded)
     error('PACKING', '请确认货物成本 / 售价已含约定出口包装；否则先纳入产品成本', 'conditions.packingIncluded');
   if (!q.customerId) error('CUSTOMER', '请选择本企业的报价客户', 'customerId');
   if (!q.conditions.payment?.trim()) error('PAYMENT', '请补充付款条件', 'conditions.payment');
@@ -636,7 +648,9 @@ export function evaluate(input: QuoteInput, options: { today?: string } = {}): Q
     termLabel: t.label,
     currency: q.currency,
     namedPlace: q.route[t.place] || '',
-    tradeLabel: q.term + ' ' + (q.route[t.place] || '［待指定地点］') + ' · Incoterms® 2020',
+    tradeLabel: service
+      ? '服务交付 · ' + (q.route.origin || '待明确范围')
+      : q.term + ' ' + (q.route[t.place] || '［待指定地点］') + ' · Incoterms® 2020',
     ready: issues.length === 0 && total !== null,
     issues,
     warnings,

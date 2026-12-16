@@ -107,15 +107,41 @@ it('国别月度统计复用以日期和 HS 为界，数据中断保留上轮且
   expect(saved.gaps.join('')).toContain('保留上次');
 });
 it('显式选中且官网列名的邮箱才提交，退信、跨企业和泛收地址不能成为可投递证明', async () => {
-  const email = 'contact@alpha.co.uk';
+  const email = 'anna@alpha.co.uk';
   const rows = [
     {
       candidates: [
         {
           priority: 'CHECK',
           identityChecked: true,
+          website: 'https://alpha.co.uk',
+          company: 'Alpha',
+          country: 'GB',
           assurance: [
-            { job: 'CORROBORATED', mail: 'DOMAIN', email },
+            {
+              job: 'CORROBORATED',
+              mail: 'DOMAIN',
+              email,
+              name: 'Anna Jones',
+              urls: ['https://alpha.co.uk/team'],
+              checkedAt: new Date().toISOString(),
+            },
+            {
+              job: 'LISTED',
+              mail: 'DOMAIN',
+              email: 'contact@alpha.co.uk',
+              name: 'Anna Jones',
+              urls: ['https://alpha.co.uk/team'],
+              checkedAt: new Date().toISOString(),
+            },
+            {
+              job: 'LISTED',
+              mail: 'DOMAIN',
+              email: 'lisa@another.org',
+              name: 'Lisa Jones',
+              urls: ['https://alpha.co.uk/team'],
+              checkedAt: new Date().toISOString(),
+            },
             { job: 'CONFLICT', mail: 'DOMAIN', email: 'other@alpha.co.uk' },
             { job: 'LISTED', mail: 'BOUNCED', email: 'blocked@alpha.co.uk' },
           ],
@@ -128,6 +154,8 @@ it('显式选中且官网列名的邮箱才提交，退信、跨企业和泛收�
     email,
     status: 'valid',
     smtp_check: true,
+    smtp_server: true,
+    verification: { date: new Date().toISOString().slice(0, 10), status: 'valid' },
     accept_all: false,
     block: false,
     webmail: false,
@@ -145,7 +173,41 @@ it('显式选中且官网列名的邮箱才提交，退信、跨企业和泛收�
     [{ status: 'invalid' }, 'INVALID'],
     [{ block: true }, 'UNKNOWN'],
     [{ smtp_check: null }, 'UNKNOWN'],
+    [{ smtp_server: false }, 'UNKNOWN'],
+    [{ verification: null }, 'UNKNOWN'],
+    [{ verification: { date: '2020-01-01', status: 'valid' } }, 'UNKNOWN'],
+    [{ verification: { date: '2099-01-01', status: 'valid' } }, 'UNKNOWN'],
+    [{ verification: { date: new Date().toISOString().slice(0, 10), status: 'invalid' } }, 'UNKNOWN'],
   ] as const) {
     expect((await hunterVerifier('test', async () => Response.json({ data: { ...good, ...patch } }))(email)).status).toBe(result);
+  }
+});
+
+it('外部核验遇到处理中可重查，沿用服务实际检查日并且不在网址泄露密钥', async () => {
+  const email = 'lena@alpha.co.uk',
+    key = 'demo-token-for-test';
+  const day = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+  const request = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+    Response.json({
+      data: {
+        email,
+        status: 'valid',
+        mx_records: true,
+        smtp_server: true,
+        smtp_check: true,
+        block: false,
+        disposable: false,
+        webmail: false,
+        accept_all: false,
+        verification: { date: day, status: 'valid' },
+      },
+    }),
+  );
+  request.mockResolvedValueOnce(new Response(null, { status: 202 }));
+  expect(await hunterVerifier(key, request as typeof fetch)(email)).toMatchObject({ status: 'VALID', checkedAt: day + 'T00:00:00.000Z' });
+  expect(request).toHaveBeenCalledTimes(2);
+  for (const [url, opts] of request.mock.calls) {
+    expect(String(url)).not.toContain(key);
+    expect(new Headers(opts?.headers).get('X-API-KEY')).toBe(key);
   }
 });

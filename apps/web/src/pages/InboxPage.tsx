@@ -1,3 +1,5 @@
+import { WhatsAppAccounts } from '../workbench/WhatsAppAccounts';
+import { useBench } from '../workbench/state';
 /**
  * 邮件中心（/inbox）：简洁优雅高效的 B2B 外贸邮件收发与双语回复工作台。
  *
@@ -147,6 +149,9 @@ export function InboxPage() {
   const [search, setSearch] = useState('');
   const [folder, setFolder] = useState<FolderKey>('all');
   const [emailOnly, setEmailOnly] = useState(false);
+  const [waNumber, setWaNumber] = useState('');
+  const [social, setSocial] = useState('');
+  const bench = useBench();
   const [railVisible, setRailVisible] = useState(true);
 
   const [echoByCustomer, setEchoByCustomer] = useState<Record<string, InboxMessage[]>>({});
@@ -302,6 +307,9 @@ export function InboxPage() {
   const rows = useMemo<Row[]>(() => {
     const term = search.trim().toLowerCase();
     return allRows.filter((row) => {
+      if (waNumber && !row.messages.some((m) => m.origin === 'WHATSAPP_CLOUD' && m.externalReference?.startsWith('wa:' + waNumber + ':')))
+        return false;
+      if (social && !row.channelTypes.includes(social)) return false;
       if (emailOnly && !row.primaryEmail && !row.channelTypes.includes('EMAIL')) return false;
       if (!matchesFolder(row.customer, row.conversation, row.messages, folder, row.sequence, row.openDrafts)) return false;
       if (!term) return true;
@@ -316,11 +324,14 @@ export function InboxPage() {
         .toLowerCase();
       return haystack.includes(term);
     });
-  }, [allRows, search, folder, emailOnly]);
+  }, [allRows, search, folder, emailOnly, social, waNumber]);
 
   const folderCounts = useMemo(() => {
     const counts: Record<FolderKey, number> = { all: 0, inbox: 0, reply: 0, sent: 0, drafts: 0, closed: 0 };
     for (const row of allRows) {
+      if (waNumber && !row.messages.some((m) => m.origin === 'WHATSAPP_CLOUD' && m.externalReference?.startsWith('wa:' + waNumber + ':')))
+        continue;
+      if (social && !row.channelTypes.includes(social)) continue;
       if (emailOnly && !row.primaryEmail && !row.channelTypes.includes('EMAIL')) continue;
       for (const tab of FOLDER_TABS) {
         if (matchesFolder(row.customer, row.conversation, row.messages, tab.key, row.sequence, row.openDrafts)) {
@@ -329,7 +340,7 @@ export function InboxPage() {
       }
     }
     return counts;
-  }, [allRows, emailOnly]);
+  }, [allRows, emailOnly, social, waNumber]);
 
   /* ---------- 选中客户（默认选中首位） ---------- */
   const selectedId = params.get('customerId') ?? '';
@@ -560,7 +571,11 @@ export function InboxPage() {
             className={`mc-email-filter-btn ${emailOnly ? 'is-active' : ''}`}
             aria-pressed={emailOnly}
             title={emailOnly ? '当前仅看邮件往来，点击查看全部渠道' : '点击仅筛选含邮箱或邮件往来的客户'}
-            onClick={() => setEmailOnly((v) => !v)}
+            onClick={() => {
+              setWaNumber('');
+              setSocial('');
+              setEmailOnly((v) => !v);
+            }}
           >
             <MailOutlined />
             <span>仅邮件</span>
@@ -845,7 +860,7 @@ export function InboxPage() {
                 <div className="mc-quick-reply">
                   <Input
                     size="small"
-                    bordered={false}
+                    variant="borderless"
                     className="mc-quick-input"
                     disabled={Boolean(blocked)}
                     value={quickIntent}
@@ -936,7 +951,7 @@ export function InboxPage() {
   return (
     <PageShell
       page={selected ? { page: 'inbox', customerId: selected.id } : undefined}
-      title="邮件中心"
+      title="全渠道沟通中心"
       wide
       fixedViewport
       actions={
@@ -966,6 +981,67 @@ export function InboxPage() {
 
       {boot === 'ready' && data?.companyId ? (
         <>
+          <div className="wb-ui flex flex-wrap items-center gap-2 border-b pb-2">
+            <select
+              aria-label="按沟通渠道筛选客户"
+              className="btn-outline"
+              value={emailOnly ? 'EMAIL' : social}
+              onChange={(e) => {
+                setWaNumber('');
+                setEmailOnly(e.target.value === 'EMAIL');
+                setSocial(e.target.value === 'EMAIL' ? '' : e.target.value);
+              }}
+            >
+              <option value="">全部渠道</option>
+              <option value="EMAIL">邮件</option>
+              <option value="WHATSAPP">WhatsApp</option>
+              <option value="LINKEDIN">LinkedIn</option>
+              <option value="FACEBOOK">Facebook</option>
+            </select>
+            <WhatsAppAccounts
+              key={bench.id}
+              compact
+              selected={waNumber}
+              onChanged={() => {
+                void load(true);
+                bench.refresh();
+              }}
+              onFilter={(v) => {
+                setWaNumber(v);
+                setEmailOnly(false);
+                setSocial('WHATSAPP');
+                setFolder('all');
+              }}
+            />
+            {waNumber && (
+              <button className="btn-outline" onClick={() => setWaNumber('')}>
+                业务号 {waNumber} ×
+              </button>
+            )}
+            <button className="btn-outline" onClick={() => bench.go('/settings?tab=mail')}>
+              邮箱管理
+            </button>
+            <button
+              className="btn-outline"
+              disabled={!selected || !bench.write}
+              onClick={() => {
+                setImportFocusShot(true);
+                setImportOpen(true);
+              }}
+            >
+              导入社媒截图
+            </button>
+            <button
+              className="btn-outline"
+              disabled={!selected || !bench.data?.customers.some((c) => c.id === selected.id)}
+              onClick={() => {
+                const c = bench.data?.customers.find((c) => c.id === selected?.id);
+                if (c) bench.open(c);
+              }}
+            >
+              客户全景画像
+            </button>
+          </div>
           <MailCenterBar
             companyId={data.companyId}
             status={mailStatus}
@@ -1042,7 +1118,7 @@ export function InboxPage() {
         </>
       ) : null}
 
-      <Drawer title="写新邮件" open={newMailOpen} onClose={() => setNewMailOpen(false)} width={680} destroyOnClose>
+      <Drawer title="写新邮件" open={newMailOpen} onClose={() => setNewMailOpen(false)} size={680} destroyOnHidden>
         <div className="mc-new-mail-drawer">
           <div className="mc-new-mail-picker">
             <label>选择收件客户</label>

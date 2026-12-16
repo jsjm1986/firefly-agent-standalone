@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { SourcingSignal } from '@firefly/shared';
 import { publicSitemapPath, publicSubpage, type SafeWebsiteSourceFetcher, type WebsiteFetchResult } from '../source/website-fetcher.js';
 
-type Input = { website: string; company: string; product: string; keyword: string; country: string; signal: AbortSignal };
+type Input = { hints?: string[]; website: string; company: string; product: string; keyword: string; country: string; signal: AbortSignal };
 type Report = { signals: SourcingSignal[]; checked: string[]; gaps: string[] };
 const clean = (s: string) => s.replace(/\s+/g, ' ').trim();
 const fold = (s: string) => clean(s).normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replaceAll('đ', 'd');
@@ -13,7 +13,7 @@ const words = (s: string) =>
 const ignore =
   /\b(?:blog|news|prensa|noticias|case studies|case study|projects?|portfolio|careers?|jobs|vacancies|shop|cart|catalog|products?|collections|customers?|press|archive|tin tuc|tuyen dung|du an|san pham|khach hang|huong dan mua hang|privacy|payment|finance|pagamento)\b|新闻|案例|招聘|产品中心|商城|隐私|支付|中标公示/iu;
 const buying =
-  /\b(?:rfq|tenders?|bids?|procurement|purchasing|supplier registration|vendor registration|become (?:a |our )?supplier|suppliers?|vendors?|sourcing|outsourcing|compras|licitacao|fornecedores?|cotacao|moi thau|goi thau|moi chao gia|moi bao gia|nha cung cap|mua sam|thu mua|mua hang)\b|招标|询价|采购|供应商|外协/iu;
+  /\b(?:rfq|einkauf|beschaffung|lieferant(?:en)?|lieferantenbewerbung|ausschreibung|achats|fournisseurs?|proveedores?|compras|acquisti|fornitori|tenders?|bids?|procurement|purchasing|supplier registration|vendor registration|become (?:a |our )?supplier|suppliers?|vendors?|sourcing|outsourcing|compras|licitacao|fornecedores?|cotacao|moi thau|goi thau|moi chao gia|moi bao gia|nha cung cap|mua sam|thu mua|mua hang)\b|招标|询价|采购|供应商|外协/iu;
 const about =
   /\b(?:about|who we are|company profile|our factory|production|manufacturing|factory|imports?|importacao|quem somos|sobre nos|gioi thieu|nha may|ve chung toi|thu ngo|ho so nang luc|san xuat|nhap khau)\b|关于我们|公司简介|生产能力|进口业务/iu;
 const trace = /\b(?:truy xuat|nguon goc|xuat xu|traceability|raw materials|origem dos materiais|rastreabilidade)\b|原料溯源|来源追溯/iu;
@@ -39,7 +39,7 @@ function actor(input: Input) {
     .filter((n) => n.length >= 4 && n.length <= 200)
     .map((n) => n.replace(/[.*+?^$()|[\]\\]/g, '\\$&'));
   return new RegExp(
-    '^(?:(?:we|our company|chung toi|cong ty chung toi|nossa empresa|nos' +
+    '^(?:(?:we|wir|nous|nosotros|noi|our company|chung toi|cong ty chung toi|nossa empresa|nos' +
       (names.length ? '|' + names.join('|') : '') +
       ')(?:\\s+|[,，:：]\\s*)|我司|我们公司|本公司|我们|本集团|我厂|本厂)',
     'iu',
@@ -56,21 +56,21 @@ function kindOf(value: string, owner: RegExp, procurementPage: boolean): Sourcin
       '',
     );
   if (
-    /on behalf of|for our clients|our customers|our client|was awarded|awarded (?:us|the)|we won|contract award|cancelled|canceled|withdrawn|revogad|cancelad|adjudicad|ganhamos|trung thau|huy thau|da huy|khach hang|thay mat|代客户|我司中标|中标公告|招标终止|终止招标|已取消|已撤销|作废|代为采购/.test(
+    /on behalf of|for our clients|our customers|our client|was awarded|awarded (?:us|the)|we won|contract award|cancelled|canceled|withdrawn|revogad|cancelad|adjudicad|ganhamos|trung thau|huy thau|da huy|im auftrag|fur unsere kunden|nos clients|pour le compte|nuestros clientes|khach hang|thay mat|代客户|我司中标|中标公告|招标终止|终止招标|已取消|已撤销|作废|代为采购/.test(
       value,
     )
   )
     return;
   if (
     (own &&
-      /^(?:(?:do not|don't|does not|no longer|are not|not) (?:purchase|buy|purchasing|buying|source|accept(?:ing)? (?:new )?(?:suppliers?|vendors?))\b|khong (?:con |co nhu cau )?(?:mua|thu mua|tiep nhan nha cung cap)|nao (?:compra|aceita novos fornecedores)|(?:不再|暂不|不对外|无需|不)(?:采购|外采|外购|接受新供应商))/.test(
+      /^(?:(?:do not|don't|does not|no longer|are not|not) (?:purchase|buy|purchasing|buying|source|accept(?:ing)? (?:new )?(?:suppliers?|vendors?))\b|kaufen (?:derzeit )?keine|beschaffen keine|n.achetons pas|no compramos|khong (?:con |co nhu cau )?(?:mua|thu mua|tiep nhan nha cung cap)|nao (?:compra|aceita novos fornecedores)|(?:不再|暂不|不对外|无需|不)(?:采购|外采|外购|接受新供应商))/.test(
         action,
       )) ||
     /^nao (?:compramos|aceitamos novos fornecedores)\b/.test(value)
   )
     return 'NO_PURCHASE';
   if (
-    /\b(?:not|never|no longer|cannot|without|formerly|previously|used to|didn't|nao|sem|khong|truoc day|da tung)\b|不再|并非|并不|暂不|从未|拒绝|曾经|过去|原先/.test(
+    /\b(?:not|nicht|kein|keine|pas|sin|never|no longer|cannot|without|formerly|previously|used to|didn't|nao|sem|khong|truoc day|da tung)\b|不再|并非|并不|暂不|从未|拒绝|曾经|过去|原先/.test(
       value,
     )
   )
@@ -81,11 +81,31 @@ function kindOf(value: string, owner: RegExp, procurementPage: boolean): Sourcin
     )
   )
     return 'IMPORT';
+  // Some corporate portals explicitly invite registration on an approved list.
+  // A list is an onboarding route only; it confers no qualification or purchase intent.
+  if (
+    own &&
+    procurementPage &&
+    /^(?:\([a-z0-9.-]{2,18}\) )?(?:(?:would like to |wishes to )?(?:give|offer)s? (?:an |the )?opportunity (?:for|to)|invite[s]?) (?:new |prospective |potential )?(?:vendors|suppliers|manufacturers)\b[^.!?;]{0,100}\bto register (?:within|on|in|for) [^.!?;]{0,50}\bapproved (?:vendors?|suppliers?|manufacturers?)\b/.test(
+      action,
+    ) &&
+    !/\b(?:not|only|except|closed|terminated|suspended|previously|no longer|customers?)\b/.test(value)
+  )
+    return 'SUPPLIER_ENTRY';
+  // 供应商门户常以“潜在供应商如何注册”说明流程。须同时有本企业采购页面和明确的准入原文。
+  if (
+    procurementPage &&
+    !/existing suppliers only|current suppliers only|closed|suspended|仅限现有|暂停|已关闭/.test(value) &&
+    /(?:how to |please |can |may |to )register as (?:a |an )?(?:new |potential |prospective )?(?:supplier|vendor)\b|(?:potential|prospective|new) (?:vendors|suppliers) (?:can|may|must|should) register\b|(?:新|潜在)供应商(?:可|请|需|须)在.{0,30}注册/.test(
+      value,
+    )
+  )
+    return 'SUPPLIER_ENTRY';
   if (own && /^(?:invite(?:s)? (?:qualified |interested )?(?:suppliers|vendors) to register|邀请.{0,25}供应商(?:入驻|注册))/.test(action))
     return 'SUPPLIER_ENTRY';
   if (
     (own &&
-      /^(?:invit(?:e|es|ing) (?:qualified |interested )?(?:bidders|suppliers|vendors|bids|tenders|quotations|quotes)|request(?:s|ing)? (?:bids|quotes|quotations|proposals)|seek(?:s|ing)? (?:bids|quotations)|(?:tran trong )?moi (?:chao gia|bao gia|thau|cac nha cung cap)|solicita(?:mos)? (?:propostas|cotacoes)|(?:公开|诚邀)?(?:招标|询价|征集报价)|邀请.{0,25}报价)/.test(
+      /^(?:bitten um (?:angebote|angebotesabgabe)|demandons des devis|solicitamos cotizaciones|invit(?:e|es|ing) (?:qualified |interested )?(?:bidders|suppliers|vendors|bids|tenders|quotations|quotes)|request(?:s|ing)? (?:bids|quotes|quotations|proposals)|seek(?:s|ing)? (?:bids|quotations)|(?:tran trong )?moi (?:chao gia|bao gia|thau|cac nha cung cap)|solicita(?:mos)? (?:propostas|cotacoes)|(?:公开|诚邀)?(?:招标|询价|征集报价)|邀请.{0,25}报价)/.test(
         action,
       )) ||
     /^solicitamos (?:propostas|cotacoes)\b/.test(value)
@@ -103,14 +123,14 @@ function kindOf(value: string, owner: RegExp, procurementPage: boolean): Sourcin
       /^(?:seek(?:s|ing)? (?:new |qualified )?(?:suppliers|vendors)|accept(?:s|ing)? (?:new )?supplier registrations|looking for (?:new )?suppliers|tim (?:kiem )?nha cung cap|busca (?:novos )?fornecedores|征集供应商|招募供应商|寻找供应商)/.test(
         action,
       )) ||
-    /^(?:become (?:our|a) supplier|register as (?:a |our )?(?:supplier|vendor)|cadastre se como fornecedor|seja nosso fornecedor|dang ky (?:lam |tro thanh )?nha cung cap|申请成为我们的供应商|供应商入驻申请)/.test(
+    /^(?:onlinebewerbung fur lieferanten|ihre bewerbung als lieferant|lieferant werden|lieferantenregistrierung|devenir fournisseur|registro de proveedores|diventa fornitore|become (?:our|a) supplier|register as (?:a |our )?(?:supplier|vendor)|cadastre se como fornecedor|seja nosso fornecedor|dang ky (?:lam |tro thanh )?nha cung cap|申请成为我们的供应商|供应商入驻申请)/.test(
       value.replaceAll('-', ' '),
     )
   )
     return 'SUPPLIER_ENTRY';
   if (
     (own &&
-      /^(?:imports?\b(?! and export| export| co\b| services| business)|importing\b|nhap khau\b|importa\b|进口(?!商|业务|服务|代理|贸易)|从.{1,32}进口)/.test(
+      /^(?:importieren\b|importons\b|imports?\b(?! and export| export| co\b| services| business)|importing\b|nhap khau\b|importa\b|进口(?!商|业务|服务|代理|贸易)|从.{1,32}进口)/.test(
         action,
       )) ||
     /^importamos\b/.test(value)
@@ -118,7 +138,7 @@ function kindOf(value: string, owner: RegExp, procurementPage: boolean): Sourcin
     return 'IMPORT';
   if (
     (own &&
-      /^(?:purchases?\b(?! orders?| agreements?)|buy(?:s|ing)?\b|sources?\b|outsourc(?:e|es|ing)\b|thue ngoai\b|thu mua\b|mua (?:tu|nguyen|vat tu|hang tu)|compra (?:de |diretamente )|terceiriza\b|对外采购|外采|外购|委外加工|外包|采购(?!部|经理|主管|公告|人员|制度|政策|专员|业务|服务|指南|流程|合同)|向.{1,32}采购)/.test(
+      /^(?:kaufen\b|beschaffen\b|achetons\b|acquistiamo\b|purchases?\b(?! orders?| agreements?)|buy(?:s|ing)?\b|sources?\b|outsourc(?:e|es|ing)\b|thue ngoai\b|thu mua\b|mua (?:tu|nguyen|vat tu|hang tu)|compra (?:de |diretamente )|terceiriza\b|对外采购|外采|外购|委外加工|外包|采购(?!部|经理|主管|公告|人员|制度|政策|专员|业务|服务|指南|流程|合同)|向.{1,32}采购)/.test(
         action,
       )) ||
     /^(?:compramos|terceirizamos)\b/.test(value)
@@ -160,9 +180,9 @@ function productMatch(value: string, input: Input) {
 }
 
 const issued =
-  /(?:published(?: on)?|publication date|posted on|issue date|ngay dang|ngay phat hanh|publicado em|data de publicacao|发布日期|发布时间|公告日期)\s*[:：-]?\s*$/;
+  /(?:published(?: on)?|veroffentlicht am|publie le|publicado el|publication date|posted on|issue date|ngay dang|ngay phat hanh|publicado em|data de publicacao|发布日期|发布时间|公告日期)\s*[:：-]?\s*$/;
 const due =
-  /(?:submission deadline|deadline(?: for (?:submission|bids|quotes))?|(?:bids|offers|quotations|quotes|responses) due(?: by)?|closing date|han (?:chot |cuoi )?(?:nop|nhan|gui)(?: ho so| bao gia)?|(?:thoi gian |thoi diem )?dong thau|data limite|prazo final|encerramento|recebimento ate|(?:投标|报价|提交)?截止(?:时间|日期)?)\s*[:：-]?\s*$/;
+  /(?:submission deadline|deadline(?: for (?:submission|bids|quotes))?|(?:bids|offers|quotations|quotes|responses) due(?: by)?|angebotsfrist|abgabefrist|date limite|fecha limite|closing date|han (?:chot |cuoi )?(?:nop|nhan|gui)(?: ho so| bao gia)?|(?:thoi gian |thoi diem )?dong thau|data limite|prazo final|encerramento|recebimento ate|(?:投标|报价|提交)?截止(?:时间|日期)?)\s*[:：-]?\s*$/;
 function dates(line: string, country: string, today: string) {
   const fields: Pick<SourcingSignal, 'deadline' | 'published'> = {};
   const matches = [...line.matchAll(/(?<!\d)(\d{4}|\d{1,2})[-/.年](\d{1,2})[-/.月](\d{4}|\d{1,2})日?(?!\d)/g)];
@@ -181,10 +201,20 @@ function dates(line: string, country: string, today: string) {
   return fields;
 }
 
+// A dated pause can remain online after reopening. Do not infer either
+// availability or a company-wide refusal from a registration notice.
+export function registrationWarning(text: string) {
+  const notice = fold(text.slice(0, 200000)).replace(/\s+/g, ' ');
+  return /\b(?:registrations?|supplier applications?|vendor applications?|onboarding|supplier portal|vendor portal) (?:is |are |has been |have been )?(?:currently |temporarily )?(?:paused|closed|suspended|unavailable|on hold|by invitation only)\b|\b(?:paused|suspended|closed) (?:new )?(?:supplier |vendor )?(?:registrations?|applications?)\b|(?:供应商|供方)(?:登记|注册|申请|准入)(?:已|暂时|目前)?(?:暂停|关闭|仅限邀请)|(?:暂停|暂不接受)(?:新)?(?:供应商|供方)(?:申请|登记|注册)|(?:cadastro de fornecedores|inscriptions? fournisseurs?) (?:suspens[oa]|suspendues?|fermees?|encerrado)/iu.test(
+    notice,
+  );
+}
+
 function extract(page: WebsiteFetchResult, input: Input, report: Report, now: string) {
   const path = pathText(new URL(page.canonicalUrl));
   if (skip(path)) return;
   const owner = actor(input);
+  const restricted = registrationWarning(page.text);
   const buyerPage = buying.test(path + ' ' + words(page.title));
   const lines = page.text
     .slice(0, 200_000)
@@ -218,7 +248,16 @@ function extract(page: WebsiteFetchResult, input: Input, report: Report, now: st
     )
       continue;
     if (report.signals.some((s) => s.excerpt === excerpt && s.kind === kind)) continue;
-    report.signals.push({ origin: 'WEBSITE', kind, scope, url: page.canonicalUrl, excerpt, checkedAt: now, ...timing });
+    report.signals.push({
+      origin: 'WEBSITE',
+      kind,
+      scope,
+      url: page.canonicalUrl,
+      excerpt,
+      checkedAt: now,
+      ...timing,
+      ...(kind === 'SUPPLIER_ENTRY' && restricted ? { registrationWarning: true } : {}),
+    });
   }
 }
 
@@ -265,8 +304,8 @@ export async function inspectSourcing(reader: Pick<SafeWebsiteSourceFetcher, 'fe
     const hint = pathText(url) + ' ' + words(label);
     if (skip(hint)) return;
     const rank =
-      url.href === seed.href
-        ? -1
+      url.href === seed.href && !buying.test(hint)
+        ? 1
         : buying.test(hint)
           ? 0
           : trace.test(hint)
@@ -274,8 +313,11 @@ export async function inspectSourcing(reader: Pick<SafeWebsiteSourceFetcher, 'fe
             : about.test(hint) || pathText(url).startsWith('ve ')
               ? 2
               : 3;
-    if (rank === -1) candidates.set(url.href, { url, rank });
-    else if (rank < 3 && !candidates.has(url.href)) candidates.set(url.href, { url, rank });
+    if (rank < (candidates.get(url.href)?.rank ?? 3)) candidates.set(url.href, { url, rank });
+  }
+  for (const candidate of input.hints?.slice(0, 3) ?? []) {
+    const url = publicSubpage(candidate, home);
+    if (url && buying.test(pathText(url))) consider(url.href);
   }
   consider(seed.href);
   for (const link of root?.links ?? []) consider(link.url, link.label);

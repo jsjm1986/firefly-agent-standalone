@@ -132,7 +132,7 @@ export async function loadBusinessClaims(
   return applicableClaims(effectiveClaims(await repository.listCompanyClaims(principal, companyId)), product);
 }
 
-function linkedProducts(customer: Customer): string[] {
+export function linkedProducts(customer: Pick<Customer, 'profile'>): string[] {
   const out: string[] = [];
   const origins = customer.profile['researchOrigins'];
   if (Array.isArray(origins)) {

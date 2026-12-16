@@ -170,6 +170,33 @@ export function parseVietnamAwardPages(input: AwardQuery, documents: { url: stri
   };
 }
 
+// Archive-only research can start from closed tenders without an active notice.
+// The extracted name is a grouping key, never a verified identity or network input.
+export function vietnamArchiveLinks(scope: Pick<AwardQuery, 'product' | 'keyword'>, docs: { url: string; text: string }[]) {
+  const rows: AwardLink[] = [];
+  for (const doc of docs.slice(0, 12)) {
+    if (![openUrl, resultUrl, bidUrl].some((pattern) => pattern.test(doc.url)) || doc.text.length > 250000) continue;
+    const raw = clean(htmlToText(doc.text)).replace(/\s*\|\s*/g, ' ');
+    const owners = [
+      ...new Set([...raw.matchAll(/Chủ đầu tư\s*:?\s*(.{4,250}?)\s+(?:Trạng thái|Hình thức dự thầu|Loại\b)/giu)].map((m) => clean(m[1]))),
+    ];
+    if (owners.length !== 1 || /[<>@]|https?:/i.test(owners[0]!)) continue;
+    const links = parseVietnamAwardPage(
+      { ...scope, country: 'VN', buyer: owners[0]!, signal: new AbortController().signal },
+      doc.url,
+      doc.text,
+    );
+    rows.push(...links.slice(0, 80));
+  }
+  const names = new Map<string, Set<string>>(),
+    projects = new Map<string, Set<string>>();
+  for (const r of rows) {
+    names.set(r.companyId!, new Set([...(names.get(r.companyId!) ?? []), key(r.company)]));
+    projects.set(r.noticeId, new Set([...(projects.get(r.noticeId) ?? []), JSON.stringify([key(r.buyer), key(r.title)])]));
+  }
+  return rows.filter((r) => names.get(r.companyId!)!.size === 1 && projects.get(r.noticeId)!.size === 1);
+}
+
 const inspectLocalAwards: AwardReader = async (input, fetcher = fetch) => {
   const terms = termsFor(input);
   const sources: { url: string; title: string }[] = [];

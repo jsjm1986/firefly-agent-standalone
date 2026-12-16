@@ -137,15 +137,16 @@ export function checkedRoles(roles: SourceRole[], domain: string | null, sources
 }
 
 const supplierPage =
-  /procure|purchas|supplier|vendor|sourcing|tender|forneced|licitac|compras|suprimento|proveedor|einkauf|beschaff|lieferant|vergabe|fournisseur|achats|appalt|acquisti|mua sam|dau thau|采购|招标|供应商|調達|採購|закуп|المشتريات/iu;
-const contactPage = /kontakt|contact|contato|fale[- ]conosco|ansprechpartner|lien[- ]he|联系我们|聯絡|問合せ|お問い合わせ/iu;
+  /procure|purchas|supplier|vendor|sourcing|tender|forneced|licitac|compras|suprimento|proveedor|einkauf|beschaff|lieferant|vergabe|ausschreib|bieter(?:kreis|datenbank)|fournisseur|achats|appalt|acquisti|mua sam|dau thau|采购|招标|供应商|調達|採購|закуп|المشتريات/iu;
+const contactPage =
+  /kontakt|contact|contato|fale[- ]conosco|ansprechpartner|ansprechpersonen|lien[- ]he|联系我们|聯絡|問合せ|お問い合わせ/iu;
 const teamPage =
   /\b(?:team|staff|directory|leadership|management|about[- ]us|ue?ber[- ]?uns|diretoria|equipo|equipe|leitung|geschaftsfuhrung|organigram|organograma)\b|管理层|管理團隊|团队|经营团队|组织架构|部門紹介/iu;
 const skipPage =
   /payment|payable|pagamento|faturamento|financeir|pagos|invoice|billing|fraud|compliance|privacy|press|datenschutz|blog|news|jobs|career|carreira|support|helpdesk|service[- ]desk|podcast|vodcast|archive|noticias|nachrichten|actualites|客服|隐私|支付|财务|开票|新闻|历史/iu;
 
 const legalForm = /\b(?:GmbH|Gmbh|LLC|Ltd|Inc|Limited|AG|PLC|Ltda|JSC|SAS|Corp|S\.?A\.?S?|S\.?r\.?l)\b|有限公司|株式会社/u;
-function differentEntity(page: SourcePage, legalName: string) {
+export function differentEntity(page: SourcePage, legalName: string) {
   const buyer = buyerLegalNameKey(legalName);
   // 集团共用域名时，子页若明确标出另一法人，不能沿用母站的岗位归属。
   if (legalForm.test(page.title) && !hasBuyerName(page.title, buyer)) return true;
@@ -154,8 +155,9 @@ function differentEntity(page: SourcePage, legalName: string) {
 
 function linkPriority(url: URL, label: string, buyer: boolean) {
   const hint = (decodeURIComponent(url.pathname) + ' ' + label).normalize('NFKD').replace(/\p{M}/gu, '');
-  if (skipPage.test(hint) || /(?:products?|products?[-_]management|erp-system|services?|solutions?)\//iu.test(hint)) return -1;
-  if (buyer && directoryLink(hint)) return 0;
+  if (skipPage.test(hint) || /(?:products?|products?[-_]management|erp-system|solutions?)\//iu.test(hint)) return -1;
+  if (/services?\//iu.test(hint) && !(buyer && supplierPage.test(hint))) return -1;
+  if (buyer && (directoryLink(hint) || (supplierPage.test(hint) && (contactPage.test(hint) || teamPage.test(hint))))) return 0;
   if (supplierPage.test(hint)) return 1;
   if (buyer && contactPage.test(hint)) return 2;
   if (buyer && teamPage.test(hint)) return 3;
@@ -185,18 +187,19 @@ export function uniqueFindings(results: ProcurementFinding[]) {
 
 type Proof = Evidence & { verifiedAt?: string };
 type Anchor = { row: Proof; countryCode: string; root: URL };
-/** 仅沿已回读且已核对的官网锚点查一层，子页结果不提升主体、采购状态或触达权限。 */
+/** 从已核实的锚点查找采购部门，再沿同站公开链接读取人员目录。子页不能授予触达权限。 */
 export async function followProcurementPages(
   reader: Pick<SafeWebsiteSourceFetcher, 'fetch'>,
   pages: ReadonlyMap<string, SourcePage>,
   checked: readonly Proof[],
-  buyer?: { legalName: string; domain: string | null; countryCode: string },
+  buyer?: { legalName: string; domain: string | null; countryCode: string; useSitemap?: boolean },
   signal = AbortSignal.timeout(7_000),
 ) {
   const results: ProcurementFinding[] = [];
   const evidence: Array<Evidence & { sourceExcerpt: string; verifiedAt: string }> = [];
   const visited = new Set<string>();
   const links = new Map<string, { anchor: Anchor; url: URL; rank: number }>();
+  let checkedHome: Anchor | undefined;
   for (const row of checked) {
     if (!row.verifiedAt || !row.sourceExcerpt || row.evidenceType !== (buyer ? 'ENTITY_IDENTITY' : 'PURCHASE_SIGNAL')) continue;
     const page = pages.get(normalizeUrl(row.sourceUrl));
@@ -234,6 +237,7 @@ export async function followProcurementPages(
         ...externalContact(page, row.sourceUrl, countryCode, buyer.legalName),
       );
     const anchor = { row, countryCode, root };
+    if (page.links) checkedHome ??= anchor;
     visited.add(normalizeUrl(page.canonicalUrl));
     for (const link of page.links ?? []) {
       const url = publicSubpage(link.url, root);
@@ -241,6 +245,38 @@ export async function followProcurementPages(
       const rank = linkPriority(url, link.label, !!buyer);
       const key = normalizeUrl(url.href);
       if (rank >= 0 && !links.has(key) && (!pages.has(key) || (buyer && rank === 0))) links.set(key, { anchor, url, rank });
+    }
+  }
+  // 从检索返回、已回读的团队页可能未在首页导航中出现。必须先有独立主体锚点，
+  // 只采本域采购目录，沿用下方的法人冲突、正文及任职检查。
+  if (buyer?.useSitemap && checkedHome) {
+    for (const [requested, page] of pages) {
+      const url = publicSubpage(requested, checkedHome.root);
+      const actual = publicSubpage(page.canonicalUrl, checkedHome.root);
+      if (!url || !actual || visited.has(normalizeUrl(actual.href)) || linkPriority(actual, page.title, true) !== 0) continue;
+      if (!supplierPage.test(page.title + ' ' + actual.pathname)) continue;
+      links.set(requested, { anchor: checkedHome, url, rank: 0 });
+    }
+  }
+  // 只在已对照主体的官网缺少人员入口时查一份同站地图。地图只选链接，证据必须来自回读的页面。
+  const anchor = checkedHome;
+  if (buyer?.useSitemap && anchor && !signal.aborted && ![...links.values()].some((l) => l.rank === 0)) {
+    const root = anchor.root;
+    const sitemap = new URL('/sitemap.xml', root);
+    const map = await reader
+      .fetch(sitemap.href, AbortSignal.any([signal, AbortSignal.timeout(3000)]), { publicParent: root.href, allowSitemap: true })
+      .catch(() => null);
+    const xml = map?.text.slice(0, 512 * 1024).replace(/<!--[\s\S]*?-->/g, '') ?? '';
+    if (map && publicSubpage(map.canonicalUrl, root) && /<urlset(?:\s|>)/i.test(xml) && !/<!(?:DOCTYPE|ENTITY)/i.test(xml)) {
+      for (const m of xml.matchAll(/<loc>\s*(https:\/\/[^<\s]{1,510})\s*<\/loc>/gi)) {
+        const url = publicSubpage(m[1]!, root);
+        if (!url || /\.(?:xml|pdf|zip|docx?|xlsx?|gz)$/i.test(url.pathname)) continue;
+        const hint = decodeURIComponent(url.pathname).normalize('NFKD').replace(/\p{M}/gu, '');
+        if (!supplierPage.test(hint)) continue;
+        const rank = linkPriority(url, '', true);
+        const key = normalizeUrl(url.href);
+        if (rank >= 0 && rank <= 1 && !links.has(key) && !visited.has(key)) links.set(key, { anchor, url, rank });
+      }
     }
   }
   const byHost = new Map<string, number>();
@@ -253,15 +289,23 @@ export async function followProcurementPages(
       return count < 3 && !visited.has(normalizeUrl(url.href));
     })
     .slice(0, buyer ? 3 : 6);
+  const queued = new Set(selected.map((s) => normalizeUrl(s.url.href)));
+  const firstCount = selected.length;
+  const deeper = new Map<string, (typeof selected)[number]>();
   let requested = 0;
   let fetched = 0;
-  for (let i = 0; i < selected.length && !signal.aborted; i += 3) {
+  for (let i = 0; i < selected.length && !signal.aborted; ) {
+    const batch = selected.slice(i, i + 3);
+    const firstPass = i < firstCount;
+    i += batch.length;
     const loaded = await Promise.all(
-      selected.slice(i, i + 3).map(async ({ anchor, url }) => {
+      batch.map(async ({ anchor, url }) => {
         const cached = pages.get(normalizeUrl(url.href));
         if (cached) return publicSubpage(cached.canonicalUrl, anchor.root) ? { anchor, page: cached, fromCache: true } : null;
         requested++;
-        const page = await reader.fetch(url.href, signal, { publicParent: anchor.root.href }).catch(() => null);
+        const page = await reader
+          .fetch(url.href, signal, { publicParent: anchor.root.href, ...(buyer?.useSitemap && firstPass ? { directoryLinks: true } : {}) })
+          .catch(() => null);
         return page && publicSubpage(page.canonicalUrl, anchor.root) ? { anchor, page, fromCache: false } : null;
       }),
     );
@@ -273,6 +317,22 @@ export async function followProcurementPages(
       if (visited.has(key)) continue;
       visited.add(key);
       if (skipPage.test(page.title) || (buyer && differentEntity(page, buyer.legalName))) continue;
+      if (buyer?.useSitemap && firstPass) {
+        for (const link of page.links ?? []) {
+          const url = publicSubpage(link.url, anchor.root);
+          if (!url) continue;
+          const normalized = normalizeUrl(url.href);
+          if (queued.has(normalized) || visited.has(normalized)) continue;
+          const rank = linkPriority(url, link.label, true);
+          const parent = supplierPage.test(page.title + ' ' + new URL(page.canonicalUrl).pathname);
+          if (
+            rank === 0 ||
+            (parent && (rank === 2 || (rank === 3 && directoryLink(link.label)))) ||
+            (rank === 1 && /(?:procurement|purchasing|einkauf|achats|compras|采购)\/?$/iu.test(url.pathname))
+          )
+            deeper.set(normalized, { anchor, url, rank });
+        }
+      }
       const extra = uniqueFindings([
         ...linkedContactFindings(page, anchor.row.sourceUrl, anchor.countryCode, !!buyer),
         ...(buyer ? externalContact(page, anchor.row.sourceUrl, anchor.countryCode, buyer.legalName) : []),
@@ -332,6 +392,14 @@ export async function followProcurementPages(
       }
       results.push(...extra);
     }
+    if (firstPass && deeper.size) {
+      selected.push(
+        ...[...deeper.values()]
+          .filter((l) => !visited.has(normalizeUrl(l.url.href)))
+          .sort((a, b) => a.rank - b.rank)
+          .slice(0, 2),
+      );
+    }
   }
   return { evidence, findings: uniqueFindings(results), requested, fetched };
 }
@@ -340,7 +408,7 @@ export async function followProcurementPages(
 export async function reviewPublicPages(
   reader: Pick<SafeWebsiteSourceFetcher, 'fetch'>,
   rows: Evidence[],
-  buyer?: { domain: string | null; countryCode: string; legalName: string; roles: SourceRole[] },
+  buyer?: { domain: string | null; countryCode: string; legalName: string; roles: SourceRole[]; useSitemap?: boolean },
 ) {
   const pages = new Map<string, SourcePage>();
   const urls = [...new Set(rows.map((r) => normalizeUrl(r.sourceUrl)))]

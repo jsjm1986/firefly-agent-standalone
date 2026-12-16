@@ -1,3 +1,4 @@
+import { unzipSync } from 'fflate';
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { tradeCore } from '@firefly/domain';
@@ -56,6 +57,14 @@ describe('贸易单证确定性 API', () => {
     expect(list.statusCode).toBe(200);
     expect(list.json().items).toHaveLength(1);
     expect(list.json().items[0].id).toBe(created.json().document.id);
+    const pi = await app.inject({ method: 'POST', url, headers: auth(user.token), payload: { type: 'PI' } });
+    const bundle = (ids: string[]) => app.inject({ method: 'POST', url: url + '/bundle', headers: auth(user.token), payload: { ids } });
+    expect((await bundle([created.json().document.id, randomUUID()])).statusCode).toBe(404);
+    const zipped = await bundle([created.json().document.id, pi.json().document.id]);
+    expect(zipped.statusCode).toBe(200);
+    const files = Object.values(unzipSync(zipped.rawPayload));
+    expect(files.length).toBe(2);
+    for (const file of files) expect(Buffer.from(file).subarray(0, 5).toString()).toBe('%PDF-');
     await app.close();
   });
 

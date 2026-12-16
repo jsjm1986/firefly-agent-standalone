@@ -206,17 +206,13 @@ export async function evaluateFullAutoReadiness(repo: Repository, principal: Pri
       : [],
   );
   const marketTargetReady =
-    portfolioActive.length > 0 ||
-    portfolioGlobalAuto ||
-    activePlaybooks.length > 0 ||
-    activeFrontiers.length > 0 ||
-    aiRecommendedMarkets.length > 0;
+    portfolioActive.length > 0 || portfolioGlobalAuto || activePlaybooks.length > 0 || brief.markets.some((m) => m.selected);
   const mailOk = Boolean(
     (zoho && zoho.status === 'CONNECTED') || (smtp && smtp.enabled && smtp.status !== 'DISABLED' && !smtp.circuitOpen),
   );
   const highConflicts = conflicts.filter((c) => c.severity === 'HIGH');
   const complianceClear = !directives?.complianceGate.enforceApprovalMode && highConflicts.length === 0;
-  const priceCatalogReady = catalogItems.length > 0;
+  const priceCatalogReady = brief.products.some((p) => p.readiness?.quotation);
 
   const checks: FullAutoReadinessItem[] = [
     {
@@ -225,7 +221,7 @@ export async function evaluateFullAutoReadiness(repo: Repository, principal: Pri
       passed: hasReadyProduct,
       requiredForFullAuto: true,
       summary: hasReadyProduct
-        ? `已核准 ${brief.confirmedCount} 条可查事实，${brief.products.filter((p) => p.ready).length} 条产品线就绪`
+        ? `已核准 ${brief.confirmedCount} 条可查事实，${brief.products.filter((p) => p.ready).length} 条产品线可研究`
         : '需至少核准 1 条主营产品与应用场景事实（建议一键核对资料）',
       fixRoute: `/library?company=${encodeURIComponent(companyId)}&tab=profile`,
       fixLabel: '核对企业画像',
@@ -264,17 +260,24 @@ export async function evaluateFullAutoReadiness(repo: Repository, principal: Pri
                 .slice(0, 3)
                 .map((p) => p.countryName)
                 .join('、')}）`
-            : activeFrontiers.length > 0
-              ? `已建立 ${activeFrontiers.length} 个 AI 需求勘探图谱（${activeFrontiers
+            : brief.markets.some((m) => m.selected)
+              ? '已确认目标市场 ' +
+                brief.markets
+                  .filter((m) => m.selected)
+                  .map((m) => m.country)
                   .slice(0, 3)
-                  .map((f) => f.countryNameZh || f.countryCode)
-                  .join('、')}）`
-              : aiRecommendedMarkets.length > 0
-                ? `已生成 AI 跨行业推荐出口国（${aiRecommendedMarkets
+                  .join('、')
+              : activeFrontiers.length > 0
+                ? `已建立 ${activeFrontiers.length} 个 AI 需求勘探图谱（${activeFrontiers
                     .slice(0, 3)
-                    .map((m) => m.countryNameZh || m.countryCode)
+                    .map((f) => f.countryNameZh || f.countryCode)
                     .join('、')}）`
-                : '尚未选定目标出口国或开启全球滚动拓展，可在全球市场页从 249 国自由添加或一键采纳 AI 推荐',
+                : aiRecommendedMarkets.length > 0
+                  ? `已生成 AI 跨行业推荐出口国（${aiRecommendedMarkets
+                      .slice(0, 3)
+                      .map((m) => m.countryNameZh || m.countryCode)
+                      .join('、')}）`
+                  : '尚未选定目标出口国或开启全球滚动拓展，可在全球市场页从 249 国自由添加或一键采纳 AI 推荐',
       fixRoute: `/market?company=${encodeURIComponent(companyId)}`,
       fixLabel: '选定目标市场',
     },

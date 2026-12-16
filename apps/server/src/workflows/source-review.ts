@@ -57,6 +57,7 @@ export async function reviewLead(reader: WebsiteSourceFetcherLike, lead: LeadCom
     legalName: lead.legalName,
     countryCode: lead.countryCode,
     domain: lead.domain,
+    useSitemap: true,
     roles,
   });
   if (!evidence.some((e) => e.evidenceType === 'ENTITY_IDENTITY'))

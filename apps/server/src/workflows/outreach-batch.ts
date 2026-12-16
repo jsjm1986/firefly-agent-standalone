@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import { defineWorkflow } from '@firefly/durable';
-import { AppError, type Principal } from '@firefly/shared';
+import { focusSchema, focusPrompt, AppError, type Principal } from '@firefly/shared';
 import { consumeQuota, inferOutreachLanguage, latestReplaceableDraftId, ModelProviderError, type ModelGateway } from '@firefly/domain';
 import type { Customer, CustomerChannel, OutreachDraft, Repository } from '../db/types.js';
 import { draftEvidenceIds, assertCurrentClaimBasis, businessProfile, claimsForCustomer, loadBusinessClaims } from '../db/profile-facts.js';
@@ -13,6 +13,7 @@ import { attachAiDirectivesToProfile, buildOutreachReplyAiContext } from './ai-e
 
 export const OUTREACH_BATCH_WORKFLOW = 'outreach_batch';
 export const outreachBatchInput = z.object({
+  focus: focusSchema,
   purpose: z.literal('FIRST_TOUCH').default('FIRST_TOUCH').describe('已有真实往来时跳过，交由会话续接。'),
   customerIds: z.array(z.string().uuid()).min(1).max(10),
   channels: z.record(z.string().uuid(), z.string().uuid()).optional(),
@@ -176,10 +177,31 @@ export function defineOutreachBatch(repository: Repository, gateway: ModelGatewa
           }
           const channels = (await repository.listCustomerChannels(principal, customerId)).filter(verified);
           const selected = input.channels?.[customerId];
+          const { salesContext, decideSales } = await import('./sales-decision.js');
+          const plan = decideSales(await salesContext(repository, principal, companyId), customer);
+          const scoped = plan.address
+            ? channels.filter((c) => c.type === 'EMAIL' && c.address.trim().toLowerCase() === plan.address)
+            : channels;
+          if (plan.route === 'HOLD' || plan.route === 'NURTURE' || (plan.address && !scoped.length))
+            return {
+              legalName,
+              code: 'SALES_REVIEW_REQUIRED',
+              reason: plan.address ? '请先在客户档案核准对应采购负责人邮箱' : plan.reason,
+            };
           const batchAiCtx = await buildOutreachReplyAiContext(repository, principal, companyId, customerId).catch(() => null);
           const channel = selected
-            ? channels.find((candidate) => candidate.id === selected)
-            : chooseBatchChannel(channels, input.channelStrategy, batchAiCtx?.overrideChannelOrder);
+            ? scoped.find(
+                (candidate) => candidate.id === selected && (input.channelStrategy === 'AUTO' || candidate.type === input.channelStrategy),
+              )
+            : chooseBatchChannel(scoped, input.channelStrategy, batchAiCtx?.overrideChannelOrder);
+          if (channel && !selected && scoped.filter((c) => c.type === channel.type).length > 1)
+            return { legalName, code: 'RECIPIENT_REQUIRED', reason: '此渠道有多个已核验地址，请在客户详情中选择收件人' };
+          const context = [
+            plan.route === 'RFQ' ? '复核在期项目范围，不承诺投标或报价。' : '只探询需求，不得声称买方正在采购。',
+            focusPrompt(input.focus),
+          ]
+            .filter(Boolean)
+            .join(' ');
           if (channel) {
             try {
               await assertContact(repository, principal, { companyId, customerId, channelId: channel.id }, 'outreach');
@@ -197,7 +219,7 @@ export function defineOutreachBatch(repository: Repository, gateway: ModelGatewa
           )
             return { legalName, code: 'EXISTING_DRAFT', reason: '此渠道已有草稿，请在客户会话中核对。' };
           return channel
-            ? { customer, channel, draftId: randomUUID() }
+            ? { customer, channel, draftId: randomUUID(), context }
             : {
                 legalName,
                 code: 'CHANNEL_NOT_READY',
@@ -227,9 +249,9 @@ export function defineOutreachBatch(repository: Repository, gateway: ModelGatewa
               ? demoOutreach(customer, channel, targetLanguage)
               : await gateway.generateOutreachDraft({
                   company,
-                  profile: batchAiCtx
-                    ? attachAiDirectivesToProfile(businessProfile(profile, customerClaims), batchAiCtx.directivesPayload)
-                    : businessProfile(profile, customerClaims),
+                  profile: attachAiDirectivesToProfile(businessProfile(profile, customerClaims), batchAiCtx?.directivesPayload ?? {}, {
+                    outreachContext: selection.context,
+                  }),
                   approvedClaims: customerClaims,
                   customer,
                   channel,
@@ -283,7 +305,7 @@ export function defineOutreachBatch(repository: Repository, gateway: ModelGatewa
             subject: content.subject,
             chineseText: content.chineseText,
             localizedText: content.localizedText,
-            rationale: content.rationale,
+            rationale: [...(input.focus?.length ? ['拟稿方向 · ' + input.focus.join(' / ')] : []), ...content.rationale],
             warnings: [...content.warnings, ...(!customerClaims.length ? ['缺少适用于本客户且可对外引用的产品主张，仅询问需求'] : [])],
             evidenceClaimIds,
             modelProvider: content.provider,

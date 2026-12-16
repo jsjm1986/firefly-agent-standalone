@@ -8,7 +8,12 @@ import { MemoryRepository } from '../src/db/memory-repository.js';
 import { auth, registerUser } from './helpers/app.js';
 import type { ImapFetchedMail, ImapTransport, SmtpSendRequest, SmtpTransport } from '../src/mail/smtp-imap.js';
 import { buildMimeMessage, parseRawImapMessage } from '../src/mail/smtp-imap.js';
-import { AUTOPILOT_WORKFLOW, defineAutopilotWorkflow, markCustomerRfqHandledByQuotation } from '../src/workflows/autopilot.js';
+import {
+  getPriceCatalog,
+  AUTOPILOT_WORKFLOW,
+  defineAutopilotWorkflow,
+  markCustomerRfqHandledByQuotation,
+} from '../src/workflows/autopilot.js';
 import { MemoryWorkflowRunner } from '../src/workflows/runner.js';
 import { contactPolicies } from '../src/db/contact-policy.js';
 import type { Principal } from '../src/db/types.js';
@@ -598,6 +603,9 @@ describe('全自动 B2B 外贸托管闭环（SMTP/IMAP、批示包、序列、�
 
     // 第 2 步：对话录入产品出厂底价，再查价目表
     await chatTurn('帮我录入底价：钢化玻璃绝缘子 U120B 出厂价 12.5 美元，起订量 500 件，毛利 20%', true);
+    expect(await getPriceCatalog(repository, p, company.id)).toContainEqual(
+      expect.objectContaining({ productName: '钢化玻璃绝缘子 U120B', currency: 'USD', moq: 500, unit: 'pcs', exwUnitPrice: '12.5' }),
+    );
     const eventsAfterCatalog = await chatTurn('查看基础出厂价目表', false);
     expect(
       eventsAfterCatalog.some((e) => e.type === 'ui_block' && (e.payload['block'] as { component?: string })?.component === 'DataTable'),
@@ -625,8 +633,19 @@ describe('全自动 B2B 外贸托管闭环（SMTP/IMAP、批示包、序列、�
     expect(statusBlocks.some((b) => b.component === 'MetricRow')).toBe(true);
     expect(statusBlocks.some((b) => b.component === 'DataTable' && String(b.props?.['title'] ?? '').includes('今日待拍板清单'))).toBe(true);
 
-    // 第 6 步：对话一键放行常规开发信 → 通过 mock SMTP 实际发出
+    // 未确认市场和交付价值的客户须单独确认，对话一键放行不得越过。
     const allEvents = await chatTurn('帮我一键放行今天的常规开发信', true);
+    expect(sentMails).toHaveLength(0);
+    const base = '/api/v1/companies/' + company.id + '/autopilot';
+    const dashboard = (await app.inject({ method: 'GET', url: base + '/dashboard', headers: auth(user.token) })).json();
+    expect(dashboard.pendingApprovals[0].riskTier).toBe('L3_REDLINE');
+    const single = await app.inject({
+      method: 'POST',
+      url: base + '/approvals/decide',
+      headers: auth(user.token),
+      payload: { decision: 'APPROVE', ids: [dashboard.pendingApprovals[0].id] },
+    });
+    expect(single.statusCode).toBe(200);
     expect(sentMails).toHaveLength(1);
     expect(sentMails[0]!.to).toBe('weber@nordicgrid.de');
 
@@ -1563,7 +1582,7 @@ describe('全自动 B2B 外贸托管闭环（SMTP/IMAP、批示包、序列、�
     expect(roleCustomer).toBeTruthy();
     expect(roleCustomer!.tags).toContain('角色邮箱');
 
-    // 一键放行 3 封开发信 → 验证：
+    // 混合批次拒绝后逐封确认，验证：
     // 1) 多发件箱均衡轮询（export1 / export2 / export3 各发 1 封！）
     // 2) 发信防封节拍器在 3 封之间调用了 2 次 pauseBetweenSends（每次 >= 60_000ms）
     // 3) 每封邮件正文都自动附带礼貌合规退订尾注
@@ -1573,8 +1592,17 @@ describe('全自动 B2B 外贸托管闭环（SMTP/IMAP、批示包、序列、�
       headers: auth(user.token),
       payload: { ids: pending3.map((x) => x.id), decision: 'APPROVE' },
     });
-    expect(decideAll.statusCode).toBe(200);
-    expect(decideAll.json().result.executed).toBe(3);
+    expect(decideAll.statusCode).toBe(409);
+    expect(sentMails).toHaveLength(0);
+    for (const entry of pending3) {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/companies/' + company.id + '/autopilot/approvals/decide',
+        headers: auth(user.token),
+        payload: { ids: [entry.id], decision: 'APPROVE' },
+      });
+      expect(res.json().result.executed).toBe(1);
+    }
     expect(sentMails).toHaveLength(3);
     const usedSenders = new Set(sentMails.map((m) => m.from));
     expect(usedSenders).toEqual(new Set(['export1@anbo.test', 'export2@anbo.test', 'export3@anbo.test']));
@@ -1659,6 +1687,17 @@ describe('全自动 B2B 外贸托管闭环（SMTP/IMAP、批示包、序列、�
     });
     expect(qCreate.statusCode).toBe(201);
     const versionId = qCreate.json().version.id as string;
+    const coldChannel = (await repository.listCustomerChannels(p, coldBuyer!.id)).find((c) => c.type === 'EMAIL')!;
+    expect(coldChannel.verificationStatus).toBe('UNVERIFIED');
+    const blockedSend = await app.inject({
+      method: 'POST',
+      url: '/api/v1/companies/' + company.id + '/quotations/' + versionId + '/send-email',
+      headers: auth(user.token),
+      payload: {},
+    });
+    expect(blockedSend.statusCode).toBe(409);
+    await repository.createCustomerChannel(p, { ...coldChannel, verificationStatus: 'OPERATOR_CONFIRMED' });
+    await repository.updateCustomer(p, coldBuyer!.id, { status: 'ACTIVE' });
     const qSend = await app.inject({
       method: 'POST',
       url: `/api/v1/companies/${company.id}/quotations/${versionId}/send-email`,
@@ -1684,6 +1723,9 @@ describe('全自动 B2B 外贸托管闭环（SMTP/IMAP、批示包、序列、�
       ...seqRecs[0]!.data,
       nextStepAt: new Date(Date.now() - 60_000).toISOString(),
     });
+    const quoteConv = await repository.getCustomerConversation(p, coldBuyer!.id);
+    expect(quoteConv?.followUpAt).toBeTruthy();
+    await repository.updateConversation(p, quoteConv!.id, { followUpAt: new Date(Date.now() - 60_000).toISOString() });
     const cyclePostQuote = await app.inject({
       method: 'POST',
       url: `/api/v1/companies/${company.id}/autopilot/run-once`,

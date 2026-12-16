@@ -1,3 +1,5 @@
+import { Pulse, Monitor } from '../workbench/Brain';
+import { useBench } from '../workbench/state';
 /**
  * 对话主界面（/）：萤火 AI 的系统主界面。
  *
@@ -9,7 +11,7 @@ import { ClearOutlined, LayoutOutlined, MenuOutlined, RollbackOutlined } from '@
 import { App } from 'antd';
 import { useWorkspace, conversationUrl } from '../WorkspaceScope';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import type { AutopilotDashboard, BusinessGuide } from '@firefly/shared';
+import type { BusinessGuide } from '@firefly/shared';
 import {
   useRef,
   type CSSProperties,
@@ -34,9 +36,6 @@ import { BusinessGuideCard, useBusinessGuide } from './business-guide';
 import { BUSINESS_GUIDE_CHANGED, PROFILE_FACTS_CHANGED } from '../utils/business-guide-events';
 
 /** 宽屏判定（纯函数）：上下文抽屉宽屏默认开、窄屏默认关。 */
-function isWideScreen(): boolean {
-  return typeof window === 'undefined' ? true : window.innerWidth >= 1200;
-}
 
 const CONTEXT_MIN_WIDTH = 240;
 const CONTEXT_MAX_WIDTH = 480;
@@ -113,13 +112,13 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
   const [creatingThread, setCreatingThread] = useState(false);
   const [compactingThread, setCompactingThread] = useState(false);
   const [cleaningEmpty, setCleaningEmpty] = useState(false);
-  const [contextOpen, setContextOpen] = useState(isWideScreen);
+  const [contextOpen, setContextOpen] = useState(false);
   const [railOpen, setRailOpen] = useState(false);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       setRailOpen(false);
-      setContextOpen((open) => (open && window.innerWidth <= 1100 ? false : open));
+      setContextOpen(false);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -310,24 +309,11 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
   const companyName = companies.find((c) => c.id === selectedCompany)?.name;
   const briefResult = useBrief(selectedCompany, contextRefresh);
   const brief = briefResult?.data;
-  const [autopilot, setAutopilot] = useState<AutopilotDashboard | null>(null);
+  const { dashboard, updateDashboard: setAutopilot, refresh, go, takeResearch } = useBench();
+  const autopilot = dashboard?.companyId === selectedCompany ? (dashboard ?? null) : null;
   useEffect(() => {
-    if (!selectedCompany) {
-      setAutopilot(null);
-      return;
-    }
-    let cancelled = false;
-    void apiRequest<AutopilotDashboard>(`/companies/${encodeURIComponent(selectedCompany)}/autopilot/dashboard`)
-      .then((next) => {
-        if (!cancelled) setAutopilot(next);
-      })
-      .catch(() => {
-        if (!cancelled) setAutopilot(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedCompany, contextRefresh]);
+    if (contextRefresh > 0) refresh();
+  }, [contextRefresh, refresh]);
   const [sentFrom, setSentFrom] = useState('');
   const prefill = sentFrom !== location.key && typeof location.state?.prefill === 'string' ? location.state.prefill : '';
   const filled = useRef('');
@@ -343,9 +329,42 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
       !composerControls.current
     )
       return;
-    composerControls.current.prefill(prefill);
     filled.current = location.key;
-  }, [prefill, archived, phase, activeThread, guideCompanyId, location.key, canWrite]);
+    // Only a live workbench click can start a research turn. Reloading or
+    // returning via browser history cannot replay it or decide an approval.
+    const token = location.state?.researchKey;
+    if (token && guideCompanyId && activeThread.companyId === guideCompanyId && takeResearch?.(token, guideCompanyId, prefill)) {
+      if (!['waiting_input', 'waiting_approval', 'waiting_tool', 'running'].includes(stream.runStatus ?? '')) {
+        setSentFrom(location.key);
+        navigate(location.pathname + location.search, { replace: true, state: null });
+        const composer = composerControls.current;
+        void sendMessage(prefill, false)
+          .then((ok) => {
+            if (!ok) message.warning('请先核对任务记录，确认请求是否已提交。');
+          })
+          .catch(() => {
+            if (composer === composerControls.current) composer.prefill(prefill);
+            message.warning('任务提交未确认，请检查会话记录后重试。');
+          });
+        return;
+      }
+      message.info('当前会话有未完成任务，已保留你的请求，请处理后再提交。');
+    }
+    composerControls.current.prefill(prefill);
+  }, [
+    prefill,
+    archived,
+    phase,
+    activeThread,
+    guideCompanyId,
+    location,
+    canWrite,
+    takeResearch,
+    navigate,
+    sendMessage,
+    message,
+    stream.runStatus,
+  ]);
 
   /* ---------- 冷启动：恢复或创建线程 ---------- */
   useEffect(() => {
@@ -753,13 +772,13 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
     stream.items.length === 0 && !archived && !hasBlockingGuide
       ? {
           heading: !selectedCompany
-            ? '上传企业资料，外贸工作全部交给对话'
+            ? '上传企业资料，开始建立企业画像'
             : profileReady
-              ? `${companyName || '企业'}画像已就绪，直接对话即可全自动跑外贸`
-              : `上传 ${companyName || '企业'}资料并核对后，即可全自动找买家与跟进`,
+              ? `${companyName || '企业'}画像已就绪，下一步可以选择市场或跟进客户`
+              : `先上传${companyName || '企业'}的资料，整理产品与目标客户`,
           subtitle: profileReady
             ? '无需外贸经验，也不用切换页面。点下方任一项，或直接在底部打字吩咐。'
-            : '上传产品手册、公司简介或 ZIP 压缩包后，助手会自动整理画像；后续选国家、找买家、发信和报价全在对话里完成。',
+            : '上传产品手册、服务介绍或 ZIP 压缩包。资料不全时，助手会提问，你也可以下次补充。确认画像和目标市场后，再开始匹配买家。',
           inlineTextUpload:
             canWrite && (!selectedCompany || !profileReady)
               ? {
@@ -790,16 +809,27 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
               label: '开启自动托管',
               detail: autopilotEnabled
                 ? autopilot?.policy.mode === 'FULL_AUTOPILOT'
-                  ? '全自动外发运行中'
+                  ? autopilot.circuitOpen
+                    ? '发信已暂停'
+                    : autopilot.mailReady
+                      ? '全自动托管已开启'
+                      : '待接入邮箱'
                   : '稳健批示运行中'
                 : '自动收信、跟进与预热',
               status: autopilotEnabled ? 'done' : selectedMarketCount > 0 ? 'active' : 'pending',
             },
             {
               index: '04',
-              label: '批示与报价成交',
-              detail: pendingApprovalCount > 0 ? `${pendingApprovalCount} 封待拍板放行` : '一键放行与询盘算价',
-              status: (brief?.counts.opportunities ?? 0) > 0 ? 'done' : pendingApprovalCount > 0 || autopilotEnabled ? 'active' : 'pending',
+              label: '复核与报价',
+              detail: pendingApprovalCount > 0 ? `${pendingApprovalCount} 封待拍板放行` : '核对草稿与询盘价格',
+              status:
+                pendingApprovalCount > 0
+                  ? 'active'
+                  : (brief?.counts.opportunities ?? 0) > 0
+                    ? 'done'
+                    : autopilotEnabled
+                      ? 'active'
+                      : 'pending',
             },
           ],
           starters: !canWrite
@@ -964,235 +994,253 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
         onLogout={onLogout}
       />
 
-      <main className="conv-main">
-        <header className="conv-header">
-          <button type="button" className="conv-menu-btn" aria-label="打开导航栏" onClick={() => setRailOpen(true)}>
-            <MenuOutlined />
-          </button>
-          <div className="conv-title">
-            <h1>
-              {companyName && companyName + ' · '}
-              {!activeThread || activeThread.title === '新会话' || activeThread.title === '未命名对话' ? '外贸主对话' : activeThread.title}
-            </h1>
-            {activeThread && activeThread.kind && activeThread.kind !== 'main' ? (
-              <span className="conv-thread-badge">{activeThread.kind === 'page_assist' ? '页面协助' : '历史对话'}</span>
-            ) : null}
-            {stream.runStatus && stream.runStatus !== 'completed' ? (
-              <span
-                role="status"
-                className={`conv-run-status${stream.runStatus === 'waiting_approval' ? ' conv-run-waiting' : ''}${stream.runStatus === 'failed' ? ' conv-run-failed' : ''}${stream.runStatus === 'cancelled' ? ' conv-run-muted' : ''}`}
-              >
-                {runActive ? <span className="rg-breath-dot" /> : null}
-                {RUN_STATUS_ZH[stream.runStatus] ?? ''}
-              </span>
-            ) : null}
-          </div>
-          <div className="conv-header-actions">
-            {activeThread && activeThread.kind && activeThread.kind !== 'main' ? (
-              <button
-                type="button"
-                className="conv-header-btn"
-                onClick={() => void openMainThread(selectedCompany)}
-                title="返回当前企业的单一主对话"
-              >
-                <RollbackOutlined /> 返回主对话
-              </button>
-            ) : null}
-            {canWrite &&
-            !archived &&
-            activeThreadId &&
-            !runActive &&
-            (() => {
-              let lastCheckpointIdx = -1;
-              for (let i = stream.items.length - 1; i >= 0; i -= 1) {
-                if (stream.items[i]?.kind === 'checkpoint') {
-                  lastCheckpointIdx = i;
-                  break;
-                }
-              }
-              return stream.items.slice(lastCheckpointIdx + 1).some((item) => item.kind === 'user');
-            })() ? (
-              <button
-                type="button"
-                className="conv-header-btn"
-                disabled={compactingThread}
-                onClick={() => void compactConversation()}
-                title="将当前对话结论整理为前情记忆，在同一窗口内开启新话题"
-              >
-                <ClearOutlined /> {compactingThread ? '正在整理…' : '整理前情 · 新话题'}
-              </button>
-            ) : null}
+      <Pulse pilot={autopilot} />
+      <div className="wb-body">
+        <main className="conv-main panel">
+          <header className="conv-header">
             <button
               type="button"
-              className={`conv-context-toggle${contextOpen ? ' active' : ''}`}
-              title={contextOpen ? '收起企业概览' : '展开企业概览'}
-              aria-label={contextOpen ? '收起企业概览' : '展开企业概览'}
-              onClick={() => setContextOpen((value) => !value)}
+              className="conv-menu-btn"
+              aria-label="历史会话与账号"
+              title="历史会话与账号"
+              onClick={() => setRailOpen(true)}
             >
-              <LayoutOutlined />
+              <MenuOutlined />
             </button>
-          </div>
-        </header>
-
-        {selectedCompany ? (
-          <AutopilotBar
-            companyId={selectedCompany}
-            data={autopilot}
-            canWrite={canWrite}
-            isAdmin={['OWNER', 'ADMIN'].includes(role)}
-            onDataChange={setAutopilot}
-            onPrompt={handlePrompt}
-          />
-        ) : null}
-
-        {notice ? <div className="conv-notice">{notice}</div> : null}
-
-        {phase === 'loading' ? (
-          <div className="stream-loading">
-            <div className="context-skeleton">
-              <span />
-              <span />
-              <span />
+            <div className="conv-title">
+              <h1>
+                <span className="wb-title-dot" />
+                {!activeThread || activeThread.kind === 'main' || activeThread.title === '新会话' || activeThread.title === '未命名对话'
+                  ? '外贸大脑主指挥流'
+                  : activeThread.title}
+              </h1>
+              {activeThread && activeThread.kind && activeThread.kind !== 'main' ? (
+                <span className="conv-thread-badge">{activeThread.kind === 'page_assist' ? '页面协助' : '历史对话'}</span>
+              ) : null}
+              {stream.runStatus && stream.runStatus !== 'completed' ? (
+                <span
+                  role="status"
+                  className={`conv-run-status${stream.runStatus === 'waiting_approval' ? ' conv-run-waiting' : ''}${stream.runStatus === 'failed' ? ' conv-run-failed' : ''}${stream.runStatus === 'cancelled' ? ' conv-run-muted' : ''}`}
+                >
+                  {runActive ? <span className="rg-breath-dot" /> : null}
+                  {RUN_STATUS_ZH[stream.runStatus] ?? ''}
+                </span>
+              ) : null}
             </div>
-          </div>
-        ) : null}
-
-        {phase === 'error' ? (
-          <div className="stream-error">
-            <p>{notice || '对话加载失败'}</p>
-            <button type="button" className="rg-btn" onClick={() => setReloadNonce((value) => value + 1)}>
-              重试
-            </button>
-          </div>
-        ) : null}
-
-        {!activeThreadId && boot === 'ready' ? (
-          <div className="stream-error">
-            <p>{canWrite ? '没有进行中的对话。' : '还没有进行中的对话。请联系运营或管理员新建，或在侧栏查看历史记录。'}</p>
-            {canWrite && (
-              <button type="button" className="rg-btn rg-btn-primary" onClick={() => void openMainThread(selectedCompany)}>
-                打开外贸主对话
+            <div className="conv-header-actions">
+              <button className="conv-header-btn wb-studio" onClick={() => go('/crm')}>
+                打开全渠道话术台
               </button>
-            )}
-          </div>
-        ) : null}
-
-        {archived && <p className="conv-notice">对话已归档，仅供查看。需要继续时请打开其他对话或新建对话。</p>}
-        {phase === 'ready' && activeThreadId ? (
-          <>
-            {showGuideBanner && guide ? (
-              guideCollapsed ? (
-                <div className="conv-business-guide conv-business-guide-collapsed">
-                  <button type="button" onClick={() => setGuideCollapsedPersistent(false)}>
-                    <span>{guide.title}</span>
-                    <em>展开下一步</em>
-                  </button>
-                </div>
-              ) : (
-                <div className={`conv-business-guide${hasItems && !hasBlockingGuide ? ' conv-business-guide-compact' : ''}`}>
-                  <BusinessGuideCard
-                    key={guide.title}
-                    guide={guide}
-                    onCollapse={() => setGuideCollapsedPersistent(true)}
-                    conversation={{
-                      threadId: activeThreadId,
-                      busy: runActive,
-                      dispatchAction: sendGuidedAction,
-                      onUpload: () => composerControls.current?.openAttachment(),
-                      onUploadText: (text) => composerControls.current?.uploadText(text) ?? Promise.resolve(false),
-                      onDraft: (text) => composerControls.current?.prefill(text),
-                    }}
-                  />
-                </div>
-              )
-            ) : !guide && !welcomeDossier && stream.items.length === 0 && canWrite && !contextOpen && guideResult?.error ? (
-              <div className="stream-empty">
-                <CompanyOnboardingCard />
-              </div>
-            ) : null}
-            <MessageStream
-              items={stream.items}
-              threadId={activeThreadId}
-              dispatchAction={handleStreamAction}
-              onApprovalDecided={markApprovalDecided}
-              onQuickPrompt={canWrite && !archived ? handlePrompt : undefined}
-              onRetryLast={
-                canWrite && !archived && !runActive
-                  ? () => {
-                      const lastUser = [...stream.items]
-                        .reverse()
-                        .find((item): item is Extract<(typeof stream.items)[number], { kind: 'user' }> => item.kind === 'user');
-                      if (lastUser?.content) handlePrompt(lastUser.content, true);
-                    }
-                  : undefined
-              }
-              welcome={welcomeDossier}
-            />
-            {!canWrite && (
-              <div className="conv-readonly-bar" role="status">
-                <span>当前权限仅支持查看{role === 'REVIEWER' ? '和复核' : ''}。请将对话交给运营或管理员处理。</span>
+              {activeThread && activeThread.kind && activeThread.kind !== 'main' ? (
                 <button
                   type="button"
-                  className="rg-btn rg-btn-sm"
-                  onClick={() =>
-                    navigator.clipboard
-                      .writeText(window.location.origin + conversationUrl(selectedCompany, activeThreadId))
-                      .then(() => message.success('对话链接已复制'))
-                      .catch(() => message.error('请复制浏览器中的对话地址'))
-                  }
+                  className="conv-header-btn"
+                  onClick={() => void openMainThread(selectedCompany)}
+                  title="返回当前企业的单一主对话"
                 >
-                  复制交接链接
+                  <RollbackOutlined /> 返回主对话
                 </button>
+              ) : null}
+              {canWrite &&
+              !archived &&
+              activeThreadId &&
+              !runActive &&
+              (() => {
+                let lastCheckpointIdx = -1;
+                for (let i = stream.items.length - 1; i >= 0; i -= 1) {
+                  if (stream.items[i]?.kind === 'checkpoint') {
+                    lastCheckpointIdx = i;
+                    break;
+                  }
+                }
+                return stream.items.slice(lastCheckpointIdx + 1).some((item) => item.kind === 'user');
+              })() ? (
+                <button
+                  type="button"
+                  className="conv-header-btn"
+                  disabled={compactingThread}
+                  onClick={() => void compactConversation()}
+                  title="将当前对话结论整理为前情记忆，在同一窗口内开启新话题"
+                >
+                  <ClearOutlined /> {compactingThread ? '正在整理…' : '整理前情 · 新话题'}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className={`conv-context-toggle${contextOpen ? ' active' : ''}`}
+                title={contextOpen ? '收起企业概览' : '展开企业概览'}
+                aria-label={contextOpen ? '收起企业概览' : '展开企业概览'}
+                onClick={() => setContextOpen((value) => !value)}
+              >
+                <LayoutOutlined />
+              </button>
+            </div>
+          </header>
+
+          {notice ? <div className="conv-notice">{notice}</div> : null}
+
+          {phase === 'loading' ? (
+            <div className="stream-loading">
+              <div className="context-skeleton">
+                <span />
+                <span />
+                <span />
               </div>
-            )}
-            <Composer
-              key={activeThreadId}
-              controls={composerControls}
-              threadId={activeThreadId}
-              runStatus={stream.runStatus}
-              disabled={!canWrite || archived || !activeThreadId}
-              showSuggestions={canWrite && !archived && !runActive && (stream.items.length > 0 || !welcomeDossier)}
-              suggestions={stageSuggestions}
-              pendingApproval={
-                pending?.kind === 'approval'
-                  ? { approvalId: pending.approvalId, description: pending.description, riskLevel: pending.riskLevel }
-                  : undefined
-              }
-              onFocusPendingApproval={
-                pending?.kind === 'approval'
-                  ? () => {
-                      const el =
-                        document.getElementById('conversation-task-' + pending.approvalId) ??
-                        document.querySelector(`[data-focus-id="${CSS.escape(pending.approvalId)}"]`);
-                      if (el instanceof HTMLElement) {
-                        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                        el.focus({ preventScroll: true });
+            </div>
+          ) : null}
+
+          {phase === 'error' ? (
+            <div className="stream-error">
+              <p>{notice || '对话加载失败'}</p>
+              <button type="button" className="rg-btn" onClick={() => setReloadNonce((value) => value + 1)}>
+                重试
+              </button>
+            </div>
+          ) : null}
+
+          {!activeThreadId && boot === 'ready' ? (
+            <div className="stream-error">
+              <p>{canWrite ? '没有进行中的对话。' : '还没有进行中的对话。请联系运营或管理员新建，或在侧栏查看历史记录。'}</p>
+              {canWrite && (
+                <button type="button" className="rg-btn rg-btn-primary" onClick={() => void openMainThread(selectedCompany)}>
+                  打开外贸主对话
+                </button>
+              )}
+            </div>
+          ) : null}
+
+          {archived && <p className="conv-notice">对话已归档，仅供查看。需要继续时请打开其他对话或新建对话。</p>}
+          {phase === 'ready' && activeThreadId ? (
+            <>
+              {showGuideBanner && guide ? (
+                guideCollapsed ? (
+                  <div className="conv-business-guide conv-business-guide-collapsed">
+                    <button type="button" onClick={() => setGuideCollapsedPersistent(false)}>
+                      <span>{guide.title}</span>
+                      <em>展开下一步</em>
+                    </button>
+                  </div>
+                ) : (
+                  <div className={`conv-business-guide${hasItems && !hasBlockingGuide ? ' conv-business-guide-compact' : ''}`}>
+                    <BusinessGuideCard
+                      key={guide.title}
+                      guide={guide}
+                      onCollapse={() => setGuideCollapsedPersistent(true)}
+                      conversation={{
+                        threadId: activeThreadId,
+                        busy: runActive,
+                        dispatchAction: sendGuidedAction,
+                        onUpload: () => composerControls.current?.openAttachment(),
+                        onUploadText: (text) => composerControls.current?.uploadText(text) ?? Promise.resolve(false),
+                        onDraft: (text) => composerControls.current?.prefill(text),
+                      }}
+                    />
+                  </div>
+                )
+              ) : !guide && !welcomeDossier && stream.items.length === 0 && canWrite && !contextOpen && guideResult?.error ? (
+                <div className="stream-empty">
+                  <CompanyOnboardingCard />
+                </div>
+              ) : null}
+              <MessageStream
+                items={stream.items}
+                threadId={activeThreadId}
+                dispatchAction={handleStreamAction}
+                onApprovalDecided={markApprovalDecided}
+                onQuickPrompt={canWrite && !archived ? handlePrompt : undefined}
+                onRetryLast={
+                  canWrite && !archived && !runActive
+                    ? () => {
+                        const lastUser = [...stream.items]
+                          .reverse()
+                          .find((item): item is Extract<(typeof stream.items)[number], { kind: 'user' }> => item.kind === 'user');
+                        if (lastUser?.content) handlePrompt(lastUser.content, true);
                       }
+                    : undefined
+                }
+                welcome={welcomeDossier}
+              />
+              {!canWrite && (
+                <div className="conv-readonly-bar" role="status">
+                  <span>当前权限仅支持查看{role === 'REVIEWER' ? '和复核' : ''}。请将对话交给运营或管理员处理。</span>
+                  <button
+                    type="button"
+                    className="rg-btn rg-btn-sm"
+                    onClick={() =>
+                      navigator.clipboard
+                        .writeText(window.location.origin + conversationUrl(selectedCompany, activeThreadId))
+                        .then(() => message.success('对话链接已复制'))
+                        .catch(() => message.error('请复制浏览器中的对话地址'))
                     }
-                  : undefined
-              }
-              onResolvePendingApproval={
-                pending?.kind === 'approval'
-                  ? async (decision) => {
-                      try {
-                        await apiRequest(`/approvals/${encodeURIComponent(pending.approvalId)}/decision`, {
-                          method: 'POST',
-                          body: decision === 'rejected' ? { decision, reason: '用户选择跳过当前待确认操作并继续下一步' } : { decision },
-                        });
-                        markApprovalDecided(pending.approvalId, decision);
-                        setContextRefresh((v) => v + 1);
-                      } catch (err) {
-                        message.error(err instanceof Error ? err.message : '确认操作未能完成，请重试');
+                  >
+                    复制交接链接
+                  </button>
+                </div>
+              )}
+              <Composer
+                key={activeThreadId}
+                controls={composerControls}
+                threadId={activeThreadId}
+                runStatus={stream.runStatus}
+                disabled={!canWrite || archived || !activeThreadId}
+                showSuggestions={canWrite && !archived && !runActive && (stream.items.length > 0 || !welcomeDossier)}
+                suggestions={stageSuggestions}
+                pendingApproval={
+                  pending?.kind === 'approval'
+                    ? { approvalId: pending.approvalId, description: pending.description, riskLevel: pending.riskLevel }
+                    : undefined
+                }
+                onFocusPendingApproval={
+                  pending?.kind === 'approval'
+                    ? () => {
+                        const el =
+                          document.getElementById('conversation-task-' + pending.approvalId) ??
+                          document.querySelector(`[data-focus-id="${CSS.escape(pending.approvalId)}"]`);
+                        if (el instanceof HTMLElement) {
+                          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                          el.focus({ preventScroll: true });
+                        }
                       }
-                    }
-                  : undefined
-              }
-              onSend={handleSend}
-              onCancel={handleCancel}
-            />
-          </>
-        ) : null}
-      </main>
+                    : undefined
+                }
+                onResolvePendingApproval={
+                  pending?.kind === 'approval'
+                    ? async (decision) => {
+                        try {
+                          await apiRequest(`/approvals/${encodeURIComponent(pending.approvalId)}/decision`, {
+                            method: 'POST',
+                            body: decision === 'rejected' ? { decision, reason: '用户选择跳过当前待确认操作并继续下一步' } : { decision },
+                          });
+                          markApprovalDecided(pending.approvalId, decision);
+                          setContextRefresh((v) => v + 1);
+                        } catch (err) {
+                          message.error(err instanceof Error ? err.message : '确认操作未能完成，请重试');
+                        }
+                      }
+                    : undefined
+                }
+                onSend={handleSend}
+                onCancel={handleCancel}
+              />
+            </>
+          ) : null}
+        </main>
+        <Monitor
+          pilot={autopilot}
+          controls={
+            selectedCompany ? (
+              <AutopilotBar
+                companyId={selectedCompany}
+                data={autopilot}
+                canWrite={canWrite}
+                isAdmin={['OWNER', 'ADMIN'].includes(role)}
+                onDataChange={setAutopilot}
+                onPrompt={handlePrompt}
+              />
+            ) : null
+          }
+        />
+      </div>
 
       {contextOpen ? <div className="context-mask" aria-hidden="true" onClick={() => setContextOpen(false)} /> : null}
       <aside className={`conv-context${contextOpen ? ' conv-context-open' : ''}`}>

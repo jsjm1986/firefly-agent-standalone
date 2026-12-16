@@ -22,6 +22,26 @@ export const claimInlineUpdateSchema = z.object({
 
 export type ClaimInlineUpdate = z.infer<typeof claimInlineUpdateSchema>;
 
+// A hypothesis for internal investigation, separate from approved facts and selected markets.
+export const buyerRouteSchema = z.object({
+  product: z.string().trim().min(1).max(200),
+  channel: z.string().trim().min(2).max(60),
+  targets: z.array(z.string().trim().min(2).max(80)).min(1).max(8),
+  cooperation: z.string().trim().min(2).max(180),
+  roles: z.array(z.string().trim().min(1).max(60)).max(8),
+  rationale: z.string().trim().min(2).max(220),
+  verify: z.string().trim().min(2).max(200),
+  relationship: z.enum(['BUYER', 'PARTNER', 'INFLUENCER']),
+  priority: z.enum(['A', 'B', 'C']),
+});
+export type ProfileBuyerRoute = z.infer<typeof buyerRouteSchema>;
+export type BuyerRouteGroup = {
+  series?: { family: string; label: string; count: number };
+  product: string;
+  ready: boolean;
+  question?: string;
+  rows: (ProfileBuyerRoute & { basis: 'PROFILE' | 'INFERRED' | 'PREFERENCE' | 'DOCUMENT' })[];
+};
 export type CompanyAiProfile = {
   companyId: string;
   aiIdentity: string; // 给 AI 的 2–3 句企业定位与主营能力（无营销辞藻）

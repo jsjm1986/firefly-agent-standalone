@@ -1,3 +1,4 @@
+import { DocumentPreview } from '../workbench/DocumentPreview';
 import { quotationUrl, useWorkspace } from '../WorkspaceScope';
 /**
  * 报价构建器（/quotation 与 /quotation/:id）。
@@ -209,18 +210,18 @@ function BuilderView({
     const validUntil = new Date(Date.now() + 15 * 86_400_000).toISOString().slice(0, 10);
     const qtyNum = Math.max(1, item.moq);
     const pkgCount = Math.max(1, Math.ceil(qtyNum / Math.max(1, item.unitsPerPackage)));
-    const grossKg = (pkgCount * Number(item.packageGrossKg || 20)).toFixed(2);
-    const cbm = (pkgCount * Number(item.packageCbm || 0.06)).toFixed(3);
+    const grossKg = item.packagingConfirmed && item.packageGrossKg ? (pkgCount * Number(item.packageGrossKg)).toFixed(2) : '';
+    const cbm = item.packagingConfirmed && item.packageCbm ? (pkgCount * Number(item.packageCbm)).toFixed(3) : '';
     const next: QuoteInput = {
       ...structuredClone(quote),
       currency: item.currency,
       date: quote.date || today,
       validUntil: quote.validUntil || validUntil,
-      pricing: { mode: 'margin', rate: item.defaultMarginPct || '18', scope: 'goods' },
+      pricing: { mode: 'margin', rate: item.defaultMarginPct, scope: 'goods' },
       route: {
         ...quote.route,
-        origin: item.loadingPort || quote.route.origin || 'Factory EXW',
-        loadingPort: item.loadingPort || quote.route.loadingPort || 'Shanghai',
+        origin: item.loadingPort,
+        loadingPort: item.loadingPort,
       },
       goods: [
         {
@@ -232,7 +233,7 @@ function BuilderView({
           currency: item.currency,
           source: '企业基础底价表',
           validUntil,
-          status: 'confirmed',
+          status: 'quoted',
         },
       ],
       cargo: {
@@ -244,8 +245,9 @@ function BuilderView({
       },
       conditions: {
         ...quote.conditions,
-        payment: item.paymentTerms || quote.conditions.payment,
-        leadTime: item.leadTime || quote.conditions.leadTime,
+        packingIncluded: false,
+        payment: item.paymentTerms,
+        leadTime: item.leadTime,
       },
     };
     setPrefillBanner(
@@ -426,7 +428,10 @@ function BuilderView({
               {latestVersion.currency} {latestVersion.total ?? '—'}（{formatFullTime(latestVersion.createdAt)}）
             </span>
           ) : (
-            <span>暂无已保存报价；下方保存后会自动生成不可变版本并生成 5 类外贸单证。</span>
+            <span>
+              保存后可按版本制单。
+              {quote.term === 'SERVICE' ? '服务交付支持报价单、形式发票、商业发票和合同。' : '货物贸易可按需生成 5 类单证。'}
+            </span>
           )}
         </div>
         {versions.length > 0 ? (
@@ -463,12 +468,12 @@ function BuilderView({
               客户 AI 档案与报价约束
             </Button>
           ) : null}
-          {selectedCustomer && !selectedCustomer.exercise && canWrite ? (
+          {quote.term !== 'SERVICE' && selectedCustomer && !selectedCustomer.exercise && canWrite ? (
             <Button size="small" type="primary" loading={aiPrefilling} onClick={() => void runAiPrefillFromCustomer()}>
               AI 按客户询盘预填
             </Button>
           ) : null}
-          {catalog.length > 0 && canWrite ? (
+          {quote.term !== 'SERVICE' && catalog.length > 0 && canWrite ? (
             <Select<string>
               size="small"
               placeholder="从底价表一键填入"
@@ -501,24 +506,33 @@ function BuilderView({
       {/* ---- 表单 + 试算面板（直达首屏） ---- */}
       <div className="quote-layout">
         <QuotationEditor
+          companyId={companyId}
           value={quote}
           onChange={handleQuoteChange}
           meta={{ terms: template.terms, currencies: template.currencies, bases: template.bases }}
           customers={customers}
           customerLocked={Boolean(opportunityId)}
-          calculationLines={calculation?.lines}
+          calculationLines={calcDirty ? undefined : calculation?.lines}
         />
-        <CalculatePanel
-          calculation={calculation}
-          calculating={calculating}
-          calcError={calcError}
-          dirty={calcDirty}
-          canWrite={canWrite}
-          saving={saving}
-          saveError={saveError}
-          onCalculate={() => void runCalculate(quote)}
-          onSave={() => void save()}
-        />
+        <div className="quote-preview-stack">
+          <DocumentPreview
+            input={quote}
+            result={calcDirty ? null : calculation}
+            seller={workspace.companyName}
+            buyer={customers.find((c) => c.id === quote.customerId)?.legalName ?? ''}
+          />
+          <CalculatePanel
+            calculation={calculation}
+            calculating={calculating}
+            calcError={calcError}
+            dirty={calcDirty}
+            canWrite={canWrite}
+            saving={saving}
+            saveError={saveError}
+            onCalculate={() => void runCalculate(quote)}
+            onSave={() => void save()}
+          />
+        </div>
       </div>
 
       <Drawer

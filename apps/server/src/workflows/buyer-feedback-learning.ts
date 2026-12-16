@@ -264,12 +264,14 @@ export async function learnFromBuyers(repository: Repository, p: Principal, comp
         !owned(inbound) ||
         inbound.conversationId !== conversation.id ||
         inbound.customerId !== customer.id ||
-        !['MANUAL_IMPORT', 'ZOHO_API_SYNC'].includes(inbound.origin) ||
+        !['MANUAL_IMPORT', 'ZOHO_API_SYNC', 'IMAP_SYNC', 'WHATSAPP_CLOUD'].includes(inbound.origin) ||
         !(Date.parse(inbound.occurredAt) <= Date.now())
       )
         break;
       const channel = verified.get(inbound.channelId);
       if (!channel || channel.customerId !== customer.id || channel.type !== inbound.channelType) break;
+      if (inbound.origin === 'WHATSAPP_CLOUD' && (channel.type !== 'WHATSAPP' || !inbound.externalReference?.startsWith('wa:'))) break;
+      if (inbound.origin === 'IMAP_SYNC' && (channel.type !== 'EMAIL' || !inbound.externalReference?.startsWith('imap:'))) break;
       if (inbound.origin === 'ZOHO_API_SYNC' && (channel.type !== 'EMAIL' || !inbound.externalReference?.startsWith('zoho:'))) break;
       const own = inboundText(inbound.originalText);
       if (!own) break;

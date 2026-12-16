@@ -12,6 +12,11 @@ export type ProcurementClue = {
   note: string;
   provider?: string;
   noticeId?: string;
+  buyerWebsite?: string;
+  websiteChecked?: boolean;
+  mailboxChecks?: { name: string; email: string; sourceUrl: string; check: import('./supply-chain.js').MailboxCheck }[];
+  reviewReasons?: string[];
+  deadlineKind?: 'REQUEST' | 'TENDER';
   bidScope?: 'DOMESTIC' | 'INTERNATIONAL';
   reference?: { url: string; summary: string; addedAt: string };
   pendingReview?: boolean;

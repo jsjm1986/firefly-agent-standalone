@@ -648,6 +648,7 @@ export async function refreshBuyerIntelligence(
 
   // 2) T3 商业数据增强（仅当配置 Apollo / Hunter 或注入 enrichmentClient 时启用）
   const effectiveDomain = cleanDomainHost(customer.domain) ?? cleanDomainHost(probe.entity.officialWebsite);
+  const verifiedAddresses = new Map<string, string>();
   const discoveredContacts: BuyerDiscoveredContact[] = [...probe.discoveredContacts];
   const sourceChecks = [...probe.sourceChecks];
   const nowIso = new Date().toISOString();
@@ -659,6 +660,8 @@ export async function refreshBuyerIntelligence(
       const commercial = await enricher.enrichDomain(effectiveDomain, customer.legalName);
       const seenEmails = new Set(discoveredContacts.map((c) => (c.email ?? '').toLowerCase()));
       for (const item of commercial) {
+        if (item.verified && item.source !== 'PUBLIC')
+          verifiedAddresses.set(item.email.trim().toLowerCase(), item.sourceUrl || 'https://' + effectiveDomain);
         if (seenEmails.has(item.email.toLowerCase())) continue;
         seenEmails.add(item.email.toLowerCase());
         discoveredContacts.push({
@@ -667,7 +670,7 @@ export async function refreshBuyerIntelligence(
           email: item.email,
           channelType: 'EMAIL',
           isRoleAddress: item.isRoleEmail,
-          mxVerified: item.verified,
+          emailVerified: item.verified && item.source !== 'PUBLIC',
           tier: 'T3_COMMERCIAL',
           sourceName: item.source === 'APOLLO' ? 'Apollo.io 决策人库' : 'Hunter.io 域名邮箱库',
           sourceUrl: item.sourceUrl || `https://${effectiveDomain}`,
@@ -788,22 +791,27 @@ export async function refreshBuyerIntelligence(
   for (const contact of discoveredContacts) {
     if (contact.channelType === 'EMAIL' && contact.email) {
       const addr = contact.email.trim().toLowerCase();
-      if (existingAddrSet.has(`EMAIL:${addr}`)) continue;
+      const existing = existingChannels.find((c) => c.type === 'EMAIL' && c.address.trim().toLowerCase() === addr);
+      if (
+        existingAddrSet.has('EMAIL:' + addr) &&
+        (!existing || existing.verificationStatus !== 'UNVERIFIED' || !verifiedAddresses.has(addr))
+      )
+        continue;
       await repo
         .createCustomerChannel(p, {
           companyId,
           customerId,
           contactId: null,
           type: 'EMAIL',
-          scope: contact.isRoleAddress ? 'COMPANY' : 'DIRECT',
-          address: addr,
-          displayName: contact.role ? `${contact.name ?? '采购联系'}（${contact.role}）` : (contact.name ?? '权威来源核验邮箱'),
-          verificationStatus: contact.mxVerified ? 'VERIFIED' : 'UNVERIFIED',
-          sourceUrl: contact.sourceUrl,
+          scope: contact.isRoleAddress ? 'COMPANY' : 'CONTACT',
+          address: existing?.address ?? addr,
+          displayName: contact.role ? `${contact.name ?? '采购联系'}（${contact.role}）` : (contact.name ?? '公开联系邮箱'),
+          verificationStatus: verifiedAddresses.has(addr) ? 'VERIFIED' : 'UNVERIFIED',
+          sourceUrl: verifiedAddresses.get(addr) ?? contact.sourceUrl,
         })
         .then(() => {
-          existingAddrSet.add(`EMAIL:${addr}`);
-          addedChannels++;
+          existingAddrSet.add('EMAIL:' + addr);
+          if (!existing) addedChannels++;
         })
         .catch(() => undefined);
     } else if (contact.channelType === 'LINKEDIN' && contact.sourceUrl) {

@@ -67,7 +67,12 @@ export function sourcingReview(c: SupplyCandidate, ctx: Context, now = Date.now(
   if (c.purchases?.cycle?.state === 'REVIEW') reasons.push('已到预计复购复核期，需核实库存和预算');
   if (c.purchases?.rows.some((r) => r.origin === 'DOCUMENT' && r.kind === 'SHIPMENT'))
     reasons.push('有待核实的历史进口摘要，须对照申报记录和具体规格');
-  if (historic) reasons.push('近三年有该产品的外采或进口记录');
+  if (historic)
+    reasons.push(
+      transactions.length && transactions.every((r) => r.contractBasis)
+        ? '有历史采购协议，实际订单及履约待核'
+        : '近三年有该产品的外采或进口记录',
+    );
   if (signals.some((s) => s.kind === 'SUPPLIER_ENTRY')) reasons.push('有供应商入口，需核准入条件');
   if (signals.some((s) => s.kind === 'IN_HOUSE')) reasons.push('具备自主生产或交付能力，需区分自供和外包范围');
   if (negative) reasons.push('存在暂不采购的说明');

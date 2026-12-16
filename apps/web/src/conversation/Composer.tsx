@@ -31,7 +31,7 @@ export type ComposerControls = {
 };
 
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
-const ALLOWED_EXTENSIONS = new Set([
+export const ALLOWED_EXTENSIONS = new Set([
   '.txt',
   '.md',
   '.csv',
@@ -65,7 +65,7 @@ const ALLOWED_EXTENSIONS = new Set([
 ]);
 
 /** 前端预校验（与资料库页同一契约）：返回中文错误串，null 表示通过。 */
-function validateAttachment(file: File): string | null {
+export function validateAttachment(file: File): string | null {
   const index = file.name.lastIndexOf('.');
   const extension = index >= 0 ? file.name.slice(index).toLowerCase() : '';
   if (!ALLOWED_EXTENSIONS.has(extension)) {

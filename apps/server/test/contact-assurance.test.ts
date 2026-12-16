@@ -128,6 +128,9 @@ async function crm() {
 it('只认原始同步来信，排除人工导入、自动回复、旧消息、串租户和含混地址', async () => {
   const { c, run } = await crm();
   expect(run([msg()]).mail).toBe('REPLIED');
+  const synced = msg({ origin: 'IMAP_SYNC', externalReference: 'imap:<real@buyer.com>' });
+  expect(run([synced]).mail).toBe('REPLIED');
+  expect(run([synced, { ...synced, occurredAt: ago(1), originalText: '550 5.1.1 User unknown' }]).mail).toBe('BOUNCED');
   for (const patch of [
     { origin: 'MANUAL_IMPORT' },
     { direction: 'OUTBOUND' },

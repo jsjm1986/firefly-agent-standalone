@@ -311,7 +311,8 @@ export async function listMarketAiPlaybooks(
   for (const t of state.targets) {
     const cc = String(t.data['countryCode'] ?? '').toUpperCase();
     const prod = String(t.data['product'] ?? '主营产品').trim();
-    const st = t.data['state'] === 'PAUSED' ? 'PAUSED' : 'ACTIVE';
+    if (marketPortfolio?.entries.some((e) => e.countryCode === cc && e.status === 'EXCLUDED')) continue;
+    const st = state.blockedCountries.includes(cc) || t.data['state'] === 'PAUSED' ? 'PAUSED' : 'ACTIVE';
     if (!cc) continue;
     const key = marketPlaybookKey(prod, cc);
     targetStateByKey.set(key, st);

@@ -134,3 +134,26 @@ it('采购名录仅同域公开记录匹配后允许用户单独选择核验，�
   c.directoryReviews[0]!.checkedAt = day(10);
   expect(eligibleAddresses([t]).size).toBe(0);
 });
+
+it('核实名录企业后从官网寻找采购条款，排除销售条款、无正文、第三方及未核验主体', async () => {
+  const { supplierPages } = await import('../src/workflows/historical-buyers.js');
+  const website = 'https://atlas.ca/contact';
+  const c = group([record]).candidates[0]!;
+  Object.assign(c, { website, identityChecked: true });
+  const page = 'https://atlas.ca/purchase-terms-and-conditions/';
+  const fetch = vi.fn(async (url: string) => ({
+    canonicalUrl: url,
+    title: 'Purchase terms and conditions',
+    text: 'Terms for our suppliers. '.repeat(8),
+    warnings: [],
+    links: [
+      { url: 'https://elsewhere.ca/purchase-terms', label: 'Purchase terms' },
+      { url: 'https://atlas.ca/sales', label: 'Terms of sale' },
+      { url: page, label: 'Purchase terms and conditions' },
+    ],
+  }));
+  expect(await supplierPages(c, { fetch })).toMatchObject([{ url: page, origin: 'WEBSITE', label: '采购条款' }]);
+  expect(fetch.mock.calls.map((args) => args[0])).toEqual(['https://atlas.ca/', page]);
+  expect(await supplierPages({ ...c, identityChecked: false }, { fetch })).toEqual([]);
+  expect(await supplierPages(c, { fetch: async (url) => ({ ...(await fetch(url)), text: 'Sale to customers. '.repeat(10) }) })).toEqual([]);
+});

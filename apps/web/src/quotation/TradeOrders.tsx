@@ -16,6 +16,7 @@ export type TradeEntry = {
 };
 type Deadlines = { shipDueAt: string | null; paymentDueAt: string | null; repurchaseAt: string | null };
 export type TradeOrder = Deadlines & {
+  service?: boolean;
   id: string;
   quoteId: string;
   orderRef: string;
@@ -33,9 +34,9 @@ export type TradeOrder = Deadlines & {
   entries: TradeEntry[];
   due: string[];
 };
-const ENTRY_LABELS = { SHIPMENT: '出运', PAYMENT: '到账', REPURCHASE: '复购跟进', REVERSAL: '冲销误登记收款' };
+const ENTRY_LABELS = { SHIPMENT: '交付', PAYMENT: '到账', REPURCHASE: '复购跟进', REVERSAL: '冲销误登记收款' };
 const DEADLINES = [
-  { name: 'shipDueAt', label: '承诺发货日期' },
+  { name: 'shipDueAt', label: '承诺交付日期' },
   { name: 'paymentDueAt', label: '约定收款日期' },
   { name: 'repurchaseAt', label: '复购跟进日期' },
 ] as const;
@@ -119,7 +120,7 @@ export function TradeOrdersPanel({
         const allocation = editor.order.goods.flatMap((line, index) => {
           const quantity = values['qty' + index];
           const amount = values['value' + index];
-          if (amount && !quantity) throw new Error('请同时填写这行的出运数量');
+          if (amount && !quantity) throw new Error('请同时填写这行的交付数量');
           return quantity ? [{ id: line.id, quantity, ...(amount ? { amount } : {}) }] : [];
         });
         const body =
@@ -197,7 +198,11 @@ export function TradeOrdersPanel({
             </p>
             {Number(order.overpaid) > 0 && <Alert type="warning" title={'超收待核对 ' + order.currency + ' ' + order.overpaid} />}
             <p>{order.confirmation}</p>
-            {order.shipped ? <Tag color="success">已全部出运</Tag> : <Tag>待全部出运</Tag>}
+            {order.shipped ? (
+              <Tag color="success">{order.service ? '已完成交付' : '已全部出运'}</Tag>
+            ) : (
+              <Tag>{order.service ? '待完成交付' : '待全部出运'}</Tag>
+            )}
             {order.paid ? <Tag color="success">已收齐</Tag> : <Tag>待收齐</Tag>}
             {order.repurchase ? <Tag color="success">已记录复购跟进</Tag> : null}
             {order.due.map((key) => (
@@ -315,7 +320,7 @@ export function TradeOrdersPanel({
               )}
               {entryType === 'SHIPMENT' && (
                 <>
-                  <p>一次发完整单可留空。分批出运请填本批数量，金额默认按数量分摊，最后一批结清尾差。</p>
+                  <p>整单一次交付可留空。分批交付请填本批数量，金额默认按数量分摊，最后一批结清尾差。</p>
                   {editor.order.goods.map((line, index) => {
                     const used = editor.order.entries
                       .flatMap((e) => e.items ?? [])
@@ -339,7 +344,7 @@ export function TradeOrdersPanel({
               )}
               {entryType === 'SHIPMENT' ? (
                 <Form.Item name="final" valuePropName="checked">
-                  <Checkbox>这是最后一批出运</Checkbox>
+                  <Checkbox>这是最后一批交付</Checkbox>
                 </Form.Item>
               ) : null}
             </>

@@ -1,11 +1,12 @@
 /**
  * 邮件中心（Mail Center）前端 API 封装与双语邮件正文解析工具。
  */
-import type { OutreachSequenceRecord } from '@firefly/shared';
+import type { OutreachFocus, OutreachSequenceRecord } from '@firefly/shared';
 import { apiRequest } from './client';
 import type { InboxMessage } from './inbox';
 
 export type MailCenterMailboxStatus = {
+  senders?: { address: string; available: boolean; sentToday: number; limit: number }[];
   connected: boolean;
   provider: 'ZOHO' | 'SMTP' | 'NONE';
   senderEmail: string | null;
@@ -111,6 +112,7 @@ export type MailSendInput = {
     quoteVersionId: string;
     documentType?: 'QUOTATION' | 'PI';
   };
+  expectedFrom?: string;
   draftId?: string;
   draftKind?: 'reply' | 'outreach';
   saveDraftOnly?: boolean;
@@ -289,6 +291,7 @@ export function aiComposeMail(
   input: {
     customerId: string;
     mode: AiComposeMode;
+    focus?: OutreachFocus[];
     chineseIntent?: string;
     currentSubject?: string;
     currentBody?: string;

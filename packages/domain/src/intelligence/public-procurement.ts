@@ -1,11 +1,16 @@
-import { reverseUk } from './reverse-uk.js';
+import { quotedEmails, checkMailDomains } from '../research/procurement-research.js';
+import { buyerSite, cpvInScope, procurementChecks, portalRequired } from './notice-review.js';
+import { publicOrders } from './public-orders.js';
+import { reverseSec } from './reverse-sec.js';
+import { reverseCanada } from './reverse-canada.js';
+import { reverseUk, reverseUkTrader } from './reverse-uk.js';
 import { reverseBank } from './reverse-bank.js';
 import { reverseBrazil } from './reverse-brazil.js';
 import { inspectBuyerTransactions } from './buyer-transactions.js';
 import { inspectCustomsMarket } from './customs-market.js';
 import type { AwardQuery, AwardResult } from './award-types.js';
 import { inspectVietnamAwards, inspectWorldBankAwards } from './vietnam-awards.js';
-import { inspectUKAwards } from './uk-awards.js';
+import { inspectUKAwards, ukContractReader } from './uk-awards.js';
 import { inspectBrazilAwards } from './brazil-awards.js';
 import { inspectCompras } from './compras-br.js';
 import { inspectUK } from './uk.js';
@@ -14,6 +19,9 @@ import { inspectWorldBank } from './world-bank.js';
 import type { ProcurementFinding } from '@firefly/shared';
 
 export type ProcurementNotice = {
+  buyerWebsite?: string;
+  reviewReasons?: string[];
+  deadlineKind?: 'REQUEST' | 'TENDER';
   bidScope?: 'DOMESTIC' | 'INTERNATIONAL';
   projectContacts?: ProcurementFinding[];
   provider: 'TED' | 'PNCP' | 'WORLD_BANK' | 'VIETNAM' | 'UK' | 'COMPRAS_BR';
@@ -185,10 +193,28 @@ function profileFor(scope: ProcurementScope): ResearchProfile {
   const exact = (value: string): Relevance | null => {
     if (!keyword) return null;
     const normalized = fold(value);
-    if (normalized.includes(fold(keyword))) return hasRequestedSpecs(value) ? 'PRODUCT' : 'CATEGORY';
-    if (keywordTokens.length >= 2 && keywordTokens.every((tok) => normalized.includes(tok))) {
-      return hasRequestedSpecs(value) ? 'PRODUCT' : 'CATEGORY';
-    }
+    const phrase = fold(keyword);
+    const exactPhrase = /[\p{Script=Han}\p{Script=Thai}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(phrase)
+      ? normalized.includes(phrase)
+      : (' ' + normalized.replace(/[^\p{L}\p{N}]+/gu, ' ') + ' ').includes(' ' + phrase.replace(/[^\p{L}\p{N}]+/gu, ' ').trim() + ' ');
+    // A broad description can mention both a service and a government department
+    // without procuring the service. Keep distant tokens as research only.
+    const words = normalized.split(/[^\p{L}\p{N}]+/u).map((w) => w.replace(/s$/, ''));
+    const close =
+      keywordTokens.length >= 2 &&
+      words.some((word, i) => {
+        if (word !== keywordTokens[0]) return false;
+        // A specific three-word product can include one extra technical modifier.
+        let gap = 0;
+        for (let j = 1; j < keywordTokens.length; j++) {
+          if (words[i + j + gap] === keywordTokens[j]) continue;
+          if (gap || keywordTokens.length < 3 || words[i + j + 1] !== keywordTokens[j]) return false;
+          gap = 1;
+        }
+        return true;
+      });
+    if (exactPhrase || close) return hasRequestedSpecs(value) ? 'PRODUCT' : 'CATEGORY';
+    if (keywordTokens.length >= 2 && keywordTokens.every((t) => words.includes(t))) return 'CATEGORY';
     return null;
   };
   const insulatorWord = /\b(?:insulator|aislador|isolador|isolateur|isolatore|isolator)[a-z]*\b|绝缘子/;
@@ -230,7 +256,8 @@ function dateOnly(value: unknown) {
   return /^\d{4}-\d{2}-\d{2}$/.test(day) && Number.isFinite(Date.parse(day)) && new Date(day).toISOString().slice(0, 10) === day ? day : '';
 }
 
-export function createPublicProcurement(fetcher: typeof fetch = fetch, now = Date.now) {
+export function createPublicProcurement(fetcher: typeof fetch = fetch, now = Date.now, checkDomains = checkMailDomains) {
+  const contracts = ukContractReader(fetcher, now);
   const cache = new Map<string, { expires: number; result: Promise<ProcurementLookup> }>();
   const minimumDate = () => new Date(now() - 3 * 365 * 86_400_000).toISOString().slice(0, 10);
   const today = () => new Date(now()).toISOString().slice(0, 10);
@@ -279,10 +306,19 @@ export function createPublicProcurement(fetcher: typeof fetch = fetch, now = Dat
             'publication-date',
             'notice-title',
             'buyer-name',
+            'buyer-email',
+            'buyer-internet-address',
+            'organisation-internet-address-buyer',
+            'main-classification-proc',
+            'main-classification-lot',
+            'title-proc',
+            'title-lot',
+            'buyer-contact-point',
             'buyer-country',
             'classification-cpv',
             'form-type',
             'deadline-receipt-tender-date-lot',
+            'deadline-receipt-request-date-lot',
             'description-proc',
             'description-lot',
           ],
@@ -290,7 +326,7 @@ export function createPublicProcurement(fetcher: typeof fetch = fetch, now = Dat
       }),
     );
     if (!Array.isArray(raw['notices'])) throw new ProcurementError('FORMAT');
-    return raw['notices'].flatMap((entry) => {
+    const notices: ProcurementNotice[] = raw['notices'].flatMap<ProcurementNotice>((entry) => {
       const row = record(entry);
       const id = text(row['publication-number']);
       const publishedAt = dateOnly(row['publication-date']);
@@ -305,33 +341,120 @@ export function createPublicProcurement(fetcher: typeof fetch = fetch, now = Dat
         !title ||
         countries.size !== 1 ||
         !countries.has(buyerCountry) ||
-        (topics.cpv && !cpvCodes.some((item) => item.split('-')[0] === topics.cpv))
+        (topics.cpv && !cpvCodes.some((item) => cpvInScope(topics.cpv!, item.split('-')[0]!)))
       )
         return [];
-      const submissionDeadline = plainList(row['deadline-receipt-tender-date-lot']).map(dateOnly).filter(Boolean).sort().at(-1);
+      const tenderDates = plainList(row['deadline-receipt-tender-date-lot']);
+      const deadlines = [
+        ...new Set((tenderDates.length ? tenderDates : plainList(row['deadline-receipt-request-date-lot'])).map(dateOnly).filter(Boolean)),
+      ].sort();
+      const submissionDeadline = deadlines.at(-1);
+      const site =
+        buyers.length === 1
+          ? buyerSite([...plainList(row['buyer-internet-address']), ...plainList(row['organisation-internet-address-buyer'])])
+          : undefined;
+      const mainCodes = (key: string) =>
+        plainList(row[key])
+          .map((s) => s.split('-')[0]!)
+          .filter((s) => /^\d{8}$/.test(s));
+      const procedure = mainCodes('main-classification-proc');
+      const lots = mainCodes('main-classification-lot');
+      const primary = [...procedure, ...lots];
       const languageCode = language[scope.countryCode] ?? 'eng';
       const descriptions = [
+        ...localizedList(row['title-proc'], languageCode),
+        ...localizedList(row['title-lot'], languageCode),
         ...localizedList(row['description-lot'], languageCode),
         ...localizedList(row['description-proc'], languageCode),
       ];
-      const contact = buyers.length === 1 && buyers[0] ? procurementContact(descriptions) : undefined;
-      const matching = [title, ...descriptions]
+      const content = [title, ...descriptions].join(' ');
+      const portal = portalRequired(content);
+      const reasons = procurementChecks(content);
+      if (portal) reasons.push('公告限定平台沟通，请通过指定入口咨询');
+      if (deadlines.length > 1) reasons.push('分包截止日期不一致，请核对对应标段');
+      if (!tenderDates.length && submissionDeadline) reasons.push('这是参与申请截止日，请先核对预审资格');
+      if (topics.cpv && primary.length && !primary.some((c) => cpvInScope(topics.cpv!, c)))
+        reasons.push('产品仅在附属分类出现，请核实是否可单独供应');
+      else if (
+        topics.cpv &&
+        procedure.length &&
+        !procedure.some((c) => cpvInScope(topics.cpv!, c)) &&
+        lots.some((c) => cpvInScope(topics.cpv!, c))
+      )
+        reasons.push('仅部分标段匹配，请核对标段编号、数量和单独投标资格');
+      else if (lots.length > 1 || tenderDates.length > 1 || localizedList(row['title-lot'], languageCode).length > 1)
+        reasons.push('公告含多个标段，请核对产品、数量及对应截止日');
+      const contact = !portal && buyers.length === 1 && buyers[0] ? procurementContact(descriptions) : undefined;
+      const matching = [...descriptions, title]
         .flatMap((entry) => entry.split(/(?<=\p{L}[.!?])\s+/u))
-        .filter((entry) => entry.length <= 700)
+        .filter(
+          (entry) =>
+            entry.length <= 700 &&
+            !/\b(?:excluding|excluded|not required|not included|except for|non requis|nicht enthalten|ausgenommen)\b|不包含|不需要/iu.test(
+              entry,
+            ),
+        )
         .find((entry) => topics.relevance(entry) === 'PRODUCT');
+      if (
+        matching === title &&
+        descriptions.length &&
+        title.includes(' – ') &&
+        topics.relevance(title.split(' – ').slice(2).join(' ')) !== 'PRODUCT'
+      )
+        reasons.push('产品词只出现在公告分类标题，请核对采购清单');
       const form = text(row['form-type']);
       const stage = form === 'competition' ? 'NOTICE' : form === 'result' ? 'RESULT' : 'UNKNOWN';
+      const sourceUrl = `https://ted.europa.eu/en/notice/-/detail/${id}`;
+      const checkedAt = new Date(now()).toISOString();
+      const emails = [...new Set(plainList(row['buyer-email']).map((e) => e.toLowerCase()))];
+      const email = emails[0];
+      const points = plainList(row['buyer-contact-point']);
+      const point = points.length === 1 ? points[0]?.slice(0, 120) : undefined;
+      const projectContacts: ProcurementFinding[] = [];
+      // TED 买方邮箱只用于核对本项目。不根据邮箱、联络点推断个人身份或采购权限。
+      if (
+        stage === 'NOTICE' &&
+        !portal &&
+        matching &&
+        buyers.length === 1 &&
+        buyers[0] &&
+        email &&
+        emails.length === 1 &&
+        quotedEmails(email)[0] === email &&
+        submissionDeadline &&
+        deadlines.length === 1 &&
+        submissionDeadline >= today() &&
+        !/helpdesk|support|complaint|privacy|noreply|invoice|payment|datenschutz/i.test(email + ' ' + (point ?? ''))
+      ) {
+        projectContacts.push({
+          kind: 'PUBLIC_INBOX',
+          role: '公告买方邮箱，限本项目',
+          email,
+          countryCode: scope.countryCode,
+          sourceUrl,
+          anchorUrl: sourceUrl,
+          checkedAt,
+          deadline: submissionDeadline,
+          purpose: 'PROJECT_ONLY',
+          authority: 'PROJECT_CONTACT',
+          sourceExcerpt: [buyers[0].slice(0, 200), point, email].filter(Boolean).join(' · '),
+        });
+      }
       return [
         {
           provider: 'TED',
+          ...(site ? { buyerWebsite: site } : {}),
+          ...(reasons.length ? { reviewReasons: reasons } : {}),
+          ...(submissionDeadline ? { deadlineKind: tenderDates.length ? ('TENDER' as const) : ('REQUEST' as const) } : {}),
           id,
           countryCode: scope.countryCode,
           title,
           buyerName: buyers.length === 1 ? buyers[0]!.slice(0, 240) : '',
-          sourceUrl: `https://ted.europa.eu/en/notice/-/detail/${id}`,
+          sourceUrl,
+          ...(projectContacts.length ? { projectContacts } : {}),
           sourceExcerpt: matching?.slice(0, 700) ?? title,
           publishedAt,
-          checkedAt: new Date(now()).toISOString(),
+          checkedAt,
           stage: procurementStage({ stage, ...(submissionDeadline ? { submissionDeadline } : {}) }, today()),
           ...(submissionDeadline ? { submissionDeadline } : {}),
           ...(contact ? { contact } : {}),
@@ -339,6 +462,9 @@ export function createPublicProcurement(fetcher: typeof fetch = fetch, now = Dat
         },
       ];
     });
+    const contacts = notices.flatMap((n) => n.projectContacts ?? []);
+    if (contacts.length) await checkDomains(contacts);
+    return notices;
   }
 
   const pncpRequest: RequestInit = { headers: { accept: 'application/json', connection: 'close' } };
@@ -445,7 +571,7 @@ export function createPublicProcurement(fetcher: typeof fetch = fetch, now = Dat
     if (provider === 'VIETNAM') return inspectVietnam(scope, fetcher, now, topics.relevance);
     const query = countryCode === 'BR' ? topics.portuguese : (topics.cpv ?? topics.keyword);
     if (!query) return Promise.resolve({ countryCode, provider, status: 'KEYWORD_REQUIRED', notices: [] });
-    const key = JSON.stringify([countryCode, fold(scope.product), query]);
+    const key = JSON.stringify([countryCode, fold(scope.product), query, topics.keyword, topics.cpv]);
     const existing = cache.get(key);
     if (existing && existing.expires > now()) return existing.result;
     if (cache.size >= 128) cache.delete(cache.keys().next().value!);
@@ -480,11 +606,37 @@ export function createPublicProcurement(fetcher: typeof fetch = fetch, now = Dat
 
   return {
     inspect,
-    async inspectHistoricalBuyers(input: { country: string; product: string; keyword: string; hsCode?: string; signal: AbortSignal }) {
+    inspectTraderHistory(input: { country: string; hsCode: string; company: string; ukTraderId: string; signal: AbortSignal }) {
+      return reverseUkTrader(input, input, fetcher);
+    },
+    async inspectHistoricalBuyers(input: {
+      traders?: { company: string; ukTraderId: string }[];
+      country: string;
+      product: string;
+      keyword: string;
+      hsCode?: string;
+      signal: AbortSignal;
+    }) {
       const tasks = [input.country === 'BR' ? reverseBrazil(input, fetcher) : reverseBank(input, fetcher)];
-      if (input.country === 'GB') tasks.push(reverseUk(input, fetcher));
+      if (input.country === 'US') tasks.push(reverseSec(input, fetcher), publicOrders(input, fetcher));
+      if (input.country === 'CA') tasks.push(reverseCanada(input, fetcher));
+      if (input.country === 'GB') {
+        for (const t of input.traders?.slice(0, 4) ?? []) tasks.push(reverseUkTrader(input, t, fetcher));
+        tasks.push(contracts(input));
+        if (input.hsCode) tasks.push(reverseUk(input, fetcher));
+      }
       const parts = await Promise.all(tasks.map((task) => task.catch(() => ({ rows: [], gaps: ['部分历史买方数据源暂不可用'] }))));
-      return { rows: parts.flatMap((p) => p.rows), gaps: parts.flatMap((p) => p.gaps) };
+      const seen = new Set<string>();
+      const rows = parts
+        .flatMap((p) => p.rows)
+        .filter((r) => {
+          if (r.period !== 'MONTH') return true;
+          const key = JSON.stringify([r.ref, r.buyerId, r.buyer]);
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        });
+      return { rows, gaps: [...new Set(parts.flatMap((p) => p.gaps))] };
     },
     inspectBuyerTransactions: (input: Parameters<typeof inspectBuyerTransactions>[0]) => inspectBuyerTransactions(input, fetcher),
     inspectCustomsMarket: (input: Parameters<typeof inspectCustomsMarket>[0]) => inspectCustomsMarket(input, fetcher),

@@ -8,6 +8,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import { AppError } from '@firefly/shared';
+import { referenceRates } from '../workflows/reference-rates.js';
 import { tradeCore } from '@firefly/domain';
 import type { Principal, Repository } from '../db/types.js';
 import { authenticate, requireRole } from '../auth/index.js';
@@ -131,6 +132,12 @@ export async function registerQuotationRoutes(app: FastifyInstance, context: Quo
   const write = requireRole('OWNER', 'ADMIN', 'OPERATOR');
   const companyId = (value: unknown): string => z.object({ companyId: z.string().uuid() }).parse(value).companyId;
 
+  app.get(base + '/reference-rates', { preHandler: authenticate }, async (request) => {
+    const id = companyId(request.params);
+    if (!(await repository.getCompany(request.user, id))) throw notFound('企业');
+    const { currency, date } = z.object({ currency: z.string().length(3), date: z.string().length(10) }).parse(request.query);
+    return referenceRates(currency, date);
+  });
   app.get(`${base}/template`, { preHandler: authenticate }, async (request) => {
     const id = companyId(request.params);
     if (!(await repository.getCompany(request.user, id))) throw notFound('企业');
@@ -147,7 +154,12 @@ export async function registerQuotationRoutes(app: FastifyInstance, context: Quo
       template = tradeCore.demo();
       template.customerId = customer.id;
     }
-    return { template, terms: Object.keys(tradeCore.terms), currencies: Object.keys(tradeCore.currencies), bases: tradeCore.bases };
+    return {
+      template,
+      terms: [...Object.keys(tradeCore.terms), 'SERVICE'],
+      currencies: Object.keys(tradeCore.currencies),
+      bases: tradeCore.bases,
+    };
   });
 
   app.post(`${base}/calculate`, { preHandler: write, bodyLimit: 131_072 }, async (request) => ({

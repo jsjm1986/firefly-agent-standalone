@@ -172,12 +172,14 @@ export type ComposerDraftPayload = {
 };
 
 export function InboxReplyDrafts({
+  channel,
   customerId,
   revision,
   onChanged,
   blocked,
   onLoadIntoComposer,
 }: {
+  channel?: string;
   blocked?: boolean;
   customerId: string;
   revision: number;
@@ -195,11 +197,11 @@ export function InboxReplyDrafts({
         { signal },
       );
       if (!signal?.aborted) {
-        setDrafts(payload.items);
+        setDrafts(channel ? payload.items.filter((d) => d.channelType === channel) : payload.items);
         setRights(payload);
       }
     },
-    [customerId],
+    [customerId, channel],
   );
   useEffect(() => {
     const pending = new AbortController();
@@ -264,15 +266,15 @@ export function InboxReplyDrafts({
   };
   if (!drafts.length) return null;
   return (
-    <section className="inbox-queue-tools mc-drafts-section" aria-label="邮件回复草稿">
+    <section className="inbox-queue-tools mc-drafts-section" aria-label="客户沟通草稿">
       <div className="mc-drafts-head">
         <strong>待复核 / 已保存草稿（{drafts.length}）</strong>
-        <span>点击「载入编辑器修改」可继续编辑、加附件或直接发送</span>
+        <span>邮件可载入编辑器，社媒草稿复核后可复制，站外发送后请登记。</span>
       </div>
       {drafts.map((draft, index) => (
         <details key={draft.id} className="rg-draft" open={index === 0}>
           <summary>
-            {draft.subject || (draft.kind === 'outreach' ? '首次联系' : '回复草稿')} ·{' '}
+            {draft.channelType} · {draft.subject || (draft.kind === 'outreach' ? '首次联系' : '回复草稿')} ·{' '}
             {draft.status === 'REVIEWED'
               ? '已复核'
               : draft.status === 'SENDING'
@@ -306,7 +308,7 @@ export function InboxReplyDrafts({
             </div>
           ) : null}
           <Space wrap size={6}>
-            {onLoadIntoComposer && !blocked && draft.status !== 'SENDING' ? (
+            {draft.channelType === 'EMAIL' && onLoadIntoComposer && !blocked && draft.status !== 'SENDING' ? (
               <Button
                 size="small"
                 type="primary"

@@ -1,8 +1,8 @@
+import { materialUpload } from '../helpers/material-upload.js';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { zipSync } from 'fflate';
 import { Pool } from 'pg';
 import { describe, expect, it, vi } from 'vitest';
 import { FakeModelGateway, providerOutputError, type ProcurementNotice } from '@firefly/domain';
@@ -113,50 +113,7 @@ describe.skipIf(!reachable)('企业事实与买家证据链 PostgreSQL 回归', 
       const principal = { ...user.principal, role: 'OWNER' } satisfies Principal;
       const headers = auth(user.token);
       const thread = (await server.inject({ method: 'POST', url: '/api/v1/threads', headers, payload: {} })).json().thread;
-      const base = `/api/v1/threads/${thread.id}/materials`;
-      const upload = async (files: Record<string, string>, target: unknown) => {
-        const zip = zipSync(Object.fromEntries(Object.entries(files).map(([key, value]) => [key, Buffer.from(value)])));
-        const boundary = randomUUID();
-        const payload = Buffer.concat([
-          Buffer.from(
-            `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="factory.zip"\r\nContent-Type: application/zip\r\n\r\n`,
-          ),
-          Buffer.from(zip),
-          Buffer.from(`\r\n--${boundary}--\r\n`),
-        ]);
-        const response = await server.inject({
-          method: 'POST',
-          url: base,
-          headers: { ...headers, 'content-type': `multipart/form-data; boundary=${boundary}` },
-          payload,
-        });
-        expect(response.statusCode, response.body).toBe(202);
-        const url = `${base}/${response.json().runId}`;
-        const view = async () => (await server.inject({ url, headers })).json();
-        const pending = await vi.waitFor(
-          async () => {
-            const item = await view();
-            expect(item.status).toBe('waiting');
-            return item;
-          },
-          { timeout: 8_000, interval: 100 },
-        );
-        const confirmed = await server.inject({
-          method: 'POST',
-          url: `${url}/confirm`,
-          headers,
-          payload: { target, revision: pending.review.revision },
-        });
-        expect(confirmed.statusCode, confirmed.body).toBe(202);
-        return vi.waitFor(
-          async () => {
-            const item = await view();
-            expect(item.status, item.error).toBe('completed');
-            return item;
-          },
-          { timeout: 8_000, interval: 100 },
-        );
-      };
+      const upload = materialUpload(server, headers, thread);
       expect(thread.companyId).toBe(user.company.id);
       const initial = await upload({ 'a.txt': initialCertificate, 'b.txt': factsB }, { type: 'existing', companyId: user.company.id });
       expect(initial.companyId).toBe(user.company.id);

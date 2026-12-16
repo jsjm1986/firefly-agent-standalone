@@ -1582,6 +1582,7 @@ export class PostgresRepository implements Repository {
     const query = normalizedFactText(search.query ?? '');
     const domain = domainKey(query) || query;
     return this.tenantTx(principal.tenantId, async (client) => {
+      const distinct = search.perProduct ? "id,lower(regexp_replace(btrim(normalize(product, NFKC)), '[[:space:]]+', ' ', 'g'))" : 'id';
       const result = await client.query(
         `WITH scoped AS (
            SELECT l.*, jl.discovery_job_id, jl.assessment, jl.rank, j.created_at AS researched_at,
@@ -1597,11 +1598,13 @@ export class PostgresRepository implements Repository {
              AND ($5='' OR strpos(lower(regexp_replace(btrim(normalize(COALESCE(jl.assessment->>'legalName', l.legal_name), NFKC)), '[[:space:]]+', ' ', 'g')), $5)>0
                         OR strpos(lower(COALESCE(jl.assessment->>'domain', l.domain, '')), $6)>0)
          ), latest AS (
-           SELECT DISTINCT ON (id) * FROM scoped
+           SELECT DISTINCT ON (${distinct}) * FROM scoped
            WHERE ($7='' OR lower(regexp_replace(btrim(normalize(product, NFKC)), '[[:space:]]+', ' ', 'g'))=$7)
-           ORDER BY id, researched_at DESC, discovery_job_id DESC
+           ORDER BY ${distinct}, researched_at DESC, discovery_job_id DESC
          )
-         SELECT * FROM latest ORDER BY researched_at DESC, discovery_job_id DESC, rank LIMIT $8`,
+         SELECT * ${search.activeWithTotal ? ',count(*) OVER() as match_total' : ''} FROM latest
+         WHERE (NOT $9::boolean OR coalesce(assessment->>'status',status::text)<>'REJECTED')
+         ORDER BY researched_at DESC, discovery_job_id DESC, rank,id LIMIT $8 OFFSET $10`,
         [
           principal.tenantId,
           companyId,
@@ -1611,11 +1614,14 @@ export class PostgresRepository implements Repository {
           domain,
           normalizedFactText(search.product ?? ''),
           search.limit,
+          search.activeWithTotal ?? false,
+          search.offset ?? 0,
         ],
       );
       const matches: DiscoveryLeadMatch[] = [];
       for (const row of result.rows) {
         matches.push({
+          ...(search.activeWithTotal ? { total: Number(row.match_total) } : {}),
           lead: await this.readLead(client, principal, row),
           reportId: String(row.market_analysis_id),
           product: String(row.product),
@@ -1919,8 +1925,9 @@ export class PostgresRepository implements Repository {
         `INSERT INTO customer_channels (id,tenant_id,company_id,customer_id,contact_id,type,scope,address,display_name,verification_status,source_url,created_by)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
          ON CONFLICT (tenant_id,customer_id,type,address) DO UPDATE SET
-           display_name=EXCLUDED.display_name, verification_status=EXCLUDED.verification_status,
-           source_url=COALESCE(EXCLUDED.source_url,customer_channels.source_url), updated_at=now()
+           display_name=CASE WHEN customer_channels.verification_status='UNVERIFIED' AND EXCLUDED.verification_status<>'UNVERIFIED' THEN EXCLUDED.display_name ELSE customer_channels.display_name END,
+           verification_status=CASE WHEN customer_channels.verification_status='UNVERIFIED' THEN EXCLUDED.verification_status ELSE customer_channels.verification_status END,
+           source_url=CASE WHEN customer_channels.verification_status='UNVERIFIED' AND EXCLUDED.verification_status<>'UNVERIFIED' THEN COALESCE(EXCLUDED.source_url,customer_channels.source_url) ELSE customer_channels.source_url END, updated_at=now()
          RETURNING *`,
         [
           randomUUID(),
@@ -2058,7 +2065,7 @@ export class PostgresRepository implements Repository {
   ): Promise<OutreachDraft | null> {
     return this.tenantTx(principal.tenantId, async (client) => {
       const result = await client.query(
-        `UPDATE outreach_drafts SET status=$4::outreach_draft_status,updated_at=now(),
+        `UPDATE outreach_drafts SET subject=COALESCE($12,subject), localized_text=COALESCE($13,localized_text),chinese_text=COALESCE($14,chinese_text),status=$4::outreach_draft_status,updated_at=now(),
           reviewed_by=CASE WHEN $4='REVIEWED' THEN $5 ELSE reviewed_by END,
           reviewed_at=CASE WHEN $4='REVIEWED' THEN now() ELSE reviewed_at END,
           copied_at=CASE WHEN $4='COPIED' THEN now() ELSE copied_at END,
@@ -2079,6 +2086,9 @@ export class PostgresRepository implements Repository {
           patch.executionNote ?? null,
           Object.prototype.hasOwnProperty.call(patch, 'executionMode'),
           patch.executionMode ?? null,
+          patch.reviewedContent?.subject,
+          patch.reviewedContent?.localizedText,
+          patch.reviewedContent?.chineseText,
         ],
       );
       return result.rows[0] ? mapOutreachDraft(result.rows[0]) : null;
@@ -2422,7 +2432,7 @@ export class PostgresRepository implements Repository {
         }
       }
       const r = await c.query(
-        `UPDATE conversation_reply_drafts SET status=$4::reply_draft_status,updated_at=now(),
+        `UPDATE conversation_reply_drafts SET subject=COALESCE($10,subject), localized_text=COALESCE($11,localized_text),chinese_text=COALESCE($12,chinese_text),status=$4::reply_draft_status,updated_at=now(),
           reviewed_by=CASE WHEN $4='REVIEWED' THEN $5 ELSE reviewed_by END,
           reviewed_at=CASE WHEN $4='REVIEWED' THEN now() ELSE reviewed_at END,
           copied_at=CASE WHEN $4='COPIED' THEN now() ELSE copied_at END,
@@ -2440,6 +2450,9 @@ export class PostgresRepository implements Repository {
           patch.externalReference ?? null,
           Object.prototype.hasOwnProperty.call(patch, 'executionNote'),
           patch.executionNote ?? null,
+          patch.reviewedContent?.subject,
+          patch.reviewedContent?.localizedText,
+          patch.reviewedContent?.chineseText,
         ],
       );
       return r.rows[0] ? mapReplyDraft(r.rows[0]) : null;

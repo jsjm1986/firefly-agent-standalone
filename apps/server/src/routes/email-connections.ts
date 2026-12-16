@@ -18,6 +18,7 @@ import {
   defaultImapTransport,
   defaultSmtpTransport,
   extractMailThreadHeaders,
+  listSmtpSenderPool,
   loadStoredSmtpMailbox,
   loadUnifiedMailStats,
   recordUnifiedMailBounce,
@@ -26,6 +27,7 @@ import {
   syncImapMailbox,
   type ImapTransport,
   type SmtpTransport,
+  type MailAttachment,
 } from '../mail/smtp-imap.js';
 import { businessDate, businessZone } from './trade-orders.js';
 import type { EmailConnection, Repository, UpdateEmailConnectionPatch, UpsertEmailConnectionInput } from '../db/types.js';
@@ -613,6 +615,7 @@ export async function sendReviewedCompanyEmail(
   requestId?: string,
   companyId?: string,
   expected?: { from: string; to: string; subject: string; body: string },
+  attachments: MailAttachment[] = [],
 ) {
   const { repository, fetchFn = fetch } = context;
   if (!['OWNER', 'ADMIN', 'OPERATOR'].includes(principal.role)) throw new AppError(403, 'FORBIDDEN', '当前成员无权发送企业邮件');
@@ -651,6 +654,8 @@ export async function sendReviewedCompanyEmail(
   await assertCurrentClaimBasis(repository, principal, draft.companyId, draft.evidenceClaimIds ?? [], true);
   const connection = await repository.getEmailConnection(principal, draft.companyId);
   const zohoReady = Boolean(connection && connection.status === 'CONNECTED' && connection.providerAccountId);
+  if (zohoReady && attachments.length)
+    throw new AppError(409, 'ATTACHMENTS_UNSUPPORTED', '当前 Zoho 通道不能携带附件，邮件未发出。请改用 SMTP 或移除附件。');
   const smtpMailbox = !zohoReady ? await loadStoredSmtpMailbox(repository, principal, draft.companyId) : null;
   const smtpReady = Boolean(smtpMailbox?.enabled && smtpMailbox.status !== 'DISABLED');
   if (!zohoReady && !smtpReady) throw new AppError(409, 'EMAIL_NOT_CONNECTED', '企业邮箱尚未完成授权连接');
@@ -669,7 +674,13 @@ export async function sendReviewedCompanyEmail(
   if (!['VERIFIED', 'OPERATOR_CONFIRMED'].includes(channel.verificationStatus))
     throw new AppError(409, 'EMAIL_CHANNEL_UNVERIFIED', '请先核实客户邮箱');
   if (!expected) throw new AppError(409, 'EMAIL_PREVIEW_REQUIRED', '请先查看并确认发件人、收件人和完整正文');
-  const activeFrom = zohoReady ? connection!.primarySender : smtpMailbox!.senderEmail;
+  const activeFrom = zohoReady
+    ? connection!.primarySender
+    : smtpMailbox!.senderEmail === expected.from
+      ? smtpMailbox!.senderEmail
+      : (await listSmtpSenderPool(repository, principal, draft.companyId)).find(
+          (it) => it.senderEmail === expected.from && it.enabled && !it.circuitOpen,
+        )?.senderEmail;
   if (
     expected.from !== activeFrom ||
     expected.to !== channel.address ||
@@ -702,7 +713,7 @@ export async function sendReviewedCompanyEmail(
       const pending = await transitionSmtp('REVIEWED', 'SENDING');
       if (pending) {
         await repository.updateWorkspaceRecord(principal, draft.companyId, 'DISPATCH', draftId, {
-          from: smtpMailbox.senderEmail,
+          from: expected.from,
           to: channel.address,
           startedAt: pending.updatedAt,
           state: 'SENDING',
@@ -720,6 +731,7 @@ export async function sendReviewedCompanyEmail(
     let sendRes: { messageId: string; from: string; sentToday: number; effectiveCap: number };
     try {
       sendRes = await sendViaSmtpMailbox({
+        expectedFrom: expected.from,
         repo: repository,
         env: context.env,
         principal,
@@ -727,6 +739,7 @@ export async function sendReviewedCompanyEmail(
         to: channel.address,
         subject: draft.subject ?? '',
         body: draft.localizedText,
+        ...(attachments.length ? { attachments } : {}),
         ...threadHeaders,
         dailySendCap: policy.dailySendCap,
         warmupEnabled: policy.warmupEnabled,
@@ -738,7 +751,11 @@ export async function sendReviewedCompanyEmail(
       if (error instanceof AppError && error.statusCode >= 400 && error.statusCode < 500) {
         await transitionSmtp('SENDING', 'REVIEWED');
       } else {
-        await repository.updateWorkspaceRecord(principal, draft.companyId, 'DISPATCH', draftId, { state: 'UNCERTAIN' });
+        await repository.updateWorkspaceRecord(principal, draft.companyId, 'DISPATCH', draftId, {
+          state: 'UNCERTAIN',
+          from: expected.from,
+          to: channel.address,
+        });
       }
       throw error;
     }
@@ -769,13 +786,19 @@ export async function sendReviewedCompanyEmail(
           companyId: draft.companyId,
           customerId: draft.customerId,
           provider: 'SMTP',
+          from: sendRes.from,
           providerMessageId: receipt,
           sentBySystem: true,
         },
       });
-      await repository.updateWorkspaceRecord(principal, draft.companyId, 'DISPATCH', draftId, { state: 'EXECUTED', receipt });
+      await repository.updateWorkspaceRecord(principal, draft.companyId, 'DISPATCH', draftId, {
+        state: 'EXECUTED',
+        receipt,
+        from: sendRes.from,
+        to: channel.address,
+      });
       await scheduleOutboundFollowUp(repository, principal, conversation, message, draft.id);
-      return { draft: executed, sentBySystem: true, provider: 'SMTP' };
+      return { draft: executed, sentBySystem: true, provider: 'SMTP', sentToday: sendRes.sentToday, effectiveCap: sendRes.effectiveCap };
     });
   }
 

@@ -167,3 +167,18 @@ it('公告明确只能走平台、或同项目存在未解析更新时，不给�
   expect(partial).toMatchObject({ status: 'PARTIAL', issue: 'FORMAT', notices: [{ stage: 'UNKNOWN' }] });
   expect(partial.notices[0]?.projectContacts).toBeUndefined();
 });
+
+it('采购需求词不能由跨段背景拼凑，保留品类线索且允许单复数变化', async () => {
+  const { createPublicProcurement } = await import('../src/intelligence/public-procurement.js');
+  const read = async (description: string) => {
+    const data = { ...notice, tender: { ...tender, title: 'Regional programme', description } };
+    const trade = createPublicProcurement(
+      async () => Response.json({ releases: [data] }),
+      now,
+      async () => {},
+    );
+    return (await trade.inspect({ countryCode: 'GB', product: 'transport services' })).notices[0]?.relevance;
+  };
+  expect(await read('Services must comply with Department for Transport requirements')).toBe('CATEGORY');
+  expect(await read('We require a transport service for staff')).toBe('PRODUCT');
+});

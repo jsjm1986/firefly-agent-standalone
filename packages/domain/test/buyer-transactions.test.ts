@@ -143,4 +143,16 @@ describe('采购方公开交易', () => {
     await inspectBuyerTransactions({ ...input, signal: AbortSignal.abort() }, failed);
     expect(failed).toHaveBeenCalledTimes(1);
   });
+  it('按授标后的历史公布期补查，单期失败保留已读合同与到期日', async () => {
+    const requests: URL[] = [];
+    const result = await inspectBuyerTransactions({ ...input, historyEnd: '2026-09-30' }, async (url) => {
+      requests.push(new URL(String(url)));
+      return requests.length === 1
+        ? Response.json({ data: [{ ...contract, dataVigenciaFim: '2027-12-01' }] })
+        : new Response('busy', { status: 429 });
+    });
+    expect(result.rows[0]?.contractEnd).toBe('2027-12-01');
+    expect(requests[1]?.searchParams.get('dataInicial')).toBe('20260917');
+    expect(result.gaps.join('')).toContain('读取失败');
+  });
 });

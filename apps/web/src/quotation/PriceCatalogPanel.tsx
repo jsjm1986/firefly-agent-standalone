@@ -19,17 +19,17 @@ function emptyItem(): PriceCatalogItem {
     hsCode: '',
     currency: 'USD',
     unit: 'pcs',
-    exwUnitPrice: '10',
-    defaultMarginPct: '18',
-    moq: 100,
-    leadTime: '25-30 days after deposit',
-    paymentTerms: '30% T/T deposit, 70% before shipment',
+    exwUnitPrice: '',
+    defaultMarginPct: '',
+    moq: 1,
+    leadTime: '',
+    paymentTerms: '',
     unitsPerPackage: 1,
     packageGrossKg: '',
     packageNetKg: '',
     packageCbm: '',
     packagingConfirmed: false,
-    loadingPort: 'Shanghai',
+    loadingPort: '',
     attachmentSourceIds: [],
   };
 }
@@ -72,7 +72,7 @@ export function PriceCatalogPanel({ companyId, canWrite }: { companyId: string; 
         message.warning(`「${row.productName}」工厂出厂价须为大于 0 的数字`);
         return;
       }
-      if (!/^\d+(\.\d{1,2})?$/.test(String(row.defaultMarginPct).trim()) || Number(row.defaultMarginPct) >= 95) {
+      if ((row.defaultMarginPct && !/^\d+(\.\d{1,2})?$/.test(String(row.defaultMarginPct).trim())) || Number(row.defaultMarginPct) >= 95) {
         message.warning(`「${row.productName}」建议毛利率须在 0–94% 之间`);
         return;
       }

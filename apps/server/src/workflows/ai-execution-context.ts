@@ -72,7 +72,7 @@ export async function buildMarketSearchAiContext(
   const normProd = options?.productName ? normalizedFactText(options.productName) : '';
   const productSpec =
     (normProd ? specRes.specs.find((s) => s.productKey === normProd) : undefined) ??
-    (specRes.specs.length === 1 ? specRes.specs[0]! : null);
+    (!normProd && specRes.specs.length === 1 ? specRes.specs[0]! : null);
 
   const countrySet = new Set((options?.countryCodes ?? []).map((c) => c.toUpperCase()).filter(Boolean));
   const playbooks = playbookRes.playbooks.filter((pb) => {
@@ -134,6 +134,7 @@ export async function buildMarketSearchAiContext(
     .slice(0, 6)
     .map((d) => `${d.label}=${d.value}`);
 
+  const routes = companyProfRes?.buyerGroups?.find((g) => g.ready && normalizedFactText(g.product) === normProd)?.rows ?? [];
   const lines = [
     productSpec
       ? `【产品AI定位】${productSpec.productName}（${productSpec.industryLabel}）：${productSpec.aiDefinition.slice(0, 160)}`
@@ -141,6 +142,14 @@ export async function buildMarketSearchAiContext(
     searchSpecs.length ? `【检索与筛客关键规格】${searchSpecs.join('；')}` : '',
     negativeKeywords.length ? `【严禁混入的负向排除词】${negativeKeywords.join('、')}` : '',
     excludedBuyerTypes.length ? `【直接剔除的无效买家】${excludedBuyerTypes.join('；')}` : '',
+    routes.length
+      ? '【待验证的潜在买家，仅供研究】' +
+        routes
+          .filter((r) => r.relationship === 'BUYER')
+          .map((r) => r.channel + '（' + r.targets.join('、') + '）')
+          .join('；')
+          .slice(0, 650)
+      : '',
     ...playbooks.slice(0, 3).map(
       (pb) =>
         `【${pb.countryName}(${pb.countryCode})打法】${pb.entryStrategy.slice(0, 120)}${
@@ -256,9 +265,7 @@ export async function buildOutreachReplyAiContext(
     ...(po.incoterm || cg?.defaultIncoterm ? { term: po.incoterm || cg?.defaultIncoterm } : {}),
     ...(po.currency || cg?.defaultCurrency ? { currency: po.currency || cg?.defaultCurrency } : {}),
     ...(po.targetMarginPct ? { marginPct: po.targetMarginPct } : {}),
-    ...(po.paymentTerms || cg?.paymentTerms || assessmentDirectives?.commercialGuardrails.paymentFloor
-      ? { paymentTerms: po.paymentTerms || cg?.paymentTerms || assessmentDirectives?.commercialGuardrails.paymentFloor }
-      : {}),
+    ...(po.paymentTerms ? { paymentTerms: po.paymentTerms } : {}),
     ...(po.specialNote || cg?.certDisclaimer ? { note: [po.specialNote, cg?.certDisclaimer].filter(Boolean).join('；') } : {}),
   };
 

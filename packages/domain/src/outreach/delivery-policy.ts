@@ -381,9 +381,7 @@ export function prefillQuoteFromRfq(
   const rawCurrency = (overrides?.currency || matched.currency).trim().toUpperCase();
   const resolvedCurrency = (allowedCurrencies as readonly string[]).includes(rawCurrency) ? rawCurrency : matched.currency;
   const resolvedMargin =
-    overrides?.marginPct && /^\d+(?:\.\d{1,2})?$/.test(overrides.marginPct.trim())
-      ? overrides.marginPct.trim()
-      : matched.defaultMarginPct || '18';
+    overrides?.marginPct && /^\d+(?:\.\d{1,2})?$/.test(overrides.marginPct.trim()) ? overrides.marginPct.trim() : matched.defaultMarginPct;
 
   const validUntilDate = new Date(Date.parse(today + 'T00:00:00Z') + 15 * 86_400_000).toISOString().slice(0, 10);
   const template = makeQuote({
@@ -401,10 +399,10 @@ export function prefillQuoteFromRfq(
     pricing: { mode: 'margin', rate: resolvedMargin, scope: 'goods' },
     route: {
       mode: 'sea',
-      origin: matched.loadingPort || 'Factory EXW',
-      loadingPort: matched.loadingPort || 'Shanghai',
+      origin: matched.loadingPort,
+      loadingPort: matched.loadingPort,
       destinationPort: extracted?.destination || '',
-      handover: matched.loadingPort || 'Factory',
+      handover: matched.loadingPort,
       destinationPlace: extracted?.destination || '',
       handoverType: 'onboard',
       fcaAtSeller: true,

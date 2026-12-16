@@ -5,6 +5,7 @@
  * Packing List / Sales Contract）。金额、单价、条款全部原样取自不可变报价版本与单证快照，
  * 本模块仅做确定性排版，不执行任何金额重算。
  */
+import { tradeAmountInWords } from '@firefly/shared';
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
 
 export type TradeDocumentPdfInput = {
@@ -169,12 +170,15 @@ export async function renderTradeDocumentPdf(payload: TradeDocumentPdfInput): Pr
     ['Document No.', safePdfText(doc.id).slice(0, 18)],
     ['Quote Revision', `V${version.revision}`],
     ['Date', dateText],
-    ['Incoterms (R) 2020', [term, namedPlace].filter(Boolean).join(' ') || '-'],
+    [
+      term === 'SERVICE' ? 'Service Delivery' : 'Incoterms (R) 2020',
+      term === 'SERVICE' ? namedPlace : [term, namedPlace].filter(Boolean).join(' ') || '-',
+    ],
     ['Seller', sellerName],
     ['Buyer', buyerName],
   ];
   if (doc.orderRef) metaPairs.push(['Order Reference', safePdfText(doc.orderRef)]);
-  if (doc.shipmentRef) metaPairs.push(['Shipment Reference', safePdfText(doc.shipmentRef)]);
+  if (doc.shipmentRef) metaPairs.push([term === 'SERVICE' ? 'Delivery Reference' : 'Shipment Reference', safePdfText(doc.shipmentRef)]);
   if (doc.type === 'QUOTATION' && version.input.validUntil) metaPairs.push(['Valid Until', safePdfText(version.input.validUntil)]);
 
   for (let i = 0; i < metaPairs.length; i += 2) {
@@ -251,6 +255,15 @@ export async function renderTradeDocumentPdf(payload: TradeDocumentPdfInput): Pr
     page.drawText(totalLabel, { x: marginX + 250, y, size: 9.5, font: bold, color: muted });
     page.drawText(totalText, { x: pageWidth - marginX - totalW, y, size: 12, font: bold, color: indigo });
     y -= 24;
+    const words = tradeAmountInWords(currency, doc.shipmentTotal ?? version.result?.computedTotal);
+    if (words) {
+      for (const line of wrapText('SAY TOTAL: ' + words, bold, 8.5, contentWidth)) {
+        ensureSpace(15);
+        page.drawText(line, { x: marginX, y, size: 8.5, font: bold, color: ink });
+        y -= 13;
+      }
+      y -= 6;
+    }
   }
 
   // 贸易条款与备注

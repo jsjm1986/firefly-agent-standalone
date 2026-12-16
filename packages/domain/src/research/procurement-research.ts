@@ -2,7 +2,7 @@ import { Resolver } from 'node:dns/promises';
 import { getDomain } from 'tldts';
 import { z } from 'zod';
 import type { Evidence } from '../schemas/market.js';
-import { directoryPage, gradeRole, historicalPage } from './procurement-authority.js';
+import { departmentPage, directoryPage, gradeRole, historicalPage } from './procurement-authority.js';
 
 import type { ProcurementFinding } from '@firefly/shared';
 
@@ -13,7 +13,7 @@ type MailLookup = (host: string) => Promise<{ exchange: string }[]>;
 const clean = (s: string) => s.normalize('NFKC').replace(/\s+/g, ' ').trim();
 const site = (s: string) => getDomain(s, { allowPrivateDomains: true });
 const procurement =
-  /procurement|purchasing|sourcing|buyer\b|tenders?|bidding|supplier|vendor|fornecedor|compras|suprimentos|pregoeir|licita[çc]|contrata[çc]|proveedor|abastecimiento|adquisici[oó]n|einkauf|beschaffung|lieferant|vergabe|marchés publics|achats|fournisseur|appalt|acquisti|alım|tedarik|mua sắm|đấu thầu|nhà thầu|采购|採購|調達|供应商|招标|投标|入札|조달|закуп|المشتريات/iu;
+  /procurement|purchasing|sourcing|buyer\b|tenders?|bidding|supplier|vendor|fornecedor|compras|suprimentos|pregoeir|licita[çc]|contrata[çc]|proveedor|abastecimiento|adquisici[oó]n|einkauf|beschaffung|lieferant|vergabe|ausschreib|bieterdatenbank|bieterkreis|bidders?|marchés publics|achats|fournisseur|appalt|acquisti|alım|tedarik|mua sắm|đấu thầu|nhà thầu|采购|採購|調達|供应商|招标|投标|入札|조달|закуп|المشتريات/iu;
 const portal =
   /portal|register|registration|onboard|supplier|vendor|cadastro|cadastr|e-?compras|fornecedor|proveedor|lieferant|fournisseur|đăng ký|hệ thống|入库|注册|平台|准入|供应商/iu;
 const mailbox = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,63}\b/gi;
@@ -25,7 +25,7 @@ const department =
 const unrelated =
   /privacy|press office|media inquiries|datenschutz|imprensa|recruiting|careers|helpdesk|customer service|invoice|payment|pagamento|financeir|faturamento|cobrança|comprovante|suporte|support|招聘|投诉|财务|缴费|付款|开票|客服/iu;
 const personRole =
-  /procurement|purchasing|sourcing|buyer\b|tender|contracting|supply chain|engineering|technical director|product manager|locali[sz]ation|category manager|vendor manager|diretor técnico|pregoeir|comprad|compras|suprimentos|licita[çc]|abastecimiento|adquisici[oó]n|einkauf|beschaffung|vergabe|achats|acquisti|đấu thầu|mua (?:sắm|hàng)|采购|招标|项目联系人|技术负责人|調達|採購|закуп|المشتريات/iu;
+  /procurement|purchasing|sourcing|buyer\b|tender|contracting|supply chain|engineering|technical director|product manager|locali[sz]ation|category manager|vendor manager|diretor técnico|pregoeir|comprad|compras|suprimentos|licita[çc]|abastecimiento|adquisici[oó]n|einkauf|beschaffung|vergabe|achats|acquisti|đấu thầu|mua (?:sắm|hàng)|采购|招标|项目联系人|技术负责人|調達|採購|закуп|zakupow|satın alma|المشتريات/iu;
 
 export const sharedMailbox = (address: string) => {
   const local = address.split('@')[0]!;
@@ -73,7 +73,7 @@ const corporateRole =
   /^(?:vertretungsberechtigter geschäftsführer|geschäftsführer(?:in)?|managing director|chief (?:technical|technology|operating|executive) officer|director executivo|法定代表人|总经理|执行董事)$/iu;
 const jobLabel = (role: string) =>
   personRole.test(role) &&
-  /head|director|chief|officer|buyer|manager|leader|specialist|coordinator|supervisor|analyst|associate|assistant|president|\bvp\b|pregoeir|direto[r]|comprador|gerente|jefe|leiter|leitung|achats|acquisti|trưởng|负责人|联系人|总监|经理|主管|部长|专员|主任|採購員|經理|總監|部長|руководитель|مدير/iu.test(
+  /head|director|chief|officer|buyer|manager|leader|specialist|coordinator|supervisor|analyst|associate|assistant|president|\bvp\b|pregoeir|direto[r]|comprador|gerente|jefe|leiter|leitung|dyrektor|muduru|achats|acquisti|trưởng|giám đốc|رئيس|负责人|联系人|总监|经理|主管|部长|专员|主任|採購員|經理|總監|部長|руководитель|مدير/iu.test(
     role,
   ) &&
   (!/\bbuyer\b/i.test(role) ||
@@ -83,11 +83,11 @@ const jobLabel = (role: string) =>
 const plausibleName = (value: string) =>
   (/^\p{Lu}[\p{L}'’-]{1,28}(?: (?:de|da|dos|das|del|van|der|von|[A-Z]\.|\p{Lu}[\p{L}'’-]{1,28})){1,6}$/u.test(value) ||
     /^[\p{Script=Han}·]{2,6}$/u.test(value)) &&
-  !/director|department|management|manager|head of|procurement|purchasing|sourcing|team|office|contact|information|customer|support|global|company|gmbh|\binc\.?\b|负责人|部门|联系|公司|采购|客服|調達|採購/iu.test(
+  !/director|department|management|manager|head of|procurement|purchasing|sourcing|team|office|contact|information|customer|support|global|company|gmbh|leit(?:er|ung)|verwaltung|beschaffung|einkauf|achats|compras|acquisti|department|officer|professional services|human resources|business services|university|suppliers?|contracts?|modern slavery|college|institute|vacancy|\binc\.?\b|负责人|部门|联系|公司|采购|客服|調達|採購/iu.test(
     value,
   );
 const portalAction =
-  /registr(?:ation|ar)|\bregister\b|onboard|portal|sign up|cadastro|cadastramento|registrierung|anmeldung|đăng ký|入库|注册|平台|准入/iu;
+  /registr(?:ation|ar)|\bregister\b|onboard|portal|sign up|cadastro|cadastramento|registrierung|anmeldung|aufnahme in (?:die |den )?bieter(?:datenbank|kreis)|đăng ký|入库|注册|平台|准入/iu;
 // 纯文本没有卡片边界，分行地址还要能与署名交叉核对。不能靠姓名猜邮箱。
 function matchesNameToken(name: string, address: string) {
   const local = address.split('@')[0]!.replace(/[._+-]/g, '');
@@ -96,7 +96,16 @@ function matchesNameToken(name: string, address: string) {
     .normalize('NFD')
     .replace(/\p{M}/gu, '')
     .split(/[^a-z]+/u);
-  return words.some((word) => word.length >= 3 && local.includes(word));
+  const german = name
+    .toLowerCase()
+    .replace(/ä/g, 'ae')
+    .replace(/ö/g, 'oe')
+    .replace(/ü/g, 'ue')
+    .replace(/ß/g, 'ss')
+    .split(/[^a-z]+/);
+  return [...words, ...german].some(
+    (word) => word.length >= 3 && !['van', 'der', 'von', 'dos', 'das', 'del'].includes(word) && local.includes(word),
+  );
 }
 const formerHeading =
   /^(?:(?:former|past|retired|previous) (?:staff|team|members|leadership|employees|directors)|历任负责人|历届成员|离职人员|前任成员)[:：]?$/iu;
@@ -159,7 +168,7 @@ function directoryCard(
   domain: string,
   base: Pick<ProcurementFinding, 'sourceUrl' | 'anchorUrl' | 'countryCode' | 'checkedAt'>,
 ) {
-  if (!/^(?:trưởng phòng\b|head of\b|director of\b|采购)/iu.test(lines[i]!)) return [];
+  if (!/^(?:trưởng phòng\b|giám đốc|gerente de|diretor de|مدير|رئيس قسم|head of\b|director of\b|采购)/iu.test(lines[i]!)) return [];
   for (let end = i; end <= i + 3 && end < lines.length; end++) {
     const header = lines.slice(i, end + 1).join(' ');
     const pair = header.split(/\s+[-–—]\s+/u);
@@ -170,13 +179,15 @@ function directoryCard(
     if (lines[j] === '×') j++;
     const duties = lines[j] ?? '';
     if (
-      !/^(?:Trách nhiệm chính|Key responsibilities|Responsibilities|岗位职责|主要职责)\s*[:：]/iu.test(duties) ||
+      !/^(?:Trách nhiệm chính|Key responsibilities|Responsibilities|Responsabilidades|Responsabilidades principais|المسؤوليات|岗位职责|主要职责)\s*[:：]/iu.test(
+        duties,
+      ) ||
       duties.length > 320 ||
       /@|https?:|[|]|(?:trưởng phòng|director|manager|负责人)\s*[-–—]/iu.test(duties)
     )
       return [];
     const contacts = lines[j + 1] ?? '';
-    const label = /^(?:e-?mail(?: liên hệ)?|contact e-?mail|邮箱|电子邮件)\s*[:：]\s*/iu;
+    const label = /^(?:e-?mail(?: liên hệ)?|contact e-?mail|البريد الإلكتروني|邮箱|电子邮件)\s*[:：]\s*/iu;
     if (!label.test(contacts) || contacts.length > 180 || unrelated.test(contacts)) return [];
     const sourceExcerpt = lines.slice(i, j + 2).join(' ');
     const grade = gradeRole(role, [qualification(lines[i - 1]), sourceExcerpt].join(' '), true);
@@ -205,25 +216,195 @@ function directoryCard(
   return [];
 }
 
+// 姓名在职务后时只接受同一条目内的明确联系方式。电话或传真可夹在中间，
+// 遇到下一姓名、任意说明文字或多个可能归属个人的地址即停止。
+function contactCard(
+  lines: string[],
+  i: number,
+  directory: boolean,
+  prior: boolean,
+  sameHost: (s: string) => boolean,
+  base: Pick<ProcurementFinding, 'sourceUrl' | 'anchorUrl' | 'countryCode' | 'checkedAt'>,
+): ProcurementFinding[] {
+  const line = lines[i]!;
+  const inline = /^([^()]{2,90})\s+\(([^()]{3,85})\)$/u.exec(line);
+  const next = lines[i + 1] ?? '';
+  const reverse = !inline && jobLabel(line);
+  if (reverse && plausibleName(lines[i - 1] ?? '')) return [];
+  const role = inline?.[2] ?? (reverse ? line : next);
+  const manager =
+    directory &&
+    !reverse &&
+    !inline &&
+    /^(?:(?:senior|category|strategic|regional|global) )?(?:procurement|purchasing|sourcing) manager$/i.test(role);
+  const rawName = inline?.[1] ?? (reverse ? next : line);
+  // Only strip an explicit professional designation on a current staff card.
+  // Keep the complete original line in sourceExcerpt.
+  const name = directory
+    ? rawName
+        .replace(/(?:,\s*|\s+)(?:MCIPS|FCIPS|CPSM|CIPS|MBA|MBA, MCIPS)(?:,\s*Chartered Procurement and Supply Professional)?$/iu, '')
+        .trim()
+    : rawName;
+  const surnameFirst = directory && /^\p{Lu}[\p{L}'’-]{1,28}, \p{Lu}[\p{L}'’-]{1,28}$/u.test(name) && plausibleName(name.replace(',', ''));
+  if (
+    role.length > 85 ||
+    (!surnameFirst && !plausibleName(name)) ||
+    !jobLabel(role) ||
+    (!manager && gradeRole(role, role, true).authority !== 'PURCHASING_HEAD')
+  )
+    return [];
+  let end = i + (inline ? 1 : 2);
+  if (directory && /^(?:procurement|purchasing|einkauf|achats|compras|采购部)$/iu.test(lines[end] ?? '')) end++;
+  const phone = /^(?:tel(?:ephone|efon|efone)?|fax|telefax|phone|mobile|direct line|电话|传真)[.:：\s]+[+()\d ./–-]{5,36}$/iu;
+  while (
+    end < i + 4 &&
+    (phone.test(lines[end] ?? '') ||
+      (directory && /^(?=(?:\D*\d){8,15}\D*$)\(?\d{2,5}\)?[ -]\d{2,5}[ -]\d{3,6}$/.test(lines[end] ?? '')) ||
+      /^\+\d{1,3} [0-9 -]{7,24}$/.test(lines[end] ?? ''))
+  )
+    end++;
+  const label = /^(?:e-?mail|courriel|邮箱|电子邮件|correo electrónico|email address)\s*[:：]?\s*/iu;
+  const field = directory ? (lines[end] ?? '').replace(/^\(?\d{2,5}\)?[ -]\d{2,5}[ -]\d{3,6}\s+(?=[^\s]+@)/u, '') : (lines[end] ?? '');
+  const labelled = label.test(field);
+  const separate = labelled && !field.replace(label, '');
+  const address = (separate ? (lines[end + 1] ?? '') : field.replace(label, '')).toLowerCase();
+  const hasAddress =
+    quotedEmails(address)[0] === address && (labelled || directory || (sameHost(address) && matchesNameToken(name, address)));
+  if (manager && (!hasAddress || !sameHost(address) || sharedMailbox(address) || !matchesNameToken(name, address))) return [];
+  const section = /^(?:who to contact|contact(?: us)?|team|staff|einkauf|contacts|procurement team|ansprechpartner)$/iu;
+  const atContact =
+    section.test(lines[i - 1] ?? '') ||
+    (section.test(lines[i - 2] ?? '') && quotedEmails(lines[i - 1] ?? '').some((e) => sameHost(e) && sharedMailbox(e)));
+  if (!hasAddress && !inline && (reverse || directory || !(atContact || (end > i + 2 && labelled)))) return [];
+  if (
+    hasAddress &&
+    (lines[end + (separate ? 2 : 1)] ?? '').includes('@') &&
+    quotedEmails(lines[end + (separate ? 2 : 1)] ?? '').some((a) => !sharedMailbox(a))
+  )
+    return [];
+  if (hasAddress) end += separate ? 2 : 1;
+  const sourceExcerpt = lines.slice(i, end).join(' ');
+  const grade = gradeRole(role, [qualification(lines[i - 1]), sourceExcerpt, qualification(lines[end])].join(' '), true, false, prior);
+  const named = { ...base, ...grade, name, role, sourceExcerpt };
+  const results: ProcurementFinding[] = [{ ...named, kind: 'PERSON' }];
+  if (hasAddress && grade.tenure === 'CURRENT_DIRECTORY' && !sharedMailbox(address) && sameHost(address) && matchesNameToken(name, address))
+    results.push({ ...named, kind: 'PERSON_EMAIL', email: address });
+  return results;
+}
+
+// A departmental routing card is not an appointment. Keep these out of the
+// purchasing-head, lead-generation and automatic outreach paths.
+export function departmentCards(page: Page, anchorUrl: string, countryCode: string): ProcurementFinding[] {
+  const root = URL.parse(anchorUrl),
+    url = URL.parse(page.canonicalUrl);
+  if (
+    !root ||
+    !url ||
+    url.protocol !== 'https:' ||
+    url.search ||
+    root.hostname.replace(/^www\./, '') !== url.hostname.replace(/^www\./, '') ||
+    historicalPage(page) ||
+    !/(?:contact|team|staff|kontakt|contato|equipo|équipe|团队|联系)/iu.test(url.pathname + ' ' + page.title) ||
+    /(?:career|job|vacanc|award|archive|news|blog|report|notice|招标|招聘|新闻)/iu.test(url.pathname + ' ' + page.title)
+  )
+    return [];
+  const lines = page.text.split(/\r?\n/).map(clean).filter(Boolean).slice(0, 2000);
+  const cards: ProcurementFinding[] = [];
+  for (let i = 0; i < lines.length - 2; i++) {
+    const role = lines[i]!,
+      name = lines[i + 1]!,
+      email = lines[i + 2]!.toLowerCase();
+    if (formerHeading.test(role)) break;
+    if (
+      !/^(?:supply chain(?: manager)?|(?:senior )?buyer|procurement|purchasing|strategic sourcing|category manager|vendor management|supplier quality|einkauf|achats|compras|acquisti|suprimentos|供应链|采购部)$/iu.test(
+        role,
+      ) ||
+      !plausibleName(name) ||
+      qualification(lines[i - 1]) ||
+      qualification(lines[i + 3]) ||
+      lines[i + 3]?.includes('@') ||
+      email.split('@')[1] !== url.hostname.replace(/^www\./, '') ||
+      !matchesNameToken(name, email) ||
+      sharedMailbox(email)
+    )
+      continue;
+    const sourceExcerpt = lines.slice(i, i + 3).join(' ');
+    if (!personEmailMatches(sourceExcerpt, name, role, email)) continue;
+    cards.push({
+      kind: 'PERSON_EMAIL',
+      authority: 'OTHER',
+      tenure: 'UNKNOWN',
+      role,
+      name,
+      email,
+      sourceExcerpt,
+      sourceUrl: url.href,
+      anchorUrl,
+      countryCode,
+      checkedAt: new Date().toISOString(),
+    });
+  }
+  return cards.filter((c) => cards.filter((o) => o.email === c.email).length === 1).slice(0, 3);
+}
+
 export function linkedContactFindings(page: Page, anchorUrl: string, countryCode: string, buyer: boolean): ProcurementFinding[] {
   const base = { sourceUrl: page.canonicalUrl, anchorUrl, countryCode, checkedAt: new Date().toISOString() };
   const domain = new URL(page.canonicalUrl).hostname.replace(/^www\./i, '');
   const sameHost = (address: string) => address.split('@')[1] === domain;
   const directory = buyer && directoryPage(page);
+  const departmentSite = buyer && departmentPage(page);
   const historical = historicalPage(page);
   const personalHost = (address: string) => sameHost(address) || (directory && address.split('@')[1] === site(domain));
   const results: ProcurementFinding[] = [];
   const lines = page.text.split(/\r?\n/).map(clean).filter(Boolean);
   const isChild = page.canonicalUrl.replace(/\/$/, '') !== anchorUrl.replace(/\/$/, '');
   let formerSection = false;
-  for (let i = 0; i < lines.length && results.length < 12; i++) {
+  for (let i = 0; i < Math.min(lines.length, 2000) && results.length < (directory ? 48 : 12); i++) {
     const line = lines[i]!;
     if (formerHeading.test(line)) formerSection = true;
     if (/^(?:current (?:staff|team|members|leadership|employees|directors)|现任负责人|现任成员|在职人员)[:：]?$/iu.test(line))
       formerSection = false;
+    if ((directory || departmentSite) && line.length <= 180) {
+      const card = contactCard(lines, i, directory, historical || formerSection, personalHost, base);
+      if (card.length) {
+        results.push(...card);
+        continue;
+      }
+    }
     if (directory && !historical && !formerSection) results.push(...directoryCard(lines, i, domain, base));
+    // 长段只按原句提取供应商登记说明，不拼接个人姓名、职务或验证状态。
+    if (
+      buyer &&
+      isChild &&
+      !historical &&
+      !formerSection &&
+      line.length > 380 &&
+      line.length <= 5000 &&
+      !results.some((r) => r.kind === 'PORTAL')
+    ) {
+      for (const sentence of line.split(/(?<=[.!?。！？])\s+/u)) {
+        if (
+          sentence.length > 380 ||
+          sentence.length < 12 ||
+          unrelated.test(sentence) ||
+          !procurement.test(sentence) ||
+          !portalAction.test(sentence)
+        )
+          continue;
+        results.push({ ...base, kind: 'PORTAL', sourceExcerpt: sentence });
+        break;
+      }
+    }
     if (line.length > 380 || line.length < (directory ? 2 : 4) || unrelated.test(line)) continue;
-    if (isChild && line.length >= 12 && procurement.test(line) && portalAction.test(line) && !results.some((r) => r.kind === 'PORTAL'))
+    if (
+      isChild &&
+      !historical &&
+      !formerSection &&
+      line.length >= 12 &&
+      procurement.test(line) &&
+      portalAction.test(line) &&
+      !results.some((r) => r.kind === 'PORTAL')
+    )
       results.push({ ...base, sourceExcerpt: line, kind: 'PORTAL' });
     const addresses = quotedEmails(line).filter(sameHost);
     if (
@@ -304,7 +485,9 @@ export function linkedContactFindings(page: Page, anchorUrl: string, countryCode
       break;
     }
   }
-  return results;
+  // Long personnel lists often place directors after category managers.
+  if (results.length <= 12) return results;
+  return results.sort((a, b) => Number(b.authority === 'PURCHASING_HEAD') - Number(a.authority === 'PURCHASING_HEAD')).slice(0, 12);
 }
 
 function deadlineIn(text: string) {

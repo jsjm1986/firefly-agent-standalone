@@ -1,7 +1,8 @@
+import { Workbench } from './workbench/Workbench';
 /**
  * 应用装配：AntD 主题 token（沿用旧系统运行时色值）+ 路由表。
  *
- * 视觉差异通过 token 收敛，不全局覆盖组件内部实现（契约第 9 节 / DESIGN.md）。
+ * 工作台外框和七区导航共用 workbench/bench.css，原有专业页面继续沿用组件主题。
  * `/` 为对话主界面（系统主界面）；确定性页面：/integrations、/settings、/quotation/:id 等。
  * 所有懒加载分块配备自动版本恢复（lazyWithRecovery）与路由级错误边界（RouteErrorBoundary），
  * 避免前端重新构建后旧标签页点击子页面出现白屏。
@@ -52,6 +53,7 @@ function lazyWithRecovery<T extends ComponentType<Record<string, never>>>(factor
   });
 }
 
+const Desk = lazyWithRecovery(() => import('./workbench/Desk'));
 const IntegrationsPage = lazyWithRecovery(() =>
   import('./pages/IntegrationsPage').then((module) => ({ default: module.IntegrationsPage })),
 );
@@ -123,45 +125,44 @@ function RoutedBoundary({ children }: { children: ReactNode }) {
   return <RouteErrorBoundary resetKey={location.pathname + location.search}>{children}</RouteErrorBoundary>;
 }
 
-// 运行时色值以 DESIGN.md「靛蓝印泥·单证室」为准：主强调 #2f3e8f，印章蓝。
-// 朱砂印 #b7392f 仅出现于审批通过/盖章态（组件级定制，不进 token 主色板）。
+// 新工作台按交接原型统一专业编辑器色板。
 const theme = {
   token: {
-    colorPrimary: '#2f3e8f',
+    colorPrimary: '#165DFF',
     colorInfo: '#315f91',
     colorSuccess: '#33704e',
     colorWarning: '#96621c',
     colorError: '#a64436',
-    colorText: '#1e2126',
+    colorText: '#0F172A',
     colorTextSecondary: '#3d434c',
-    colorBorder: '#d9d7cf',
-    colorBorderSecondary: '#e6e4dc',
-    colorBgLayout: '#f4f3ef',
-    colorBgContainer: '#faf9f5',
-    borderRadius: 2,
+    colorBorder: '#E5E7EB',
+    colorBorderSecondary: '#F1F5F9',
+    colorBgLayout: '#F6F8FB',
+    colorBgContainer: '#FFFFFF',
+    borderRadius: 6,
     fontFamily: 'var(--firefly-font)',
     fontSize: 14,
     controlHeight: 34,
   },
   components: {
     Layout: {
-      headerBg: '#faf9f5',
+      headerBg: '#FFFFFF',
       siderBg: '#22262e',
     },
     Table: {
-      headerBg: '#f4f3ef',
-      rowHoverBg: '#f0f1f9',
-      borderColor: '#e6e4dc',
+      headerBg: '#F6F8FB',
+      rowHoverBg: '#EFF4FF',
+      borderColor: '#F1F5F9',
     },
     Tabs: {
-      itemSelectedColor: '#2f3e8f',
-      inkBarColor: '#2f3e8f',
+      itemSelectedColor: '#165DFF',
+      inkBarColor: '#165DFF',
     },
     Button: {
-      borderRadius: 2,
+      borderRadius: 6,
     },
     Input: {
-      borderRadius: 2,
+      borderRadius: 6,
     },
     Card: {
       borderRadius: 6,
@@ -185,28 +186,33 @@ export default function App({ onLogout }: { onLogout: () => void }) {
           <RoutedBoundary>
             <Suspense fallback={<RouteLoading />}>
               <WorkspaceScope>
-                <Routes>
-                  <Route index element={<ConversationPage onLogout={onLogout} />} />
-                  <Route path="integrations" element={<IntegrationsPage />} />
-                  {/* /email-settings 是 Zoho OAuth 回调的固定落地地址（服务端写死），必须是命名路由。 */}
-                  <Route path="email-settings" element={<EmailSettingsPage />} />
-                  <Route path="library" element={<LibraryPage />} />
-                  {/* /inbox 统一会话：?customerId= 深链直达客户时间线。 */}
-                  <Route path="inbox" element={<InboxPage />} />
-                  {/* /market 市场研究载体：?report= 深链指定研究版本。 */}
-                  <Route path="market" element={<MarketPage />} />
-                  {/* /portfolio 客户经营看板：行点击深链回 /inbox。 */}
-                  <Route path="portfolio" element={<PortfolioPage />} />
-                  <Route path="content" element={<ContentPage />} />
-                  <Route path="assessment" element={<TradeAssessmentPage />} />
-                  <Route path="settings" element={<SettingsPage />} />
-                  {/* /quotation 为报价构建器（含版本列表），/quotation/:id 为版本详情与单证。 */}
-                  <Route path="quotation" element={<QuotationPage />} />
-                  <Route path="quotation/:id" element={<QuotationPage />} />
-                  {/* /login 在已认证状态下无意义，回到对话主界面。 */}
-                  <Route path="login" element={<Navigate to="/" replace />} />
-                  <Route path="*" element={<Navigate to="/" replace />} />
-                </Routes>
+                <Workbench>
+                  <Routes>
+                    {['discovery', 'crm', 'trade', 'knowledge', 'hosting'].map((path) => (
+                      <Route key={path} path={path} element={<Desk />} />
+                    ))}
+                    <Route index element={<ConversationPage onLogout={onLogout} />} />
+                    <Route path="integrations" element={<IntegrationsPage />} />
+                    {/* /email-settings 是 Zoho OAuth 回调的固定落地地址（服务端写死），必须是命名路由。 */}
+                    <Route path="email-settings" element={<EmailSettingsPage />} />
+                    <Route path="library" element={<LibraryPage />} />
+                    {/* /inbox 统一会话：?customerId= 深链直达客户时间线。 */}
+                    <Route path="inbox" element={<InboxPage />} />
+                    {/* /market 市场研究载体：?report= 深链指定研究版本。 */}
+                    <Route path="market" element={<MarketPage />} />
+                    {/* /portfolio 客户经营看板：行点击深链回 /inbox。 */}
+                    <Route path="portfolio" element={<PortfolioPage />} />
+                    <Route path="content" element={<ContentPage />} />
+                    <Route path="assessment" element={<TradeAssessmentPage />} />
+                    <Route path="settings" element={<SettingsPage />} />
+                    {/* /quotation 为报价构建器（含版本列表），/quotation/:id 为版本详情与单证。 */}
+                    <Route path="quotation" element={<QuotationPage />} />
+                    <Route path="quotation/:id" element={<QuotationPage />} />
+                    {/* /login 在已认证状态下无意义，回到对话主界面。 */}
+                    <Route path="login" element={<Navigate to="/" replace />} />
+                    <Route path="*" element={<Navigate to="/" replace />} />
+                  </Routes>
+                </Workbench>
               </WorkspaceScope>
             </Suspense>
           </RoutedBoundary>

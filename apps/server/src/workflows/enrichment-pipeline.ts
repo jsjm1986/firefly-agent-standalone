@@ -63,15 +63,22 @@ async function queryApollo(apiKey: string, domain: string, fetchFn: typeof fetch
     const contacts: EnrichedContact[] = [];
     for (const p of data.people ?? []) {
       const email = typeof p.email === 'string' ? p.email.trim().toLowerCase() : '';
-      if (!email || !email.includes('@') || NOISE_PREFIX.test(email)) continue;
-      if (p.email_status && !['verified', 'extrapolated', 'guessed'].includes(p.email_status.toLowerCase())) continue;
+      if (!email.endsWith('@' + domain) || NOISE_PREFIX.test(email)) continue;
+      if (
+        p.email_status?.toLowerCase() !== 'verified' ||
+        !p.title ||
+        !DECISION_ROLE_RE.test(p.title) ||
+        /\b(?:former|retired|resigned|ex[- ])\b/i.test(p.title)
+      )
+        continue;
       const isRole = ROLE_COMM_PREFIX.test(email);
       contacts.push({
-        fullName: (p.name || (isRole ? '采购/业务部' : 'Procurement Contact')).trim(),
-        jobTitle: (p.title || (isRole ? '企业采购角色邮箱' : 'Procurement')).trim(),
+        fullName: (p.name || (isRole ? '企业公共邮箱' : '企业联系人')).trim(),
+        jobTitle: (p.title || (isRole ? '企业公共邮箱' : '职位待核实')).trim(),
         email,
         source: 'APOLLO',
-        verified: p.email_status?.toLowerCase() === 'verified',
+        // 名录状态没有独立的近期 SMTP 证据，候选只进入待核实流程。
+        verified: false,
         ...(isRole ? { isRoleEmail: true } : {}),
         ...(p.linkedin_url ? { sourceUrl: p.linkedin_url } : {}),
       });
@@ -99,7 +106,7 @@ export function createEnrichmentClient(env: ServerEnv, fetchFn: typeof fetch = f
 
       const collected = new Map<string, EnrichedContact>();
 
-      // 1. Apollo 优先（岗位和邮箱结构最全）
+      // 1. 名录候选只作补充，不能单独确认邮箱。
       if (env.APOLLO_API_KEY) {
         for (const item of await queryApollo(env.APOLLO_API_KEY, cleanDomain, fetchFn)) {
           collected.set(item.email, item);
@@ -107,26 +114,35 @@ export function createEnrichmentClient(env: ServerEnv, fetchFn: typeof fetch = f
       }
 
       // 2. Hunter 补充采购岗位 + 可投递核验
-      if (directory && collected.size < 3) {
+      if (directory) {
         try {
           const found = await directory(cleanDomain);
           for (const row of found.rows ?? []) {
             const email = row.email.trim().toLowerCase();
-            if (!email || NOISE_PREFIX.test(email) || collected.has(email)) continue;
+            if (!email.endsWith('@' + cleanDomain) || NOISE_PREFIX.test(email) || collected.get(email)?.verified) continue;
             const isRole = ROLE_COMM_PREFIX.test(email);
             if (!isRole && !DECISION_ROLE_RE.test(row.role || '')) continue;
             let verified = false;
             if (verifier) {
               try {
                 const check = await verifier(email);
+                if (check.status === 'INVALID') {
+                  collected.delete(email);
+                  continue;
+                }
                 verified = check.status === 'VALID';
               } catch {
                 verified = false;
               }
             }
+            const old = collected.get(email);
+            if (old && old.fullName.trim().toLowerCase() !== row.name.trim().toLowerCase()) {
+              collected.delete(email);
+              continue;
+            }
             collected.set(email, {
-              fullName: row.name || (isRole ? '采购/业务部' : 'Procurement Contact'),
-              jobTitle: row.role || (isRole ? '企业采购角色邮箱' : 'Procurement'),
+              fullName: row.name || (isRole ? '企业公共邮箱' : '企业联系人'),
+              jobTitle: row.role || (isRole ? '企业公共邮箱' : '职位待核实'),
               email,
               source: 'HUNTER',
               verified,

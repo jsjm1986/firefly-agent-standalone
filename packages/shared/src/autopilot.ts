@@ -91,6 +91,9 @@ export type AutopilotApprovalItem = {
   previewText: string;
   chineseSummary: string;
   sequenceStep?: number;
+  salesBasis?: string;
+  sequenceRevision?: number;
+  inboundMessageId?: string;
   attachmentSourceIds?: string[];
   /** RFQ 命中基础价目表时附带的预填报价计算预览（不落不可变版本，供老板一键开报价确认）。 */
   prefillQuote?: {
@@ -124,6 +127,7 @@ export type OutreachSequenceRecord = {
   lastSentAt?: string;
   nextStepAt?: string;
   pausedReason?: string;
+  pauseKind?: 'MANUAL' | 'ABSENCE' | 'CUSTOMER';
   lastIntent?: string;
   updatedAt: string;
   revision: number;
@@ -240,11 +244,12 @@ export const priceCatalogItemSchema = z.object({
   defaultMarginPct: z
     .string()
     .trim()
-    .regex(/^\d+(?:\.\d{1,2})?$/, '毛利率格式不正确')
-    .default('18'),
+    .regex(/^(?:\d+(?:\.\d{1,2})?)?$/, '毛利率格式不正确')
+    .refine((v) => !v || Number(v) < 100, '毛利率须低于 100%')
+    .default(''),
   moq: z.number().int().min(1).max(1_000_000).default(100),
-  leadTime: z.string().trim().min(1).max(160).default('25-30 days after deposit'),
-  paymentTerms: z.string().trim().min(1).max(160).default('30% T/T deposit, 70% before shipment'),
+  leadTime: z.string().trim().max(160).default(''),
+  paymentTerms: z.string().trim().max(160).default(''),
   unitsPerPackage: z.number().int().min(1).max(100_000).default(1),
   packageGrossKg: z
     .string()
@@ -261,8 +266,8 @@ export const priceCatalogItemSchema = z.object({
     .trim()
     .regex(/^(?:\d+(?:\.\d{1,6})?)?$/)
     .default(''),
-  packagingConfirmed: z.boolean().optional().default(true),
-  loadingPort: z.string().trim().max(120).default('Shanghai'),
+  packagingConfirmed: z.boolean().optional().default(false),
+  loadingPort: z.string().trim().max(120).default(''),
   attachmentSourceIds: z.array(z.string().uuid()).max(5).default([]),
 });
 

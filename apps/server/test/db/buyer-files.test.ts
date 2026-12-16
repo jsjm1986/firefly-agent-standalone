@@ -284,3 +284,48 @@ it.skipIf(!databaseUrl)('按产品处理暂缓，旧公告不催办，复核时�
     await app.close();
   }
 });
+
+it.skipIf(!databaseUrl)('采购链记录回读只匹配同范围报告，重复复核不增加事件或外发任务', async () => {
+  const app = await buildServer({ env: testEnv({ DATABASE_URL: databaseUrl! }) });
+  try {
+    const owner = await registerUser(app, randomUUID() + '@example.com');
+    const p = owner.principal,
+      companyId = owner.company.id,
+      repo = app.repository;
+    const base = { companyId, modelProvider: 'fixture', modelName: 'fixture', modelMode: 'live' };
+    const { profile } = await repo.createProfile(p, { ...base, profile: {}, claims: [] });
+    const product = '企业培训';
+    const { analysis } = await repo.createMarketAnalysis(p, {
+      ...base,
+      scope: { product, countries: ['GB'] },
+      profileVersionId: profile.id,
+      analysis: {},
+      evidence: [],
+    });
+    const { saveTrails } = await import('../../src/workflows/purchase-trails.js');
+    const { buyerFiles } = await import('../../src/workflows/buyer-files.js');
+    const entry = {
+      buyer: 'Academy',
+      product,
+      kind: 'PREVIEW',
+      ref: 'ref01',
+      date: '2024-01-10',
+      country: 'GB',
+      detail: '历史样本',
+      url: 'https://example.org/event',
+    };
+    for (let i = 0; i < 2; i++)
+      await saveTrails(repo, p, companyId, analysis.id, [
+        entry,
+        { ...entry, country: 'IE', buyer: 'Elsewhere' },
+        { ...entry, product: '仓储管理', buyer: 'Other' },
+      ]);
+    const files = await buyerFiles(repo, p, companyId);
+    expect(files.total).toBe(1);
+    expect(files.items[0]?.events).toHaveLength(1);
+    expect(files.items[0]?.name).toBe('Academy');
+    expect(await repo.listFollowUpPlans(p, companyId)).toHaveLength(0);
+  } finally {
+    await app.close();
+  }
+});

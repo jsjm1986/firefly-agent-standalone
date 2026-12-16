@@ -81,6 +81,7 @@ export function intakeRows(
             sourceType: row.sourceType || 'OWN',
             sourceLabel: row.source || '自有客户',
             businessSummary: row.note || '',
+            ...(row.importStage ? { importStage: row.importStage } : {}),
             marketScope: row.marketScope || '',
             ...(row.linkedProducts?.length ? { linkedProducts: [...new Set(row.linkedProducts.filter(Boolean))] } : {}),
             ...(row.aiDemandReason ? { aiDemandReason: row.aiDemandReason } : {}),

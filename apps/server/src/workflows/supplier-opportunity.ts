@@ -1,6 +1,7 @@
 import type { PurchaseRecord, SupplierOpportunity, SupplyCandidate } from '@firefly/shared';
+import { tradeConflicts } from './procurement-audit.js';
 import { z } from 'zod';
-import { purchaseCycle } from './purchase-history.js';
+import { contractWindows, comparableCycle } from './purchase-history.js';
 
 const day = 86400000;
 const date = z.iso.date();
@@ -32,17 +33,6 @@ const undisclosed = new Set([
   '未公开',
 ]);
 
-// A contract and its shipment can describe one purchase. Never combine them to infer a cadence.
-function tradeCycle(rows: PurchaseRecord[], now: number) {
-  return (['CONTRACT', 'SHIPMENT'] as const)
-    .flatMap((kind) => {
-      const dates = rows.filter((r) => r.kind === kind).map((r) => r.date);
-      const cycle = purchaseCycle(kind, dates, now);
-      return cycle && cycle.state !== 'EXPIRED' ? [cycle] : [];
-    })
-    .sort((a, b) => a.reviewAt.localeCompare(b.reviewAt))[0];
-}
-
 export function candidatePurchases(c: SupplyCandidate, today: string) {
   const company = key(c.company);
   const rows = (c.purchases?.rows ?? []).filter(
@@ -55,18 +45,14 @@ export function candidatePurchases(c: SupplyCandidate, today: string) {
       (!r.supplierId || r.supplierId !== (r.buyerId || c.companyId)) &&
       r.ref.trim() &&
       r.product.trim() &&
-      (r.period === 'MONTH'
-        ? date.safeParse(r.date + '-01').success && r.date < today.slice(0, 7)
-        : date.safeParse(r.date).success && r.date <= today),
+      (r.period === 'YEAR'
+        ? /^20\d\d$/.test(r.date) && r.date < today.slice(0, 4)
+        : r.period === 'MONTH'
+          ? date.safeParse(r.date + '-01').success && r.date < today.slice(0, 7)
+          : date.safeParse(r.date).success && r.date <= today),
   );
-  // A repeated reference with different dates may be an amendment, never a second order.
-  const dates = new Map<string, Set<string>>();
-  const id = (r: PurchaseRecord) => r.kind + '|' + r.ref.trim().toLowerCase();
-  for (const r of rows.filter(trusted)) {
-    if (!dates.has(id(r))) dates.set(id(r), new Set());
-    dates.get(id(r))!.add(r.date);
-  }
-  return rows.filter((r) => !trusted(r) || dates.get(id(r))?.size === 1).sort((a, b) => b.date.localeCompare(a.date));
+  const conflicts = tradeConflicts(rows);
+  return rows.filter((r) => !conflicts.has(r)).sort((a, b) => b.date.localeCompare(a.date));
 }
 
 // Stages describe evidence for internal review only. Neither a supply change nor a sale is assumed.
@@ -139,6 +125,8 @@ export function supplierOpportunity(c: SupplyCandidate, now = Date.now()): Suppl
   if (!rows.length) return;
   if (!trades.length) {
     const award = recent.filter((r) => r.kind === 'AWARD');
+    const page = c.supplierPages?.find((v) => v.label !== '采购条款') ?? c.supplierPages?.[0];
+    const access = page && Date.parse(page.checkedAt) <= now && Date.parse(page.checkedAt) >= now - 7 * day ? page : undefined;
     const verified = rows.filter(trusted);
     const reason = recent.some((r) => r.kind !== 'AWARD')
       ? '同产品交易缺少可识别的供货方'
@@ -148,19 +136,52 @@ export function supplierOpportunity(c: SupplyCandidate, now = Date.now()): Suppl
           ? '仅有补录资料，原始交易待核'
           : verified.some((r) => r.scope === 'PRODUCT' && !r.period)
             ? '同产品交易已超过三年'
-            : verified.every((r) => r.period === 'MONTH')
-              ? '仅有进口月份汇总，无法识别单笔交易'
-              : '仅匹配品类，具体产品待核';
+            : verified.every((r) => r.period === 'YEAR')
+              ? '仅有年度进口商名录，不含交易明细'
+              : verified.every((r) => r.period === 'MONTH')
+                ? '仅有进口月份汇总，无法识别单笔交易'
+                : '仅匹配品类，具体产品待核';
     return {
       stage: 'RECHECK',
       suppliers: [],
       refs: unique((recent.length ? recent : verified.length ? verified : rows).map((r) => r.ref)),
       why: reason,
-      next: award.length ? '核对后续签约公告、合同期限和实际履约方' : '查近期原单，核实产品规格、交易双方和实际履约情况',
+      next: award.length
+        ? '核对后续签约公告、合同期限和实际履约方'
+        : access
+          ? access.label === '采购条款'
+            ? '查看采购条款，核对签约主体与适用品类，再查近期采购原单'
+            : '查看' + access.label + '，核对品类、境外供方资格及申请窗口，暂不提交申请'
+          : '查近期原单，核实产品规格、交易双方和实际履约情况',
     };
   }
 
-  const cycle = tradeCycle(trades, now);
+  if (trades.every((r) => r.contractBasis)) {
+    const amended = trades.find((r) => r.laterDisclosure);
+    return {
+      stage: 'RECHECK',
+      refs: unique(trades.map((r) => r.ref)),
+      suppliers: unique(trades.map((r) => r.supplier)),
+      why: amended ? '双方有后续变更披露，需复查协议状态' : '有双方签署的采购协议，未证实实际下单或履约',
+      next: '核对最新协议、实际订单和现有供应商安排，再判断补货或准入机会',
+    };
+  }
+  const renewal = contractWindows(trades, today)[0];
+  if (renewal?.due)
+    return {
+      stage: 'RENEWAL',
+      refs: [renewal.row.ref],
+      suppliers: [renewal.row.supplier],
+      reviewAt: renewal.at,
+      why: '公告合同到期日为 ' + renewal.end + '，已进入提前 ' + renewal.days + ' 天的复核期，尚未确认续采。',
+      next:
+        renewal.days === 90
+          ? '核实续约选项、预算和下一轮供应商准入要求'
+          : renewal.days === 30
+            ? '检查新招标、延期公告及当前采购团队'
+            : '先复核合同是否延期或已续签，避免重复开发',
+    };
+  const cycle = comparableCycle(trades, now);
   const shipping = trades.every((r) => r.kind === 'SHIPMENT');
   const kind = shipping ? '出运' : trades.every((r) => r.kind === 'CONTRACT') ? '签约' : '签约和出运';
   const latest = trades[0]!.date;
@@ -194,7 +215,7 @@ export function supplierOpportunity(c: SupplyCandidate, now = Date.now()): Suppl
     stage: 'ALTERNATE',
     suppliers,
     refs,
-    reviewAt: cycle?.reviewAt,
+    reviewAt: [cycle?.reviewAt, renewal?.at].filter((s): s is string => !!s).sort()[0],
     why,
     next: shipping
       ? '核对出运方与实际供货方、是否分批交货，再查备选供应商准入条件'

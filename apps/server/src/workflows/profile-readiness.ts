@@ -127,3 +127,63 @@ export function profileReadiness(facts: Claim[], product: string) {
   const hasScopedCertificate = selected.some((claim) => isCertificateFact(claim) && Boolean(claim.product && claim.expiresOn));
   return { hasProduct, hasUse, hasScopedCertificate };
 }
+
+// 只有可定位的肯定原文才支撑能力判断，工厂参数不是服务业的必填项。
+export function deliveryFact(f: Claim) {
+  const valid = (s: string) =>
+    !/(?:待补|待核|暂无|未提供|尚未|不支持|未确认|未知|无产能|没有|不具备|待定|无法|预计|unknown|pending|unconfirmed|not available|cannot|not yet|tbd|\?)/iu.test(
+      s,
+    ) &&
+    /交期|交货期|交付(?:能力|周期|时间|方式)|上线周期|部署(?:方式|周期)|云端部署|私有化部署|本地部署|响应时[间限]|实施周期|年产|月产|产能|日处理|服务范围|起订|\b(?:delivery time|implementation time|lead time|production capacity|support hours|deployment|sla|moq)\b/i.test(
+      s,
+    );
+  return hasFactSource(f) && valid(f.claimText) && valid(f.evidenceExcerpt!);
+}
+export function publicValueFact(f: Claim) {
+  if (f.sensitive || !hasFactSource(f)) return false;
+  const valid = (s: string) =>
+    s.trim().length >= 4 &&
+    !(
+      /交期|交货期|交付周期|上线周期|实施周期|产能|起订|lead time|delivery time|moq/i.test(s) &&
+      !/精度|工艺|检测|材质|定制|质检|案例|兼容|集成|性能|覆盖|验收|双语|多语|专利|质保|tested|custom|certified|integration|compatible|performance|warranty/i.test(
+        s,
+      )
+    ) &&
+    !/待补|未核|不支持|未提供|没有|未知|待定|unknown|pending|not available/i.test(s) &&
+    /精度|工艺|检测|材质|定制|支持|规格|质检|案例|部署|兼容|集成|性能|覆盖|验收|双语|多语|专利|可靠|团队|经验|质保|[0-9]+\s*(?:mm|kg|kW|年|人|台|种)|\b(?:support|tested|custom|certified|integration|experience|compatible|performance|warranty|deployment|materials?)\b/i.test(
+      s,
+    );
+  return valid(f.claimText) && valid(f.evidenceExcerpt!);
+}
+export function productCapability(facts: Claim[], product: string, predicate: (f: Claim) => boolean) {
+  const scoped = new Set(factsForProduct(facts, product));
+  const others = profileProducts(facts).filter((k) => normalizedFactText(k) !== normalizedFactText(product));
+  return facts.some(
+    (f) =>
+      predicate(f) &&
+      (scoped.has(f) ||
+        (!f.product && !others.some((k) => normalizedFactText(f.claimText + ' ' + f.evidenceExcerpt).includes(normalizedFactText(k))))),
+  );
+}
+export function commercialReadiness(facts: Claim[], product: string, selected: boolean, priced: boolean) {
+  const { hasUse, hasProduct } = profileReadiness(facts, product);
+  const research = hasProduct && hasUse;
+  const matching = research && selected;
+  const publicFacts = facts.filter((f) => !f.sensitive);
+  const publicUse = useFactsForProduct(publicFacts, product).length > 0;
+  const delivery = productCapability(facts, product, deliveryFact);
+  const value = productCapability(publicFacts, product, publicValueFact);
+  const outreach = matching && publicUse && delivery && value;
+  const quotation = outreach && priced;
+  const missing = [
+    !hasProduct && '核准产品或服务名称',
+    !hasUse && '核准典型应用',
+    !selected && '选择目标市场',
+    hasUse && !publicUse && '补充可公开的应用场景',
+    !delivery && '确认交付能力或周期',
+    !value && '核准一项可公开的差异化依据',
+  ].filter((v): v is string => !!v);
+  const beforePricing = [...missing];
+  if (!priced) missing.push('核对单价、毛利、付款、交付地和交期');
+  return { research, matching, outreach, quotation, beforePricing, missing, next: missing[0] ?? '按客户询价核对数量、成本有效期和条款' };
+}

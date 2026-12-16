@@ -18,7 +18,7 @@ import { AppError } from '@firefly/shared';
 import { directory, providerDefinition, type ProviderDef } from '@firefly/domain';
 import type { Repository } from '../db/types.js';
 import type { ServerEnv } from '../env.js';
-import { requireRole, adminRoles } from '../auth/index.js';
+import { authenticate, requireRole, adminRoles } from '../auth/index.js';
 
 const notFound = (entity: string): AppError => new AppError(404, 'NOT_FOUND', `${entity}不存在`);
 
@@ -108,6 +108,61 @@ export type IntegrationRoutesContext = {
 
 export async function registerIntegrationRoutes(app: FastifyInstance, context: IntegrationRoutesContext): Promise<void> {
   const repository = context.repository;
+
+  // 多号码只登记资产，不暗示 WhatsApp 已授权外发。保留旧的单号登记。
+  const wa = '/api/v1/companies/:companyId/whatsapp-accounts';
+  app.get(wa, { preHandler: authenticate }, async (request) => {
+    const { companyId } = z.object({ companyId: z.string().uuid() }).parse(request.params);
+    if (!(await repository.getCompany(request.user, companyId))) throw notFound('企业');
+    const rows = await repository.listWorkspaceRecords(request.user, companyId, 'INTEGRATION', 'whatsapp');
+    return {
+      items: rows
+        .filter((row) => row.recordKey === 'whatsapp' || row.recordKey.startsWith('whatsapp:'))
+        .map(({ data }) => ({
+          name: data['name'],
+          pageUrl: data['pageUrl'],
+          accountId: data['accountId'],
+          resourceId: data['resourceId'],
+          prepared: data['prepared'],
+        })),
+    };
+  });
+  app.put(wa, { preHandler: requireRole(...adminRoles) }, async (request) => {
+    const { companyId } = z.object({ companyId: z.string().uuid() }).parse(request.params);
+    if (!(await repository.getCompany(request.user, companyId))) throw notFound('企业');
+    const { name, phone } = z
+      .object({
+        name: z.string().trim().min(1).max(80),
+        phone: z
+          .string()
+          .trim()
+          .regex(/^\+?[1-9]\d{6,14}$/, '请填写含国家码的 WhatsApp 号码'),
+      })
+      .strict()
+      .parse(request.body);
+    const digits = phone.replace('+', '');
+    const pageUrl = publicPage('whatsapp', 'https://wa.me/' + digits);
+    return repository.atomic(request.user, 'wa:' + companyId + ':' + digits, async () => {
+      const rows = await repository.listWorkspaceRecords(request.user, companyId, 'INTEGRATION', 'whatsapp');
+      const existing = rows.find(
+        (row) => row.data['pageUrl'] === pageUrl || row.data['pageUrl'] === 'https://api.whatsapp.com/send?phone=' + digits,
+      );
+      const row = await repository.updateWorkspaceRecord(
+        request.user,
+        companyId,
+        'INTEGRATION',
+        existing?.recordKey ?? 'whatsapp:' + digits,
+        { ...existing?.data, name, pageUrl, prepared: true },
+      );
+      await repository.appendAudit(request.user, {
+        action: 'whatsapp.registered',
+        entityType: 'sales_workspace',
+        entityId: row.id,
+        after: { companyId },
+      });
+      return { name, pageUrl };
+    });
+  });
 
   // 对齐旧 sales-workspace.js：非托管集成的企业资产登记（OWNER/ADMIN）。
   app.put('/api/v1/companies/:companyId/integrations/:provider', { preHandler: requireRole(...adminRoles) }, async (request) => {

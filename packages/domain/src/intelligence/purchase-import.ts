@@ -21,6 +21,8 @@ const aliases = {
   product:
     'product|product name|product description|goods|goods description|description of goods|description|item|item name|commodity|contract subject|产品|产品名称|品名|商品名称|货物名称|货描|商品描述|货物描述|合同标的|标的|采购标的',
   hsCode: 'hs code|hs|hs编码|hs税号|海关编码|商品编码|海关商品编码',
+  quantity: 'quantity|qty|trade quantity|shipment quantity|数量|交易数量|出运数量|采购数量',
+  unit: 'unit|unit of measure|quantity unit|uom|计量单位|数量单位|单位',
   amount: 'amount|total amount|value|contract value|货值|合同金额|金额|交易金额',
   currency: 'currency|currency code|币种|货币|货币代码',
   url: 'url|source url|source link|source|evidence url|public url|来源|来源链接|来源网址|公开链接|来源url|原文链接|证据链接|原文网址',
@@ -304,11 +306,24 @@ export function parsePurchaseImport(text: string, scope: Scope): { rows: Purchas
       gaps.add('金额与币种须同时有效，已跳过异常记录。');
       return;
     }
+    // Quantity belongs to this line, never a package count or a guessed unit.
+    const quantity = Number(row.quantity?.replaceAll(',', ''));
+    const unit = row.unit?.normalize('NFKC').trim();
+    const hasQuantity =
+      !!unit &&
+      /^[\p{L}][\p{L}\d .·/²³-]{0,29}$/u.test(unit) &&
+      !/^(?:na|n\/a|unknown|none|null|未知|不详)$/i.test(unit) &&
+      /^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,6})?$/.test(row.quantity ?? '') &&
+      quantity > 0 &&
+      quantity <= Number.MAX_SAFE_INTEGER;
+    if ((row.quantity || row.unit) && !hasQuantity) gaps.add('数量和单位不完整或无效，已忽略数量，保留其余记录。');
     const id = doc + '|' + norm(product);
     const prior = matches.get(id);
     if (
       prior &&
-      (prior.amount !== (currency ? amount : undefined) ||
+      (prior.quantity !== (hasQuantity ? quantity : undefined) ||
+        prior.unit !== (hasQuantity ? unit : undefined) ||
+        prior.amount !== (currency ? amount : undefined) ||
         prior.currency !== (currency || undefined) ||
         prior.hsCode !== (hsCode || undefined))
     )
@@ -327,6 +342,7 @@ export function parsePurchaseImport(text: string, scope: Scope): { rows: Purchas
       ...(buyerId ? { buyerId } : {}),
       ...(supplierId ? { supplierId } : {}),
       ...(hsCode ? { hsCode } : {}),
+      ...(hasQuantity ? { quantity, unit } : {}),
       ...(currency ? { currency, amount } : {}),
     });
   }

@@ -111,6 +111,16 @@ describe.skipIf(!reachable)('RLS + security definer · 受限角色端到端验�
     await repo?.close().catch(() => undefined);
     await restricted?.end().catch(() => undefined);
     if (admin) {
+      // 连接池 end 只发起关闭，服务端 backend 退出略滞后；先等测试库 backend 清零再 FORCE 删库，
+      // 否则 FORCE 强杀清理中的 backend 会向尚未闭合的客户端回送 57P01，形成拆卸期未处理错误噪音。
+      for (let i = 0; i < 50; i += 1) {
+        const backends = await admin
+          .query(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = '${TEST_DB}'`)
+          .then((r) => r.rows[0]?.n ?? 0)
+          .catch(() => 0);
+        if (backends === 0) break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
       // 先删库（其上的授权随库消失），再删角色；顺序颠倒会导致 DROP ROLE 被授权依赖阻塞。
       await admin.query(`DROP DATABASE IF EXISTS ${TEST_DB} WITH (FORCE)`).catch(() => undefined);
       await admin.query(`DROP ROLE IF EXISTS ${ROLE}`).catch(() => undefined);

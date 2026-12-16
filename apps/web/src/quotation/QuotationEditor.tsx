@@ -6,7 +6,8 @@
  * 前端不做任何金额计算；术语相关显隐仅决定表单呈现，权威校验在服务端。
  */
 import { Checkbox, Input, Select } from 'antd';
-import type { ReactNode } from 'react';
+import { apiRequest } from '../api/client';
+import { useState, type ReactNode } from 'react';
 import {
   COST_STATUS_OPTIONS,
   DESTINATION_CHARGES_OPTIONS,
@@ -64,6 +65,7 @@ function dateInput(value: string, onChange: (next: string) => void): ReactNode {
 /* ---------- 主组件 ---------- */
 
 export function QuotationEditor({
+  companyId,
   value: q,
   onChange,
   meta,
@@ -71,6 +73,7 @@ export function QuotationEditor({
   customerLocked,
   calculationLines,
 }: {
+  companyId: string;
   value: QuoteInput;
   onChange: (next: QuoteInput) => void;
   meta: Meta;
@@ -81,7 +84,8 @@ export function QuotationEditor({
 }) {
   const termMeta = TERM_META[q.term];
   const insuranceRequired = Boolean(termMeta?.insurance);
-  const isExw = q.term === 'EXW';
+  const service = q.term === 'SERVICE';
+  const isExw = service || q.term === 'EXW';
 
   const update = (patch: Partial<QuoteInput>): void => onChange({ ...q, ...patch });
   const updateRoute = (key: string, val: string | boolean): void => update({ route: { ...q.route, [key]: val } });
@@ -117,7 +121,7 @@ export function QuotationEditor({
       id: crypto.randomUUID(),
       description: '',
       quantity: '',
-      unit: 'pcs',
+      unit: service ? '' : 'pcs',
       unitCost: '',
       currency: q.currency,
       source: '',
@@ -140,6 +144,26 @@ export function QuotationEditor({
     ),
   ];
 
+  type Snapshot = { target: string; rates: Record<string, string>; asOf: string; source: string };
+  const [snapshot, setSnapshot] = useState<Snapshot>();
+  const [fxBusy, setFxBusy] = useState(false);
+  const [fxError, setFxError] = useState('');
+  const rates = snapshot?.target === q.currency && snapshot.asOf <= q.date ? snapshot : undefined;
+  const fetchRates = async () => {
+    setFxError('');
+    setSnapshot(undefined);
+    setFxBusy(true);
+    try {
+      const response = await apiRequest<Snapshot>(
+        '/companies/' + companyId + '/quotations/reference-rates?' + new URLSearchParams({ currency: q.currency, date: q.date }),
+      );
+      setSnapshot(response);
+    } catch (e) {
+      setFxError((e as Error).message);
+    } finally {
+      setFxBusy(false);
+    }
+  };
   const updateFx = (currency: string, key: 'rate' | 'source' | 'asOf', val: string): void => {
     update({ fx: { ...q.fx, [currency]: { ...q.fx[currency], [key]: val } } });
   };
@@ -150,7 +174,7 @@ export function QuotationEditor({
     <div className="quote-form">
       {/* ---------- 基本信息 ---------- */}
       <section className="quote-form-section">
-        <h3>基本信息</h3>
+        <h3>1. {service ? '核对服务交付与报价日期' : '选择贸易术语与交货地点'}</h3>
         {q.simulation ? (
           <p className="quote-sim-banner">演练数据 · 输入的成本与运费为验证算例，保存与导出均标记为演示，不构成实际报价。</p>
         ) : null}
@@ -169,18 +193,37 @@ export function QuotationEditor({
               onChange={(next) => update({ customerId: next })}
             />
           </Field>
-          <Field label="贸易术语" required hint={termMeta ? `${termMeta.label} · ${termMeta.name}` : undefined}>
+          <Field label="贸易术语或服务交付" required hint={termMeta ? `${termMeta.label} · ${termMeta.name}` : undefined}>
             <Select
               value={q.term}
               options={meta.terms.map((term) => ({ value: term, label: `${term} · ${TERM_META[term]?.label ?? ''}` }))}
-              onChange={(next) => update({ term: next })}
+              onChange={(next) =>
+                update(
+                  (next === 'SERVICE') === service
+                    ? { term: next }
+                    : {
+                        term: next,
+                        route: { ...q.route, origin: '', loadingPort: '', destinationPort: '', handover: '', destinationPlace: '' },
+                        goods: q.goods.map((row) => ({ ...row, unit: row.unit === 'pcs' ? '' : row.unit })),
+                        conditions: { ...q.conditions, packingIncluded: false, exclusions: '', payment: '', leadTime: '' },
+                      },
+                )
+              }
             />
           </Field>
           <Field label="报价币种" required>
             <Select
               value={q.currency}
               options={meta.currencies.map((currency) => ({ value: currency }))}
-              onChange={(next) => update({ currency: next })}
+              onChange={(next) => {
+                if (
+                  next !== q.currency &&
+                  (!Object.keys(q.fx).length || window.confirm('切换报价币种需要重新核对汇率，是否清空当前汇率并切换？'))
+                ) {
+                  setSnapshot(undefined);
+                  update({ currency: next, fx: {} });
+                }
+              }}
             />
           </Field>
           <Field label="报价日期" required>
@@ -189,18 +232,21 @@ export function QuotationEditor({
           <Field label="报价有效期" required>
             {dateInput(q.validUntil, (next) => update({ validUntil: next }))}
           </Field>
-          <Field label="预计出运日">{dateInput(q.shipmentDate, (next) => update({ shipmentDate: next }))}</Field>
+          <Field label={service ? '预计交付日' : '预计出运日'}>{dateInput(q.shipmentDate, (next) => update({ shipmentDate: next }))}</Field>
         </div>
       </section>
-
       {/* ---------- 产品与定价 ---------- */}
       <section className="quote-form-section">
-        <h3>产品与定价</h3>
+        <h3>
+          2. {service ? '服务明细' : '货品明细'}（{q.goods.length} 行）
+        </h3>
         <div className="quote-goods-list">
           {q.goods.map((row, index) => (
             <div className="quote-goods-row" key={row.id || index}>
               <div className="quote-goods-head">
-                <span className="quote-goods-index">产品 {index + 1}</span>
+                <span className="quote-goods-index">
+                  {service ? '服务' : '产品'} {index + 1}
+                </span>
                 <span className="quote-goods-tools">
                   <Select
                     size="small"
@@ -216,10 +262,10 @@ export function QuotationEditor({
                 </span>
               </div>
               <div className="qf-grid">
-                <Field label="产品及型号" required wide>
+                <Field label={service ? '服务项目' : '产品及型号'} required wide>
                   <Input
                     value={row.description}
-                    placeholder="产品名称、型号或规格"
+                    placeholder={service ? '服务名称、范围或套餐' : '产品名称、型号或规格'}
                     onChange={(event) => updateGoods(index, 'description', event.target.value)}
                   />
                 </Field>
@@ -229,7 +275,7 @@ export function QuotationEditor({
                 <Field label="销售单位" required>
                   <Input
                     value={row.unit}
-                    placeholder="pcs / 片 / 套…"
+                    placeholder={service ? '账号 / 月 / 人日…' : 'pcs / 片 / 套…'}
                     onChange={(event) => updateGoods(index, 'unit', event.target.value)}
                   />
                 </Field>
@@ -258,7 +304,7 @@ export function QuotationEditor({
           ))}
         </div>
         <button type="button" className="rg-btn rg-btn-sm" onClick={addGoodsRow}>
-          添加产品
+          {service ? '添加服务' : '添加产品'}
         </button>
         <div className="qf-grid quote-pricing-grid">
           <Field label="计价方法" required>
@@ -271,12 +317,15 @@ export function QuotationEditor({
           ) : null}
         </div>
       </section>
-
       {/* ---------- 运输、交货与付款 ---------- */}
       <section className="quote-form-section">
-        <h3>运输、交货与付款</h3>
+        <h3>{service ? '交付与付款' : '运输、交货与付款'}</h3>
         <div className="qf-grid">
-          <Field label="工厂交货地点" required={q.term === 'EXW'} hint={isExw ? 'EXW 术语下此处即指定交货地点' : undefined}>
+          <Field
+            label={service ? '服务交付范围或方式' : '工厂交货地点'}
+            required={isExw}
+            hint={service ? '例如云端部署，12 个月支持' : isExw ? 'EXW 术语下此处即指定交货地点' : undefined}
+          >
             <Input value={q.route.origin} onChange={(event) => updateRoute('origin', event.target.value)} />
           </Field>
           {!isExw ? (
@@ -322,7 +371,7 @@ export function QuotationEditor({
           <Field label="付款条款" required wide>
             <Input
               value={q.conditions.payment}
-              placeholder="如 30% 预付，70% 装运前付清"
+              placeholder={service ? '请按合同约定填写付款节点' : '如 30% 预付，70% 装运前付清'}
               onChange={(event) => updateConditions('payment', event.target.value)}
             />
           </Field>
@@ -340,127 +389,131 @@ export function QuotationEditor({
               onChange={(event) => updateConditions('exclusions', event.target.value)}
             />
           </Field>
-          <div className="qf qf-check">
-            <Checkbox
-              checked={q.conditions.packingIncluded}
-              onChange={(event) => updateConditions('packingIncluded', event.target.checked)}
-            >
-              基础报价含约定包装
-            </Checkbox>
-          </div>
+          {!service && (
+            <div className="qf qf-check">
+              <Checkbox
+                checked={q.conditions.packingIncluded}
+                onChange={(event) => updateConditions('packingIncluded', event.target.checked)}
+              >
+                基础报价含约定包装
+              </Checkbox>
+            </div>
+          )}
         </div>
       </section>
-
-      {/* ---------- 计费数量与装运参数 ---------- */}
-      <section className="quote-form-section">
-        <h3>计费数量与装运参数</h3>
-        <p className="quote-section-note">按件 / 按柜 / 按重量体积计费的费用行从这里取数，W/M 取吨与立方米较大者。</p>
-        <div className="qf-grid">
-          <Field label="包装件数">{moneyInput(q.cargo.packages, (next) => updateCargo('packages', next))}</Field>
-          <Field label="总毛重（kg）">{moneyInput(q.cargo.grossKg, (next) => updateCargo('grossKg', next))}</Field>
-          <Field label="计费重量（kg）">{moneyInput(q.cargo.chargeableKg, (next) => updateCargo('chargeableKg', next))}</Field>
-          <Field label="体积（m³）">{moneyInput(q.cargo.cbm, (next) => updateCargo('cbm', next))}</Field>
-          <Field label="柜数">{moneyInput(q.cargo.containers, (next) => updateCargo('containers', next))}</Field>
-          <Field label="柜型">
-            <Input
-              value={q.cargo.containerType}
-              placeholder="如 40HQ；混合柜型分别报价"
-              onChange={(event) => updateCargo('containerType', event.target.value)}
-            />
-          </Field>
-        </div>
-      </section>
-
-      {/* ---------- 物流费用 ---------- */}
-      <section className="quote-form-section">
-        <h3>物流费用</h3>
-        <p className="quote-section-note">费用归属由贸易术语决定；不在卖方责任范围内的行不参与合计。每笔费用需有报价依据与有效期。</p>
-        <div className="quote-cost-list">
-          {q.costs.map((cost, index) => {
-            const line = lineOf(cost.id);
-            const inactive = line ? !line.active : false;
-            const amountEditable = cost.status === 'quoted' || cost.status === 'pending';
-            return (
-              <details className={`quote-cost${inactive ? ' quote-cost-inactive' : ''}`} key={cost.id || index}>
-                <summary>
-                  <span className="quote-cost-label">{cost.label || cost.id}</span>
-                  <span className="quote-cost-head-tags">
-                    {line ? (
-                      <span className={`rg-tag ${inactive ? 'rg-tag-soft' : ''}`}>
-                        {inactive
-                          ? '术语外 · 不计入'
-                          : line.amount !== null && line.amount !== undefined
-                            ? `${q.currency} ${line.amount}`
-                            : '计入'}
+      {!service && (
+        <>
+          {' '}
+          {/* ---------- 计费数量与装运参数 ---------- */}
+          <section className="quote-form-section">
+            <h3>计费数量与装运参数</h3>
+            <p className="quote-section-note">按件 / 按柜 / 按重量体积计费的费用行从这里取数，W/M 取吨与立方米较大者。</p>
+            <div className="qf-grid">
+              <Field label="包装件数">{moneyInput(q.cargo.packages, (next) => updateCargo('packages', next))}</Field>
+              <Field label="总毛重（kg）">{moneyInput(q.cargo.grossKg, (next) => updateCargo('grossKg', next))}</Field>
+              <Field label="计费重量（kg）">{moneyInput(q.cargo.chargeableKg, (next) => updateCargo('chargeableKg', next))}</Field>
+              <Field label="体积（m³）">{moneyInput(q.cargo.cbm, (next) => updateCargo('cbm', next))}</Field>
+              <Field label="柜数">{moneyInput(q.cargo.containers, (next) => updateCargo('containers', next))}</Field>
+              <Field label="柜型">
+                <Input
+                  value={q.cargo.containerType}
+                  placeholder="如 40HQ；混合柜型分别报价"
+                  onChange={(event) => updateCargo('containerType', event.target.value)}
+                />
+              </Field>
+            </div>
+          </section>
+          {/* ---------- 物流费用 ---------- */}
+          <section className="quote-form-section">
+            <h3>3. {q.term} 卖方费用构成</h3>
+            <p className="quote-section-note">费用归属由贸易术语决定；不在卖方责任范围内的行不参与合计。每笔费用需有报价依据与有效期。</p>
+            <div className="quote-cost-list">
+              {q.costs.map((cost, index) => {
+                const line = lineOf(cost.id);
+                const inactive = line ? !line.active : false;
+                const amountEditable = cost.status === 'quoted' || cost.status === 'pending';
+                return (
+                  <details className={`quote-cost${inactive ? ' quote-cost-inactive' : ''}`} key={cost.id || index}>
+                    <summary>
+                      <span className="quote-cost-label">{cost.label || cost.id}</span>
+                      <span className="quote-cost-head-tags">
+                        {line ? (
+                          <span className={`rg-tag ${inactive ? 'rg-tag-soft' : ''}`}>
+                            {inactive
+                              ? '术语外 · 不计入'
+                              : line.amount !== null && line.amount !== undefined
+                                ? `${q.currency} ${line.amount}`
+                                : '计入'}
+                          </span>
+                        ) : null}
+                        <span className="rg-tag rg-tag-soft">
+                          {COST_STATUS_OPTIONS.find((item) => item.value === cost.status)?.label ?? cost.status}
+                        </span>
                       </span>
-                    ) : null}
-                    <span className="rg-tag rg-tag-soft">
-                      {COST_STATUS_OPTIONS.find((item) => item.value === cost.status)?.label ?? cost.status}
-                    </span>
-                  </span>
-                </summary>
-                <div className="qf-grid">
-                  <Field label="费用状态" required>
-                    <Select value={cost.status} options={COST_STATUS_OPTIONS} onChange={(next) => updateCost(index, 'status', next)} />
-                  </Field>
-                  {cost.status === 'included' ? (
-                    <Field label="由哪项费用包含" required>
-                      <Select
-                        value={cost.includedIn || undefined}
-                        placeholder="选择包含项"
-                        options={[
-                          { value: 'goods', label: '货物售价' },
-                          ...q.costs.filter((row) => row.id !== cost.id).map((row) => ({ value: row.id, label: row.label || row.id })),
-                        ]}
-                        onChange={(next) => updateCost(index, 'includedIn', next)}
-                      />
-                    </Field>
-                  ) : null}
-                  <Field label="计费依据" required>
-                    <Select
-                      value={cost.basis}
-                      disabled={!amountEditable}
-                      options={Object.entries(meta.bases).map(([value, label]) => ({ value, label }))}
-                      onChange={(next) => updateCost(index, 'basis', next)}
-                    />
-                  </Field>
-                  <Field label="金额（单价）" required={cost.status === 'quoted'}>
-                    <Input
-                      value={cost.amount}
-                      inputMode="decimal"
-                      disabled={!amountEditable}
-                      onChange={(event) => updateCost(index, 'amount', event.target.value)}
-                    />
-                  </Field>
-                  <Field label="原币">
-                    <Select
-                      value={cost.currency}
-                      disabled={!amountEditable}
-                      options={meta.currencies.map((currency) => ({ value: currency }))}
-                      onChange={(next) => updateCost(index, 'currency', next)}
-                    />
-                  </Field>
-                  <Field label="最低收费">
-                    <Input
-                      value={cost.minimum}
-                      inputMode="decimal"
-                      disabled={!amountEditable}
-                      onChange={(event) => updateCost(index, 'minimum', event.target.value)}
-                    />
-                  </Field>
-                  <Field label={cost.status === 'included' ? '包含依据' : cost.status === 'na' ? '不适用依据' : '报价来源'} required>
-                    <Input value={cost.source} onChange={(event) => updateCost(index, 'source', event.target.value)} />
-                  </Field>
-                  <Field label="有效期" required>
-                    {dateInput(cost.validUntil, (next) => updateCost(index, 'validUntil', next))}
-                  </Field>
-                </div>
-              </details>
-            );
-          })}
-        </div>
-      </section>
-
+                    </summary>
+                    <div className="qf-grid">
+                      <Field label="费用状态" required>
+                        <Select value={cost.status} options={COST_STATUS_OPTIONS} onChange={(next) => updateCost(index, 'status', next)} />
+                      </Field>
+                      {cost.status === 'included' ? (
+                        <Field label="由哪项费用包含" required>
+                          <Select
+                            value={cost.includedIn || undefined}
+                            placeholder="选择包含项"
+                            options={[
+                              { value: 'goods', label: '货物售价' },
+                              ...q.costs.filter((row) => row.id !== cost.id).map((row) => ({ value: row.id, label: row.label || row.id })),
+                            ]}
+                            onChange={(next) => updateCost(index, 'includedIn', next)}
+                          />
+                        </Field>
+                      ) : null}
+                      <Field label="计费依据" required>
+                        <Select
+                          value={cost.basis}
+                          disabled={!amountEditable}
+                          options={Object.entries(meta.bases).map(([value, label]) => ({ value, label }))}
+                          onChange={(next) => updateCost(index, 'basis', next)}
+                        />
+                      </Field>
+                      <Field label="金额（单价）" required={cost.status === 'quoted'}>
+                        <Input
+                          value={cost.amount}
+                          inputMode="decimal"
+                          disabled={!amountEditable}
+                          onChange={(event) => updateCost(index, 'amount', event.target.value)}
+                        />
+                      </Field>
+                      <Field label="原币">
+                        <Select
+                          value={cost.currency}
+                          disabled={!amountEditable}
+                          options={meta.currencies.map((currency) => ({ value: currency }))}
+                          onChange={(next) => updateCost(index, 'currency', next)}
+                        />
+                      </Field>
+                      <Field label="最低收费">
+                        <Input
+                          value={cost.minimum}
+                          inputMode="decimal"
+                          disabled={!amountEditable}
+                          onChange={(event) => updateCost(index, 'minimum', event.target.value)}
+                        />
+                      </Field>
+                      <Field label={cost.status === 'included' ? '包含依据' : cost.status === 'na' ? '不适用依据' : '报价来源'} required>
+                        <Input value={cost.source} onChange={(event) => updateCost(index, 'source', event.target.value)} />
+                      </Field>
+                      <Field label="有效期" required>
+                        {dateInput(cost.validUntil, (next) => updateCost(index, 'validUntil', next))}
+                      </Field>
+                    </div>
+                  </details>
+                );
+              })}
+            </div>
+          </section>
+        </>
+      )}{' '}
       {/* ---------- 保险（CIF / CIP） ---------- */}
       {insuranceRequired ? (
         <section className="quote-form-section">
@@ -526,16 +579,43 @@ export function QuotationEditor({
           </div>
         </section>
       ) : null}
-
       {/* ---------- 汇率 ---------- */}
       {fxCurrencies.length > 0 ? (
         <section className="quote-form-section">
           <h3>汇率</h3>
+          <button type="button" className="rg-btn" disabled={!q.date || fxBusy} onClick={fetchRates}>
+            {fxBusy ? '读取中…' : '获取欧洲央行参考汇率'}
+          </button>
+          {fxError && <p role="alert">{fxError}</p>}
+          {rates && <p>欧洲央行 · {rates.asOf} · 仅供参考，请核对银行结算价后采用。</p>}
           <p className="quote-section-note">非报价币种的成本需要有效汇率、日期与依据；汇率日期不得晚于报价日期。</p>
           {fxCurrencies.map((currency) => {
             const entry = q.fx[currency] ?? {};
             return (
               <div className="quote-fx-row" key={currency}>
+                {rates &&
+                  (rates.rates[currency] ? (
+                    <button
+                      type="button"
+                      className="rg-btn"
+                      onClick={() =>
+                        update({
+                          fx: {
+                            ...q.fx,
+                            [currency]: {
+                              rate: rates.rates[currency]!,
+                              asOf: rates.asOf,
+                              source: 'ECB ' + rates.source + ' ' + currency + ' → ' + q.currency,
+                            },
+                          },
+                        })
+                      }
+                    >
+                      采用 {currency} → {q.currency} {rates.rates[currency]}
+                    </button>
+                  ) : (
+                    <span>该币种需手工填写</span>
+                  ))}
                 <strong className="quote-fx-pair">
                   {currency} → {q.currency}
                 </strong>
@@ -555,7 +635,6 @@ export function QuotationEditor({
           })}
         </section>
       ) : null}
-
       {/* ---------- 备注 ---------- */}
       <section className="quote-form-section">
         <h3>内部备注</h3>

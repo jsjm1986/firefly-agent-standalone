@@ -8,6 +8,7 @@
  * - 发信计数、退信率自动熔断（circuitOpen）与每日发送上限守卫；
  * - 支持测试注入自定义 smtpTransport / imapTransport 避免真实网络依赖。
  */
+import { recordThreadHeader, recordRecipient } from './thread-proof.js';
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import * as nodeDns from 'node:dns/promises';
 import * as net from 'node:net';
@@ -886,6 +887,7 @@ export async function testSmtpMailbox(
 }
 
 export async function sendViaSmtpMailbox(args: {
+  expectedFrom?: string;
   repo: Repository;
   env: ServerEnv;
   principal: Principal;
@@ -1001,7 +1003,9 @@ export async function sendViaSmtpMailbox(args: {
 
   // 多发件箱轮询防封：自动挑选今日发信量最少的健康发件箱
   const eligible = nonCircuit.filter((c) => c.sentToday < c.cap).sort((a, b) => a.sentToday - b.sentToday);
-  const chosen = eligible[0];
+  const chosen = args.expectedFrom ? eligible.find((c) => c.senderEmail === args.expectedFrom) : eligible[0];
+  if (args.expectedFrom && !chosen)
+    throw new AppError(409, 'SMTP_SENDER_UNAVAILABLE', '所选邮箱已停用、熔断或达到今日上限。请重新选择发件邮箱。');
   if (!chosen || totalSentBefore >= effectiveCap) {
     throw new AppError(
       429,
@@ -1030,6 +1034,8 @@ export async function sendViaSmtpMailbox(args: {
     attachments: args.attachments,
   });
 
+  // The transport already accepted the message. Evidence failure must never trigger a resend.
+  await recordRecipient(repo, principal, companyId, result.messageId, args.to).catch(() => undefined);
   // 在企业级计数器锁内原子累加发信计数，防止多客户并发发送丢失今日计数
   const updatedTotal = await repo.atomic(principal, 'smtp-counter:' + companyId, async () => {
     const freshPrimary = (await loadStoredSmtpMailbox(repo, principal, companyId)) ?? stored;
@@ -1386,19 +1392,38 @@ export async function syncImapMailbox(
     }
 
     // 2. 同企业域名唯一客户同事回复归属（排除公共免费邮箱域名）
-    if (!target) {
+    if (!target && !isBounceMail && !emailToTarget.has(sender)) {
       const senderDomain = sender.split('@')[1];
       if (senderDomain && !FREE_WEBMAIL_DOMAINS.has(senderDomain)) {
         const domTarget = domainToTarget.get(senderDomain);
         if (domTarget) {
-          target = domTarget;
+          const colleague = await repo.createCustomerChannel(p, {
+            companyId,
+            customerId: domTarget.customerId,
+            contactId: null,
+            type: 'EMAIL',
+            scope: 'CONTACT',
+            address: sender,
+            displayName: '同域来信人，身份待核实',
+            verificationStatus: 'UNVERIFIED',
+            sourceUrl: null,
+          });
+          target = { ...domTarget, channelId: colleague.id, primaryEmail: sender };
+          emailToTarget.set(sender, target);
           matchNote = `[同企业同事发来回复：${sender}]\n`;
         }
       }
     }
 
     // 3. 陌生买家主动来询盘自动建档（过滤系统/本方域名，仅对 RFQ / 要目录规格书高价值来信建档）
-    if (!target && autoCaptureColdRfq && !isBounceMail && !AUTOMATED_SENDER_RE.test(sender)) {
+    if (
+      !target &&
+      !emailToTarget.has(sender) &&
+      domainToTarget.get(sender.split('@')[1] ?? '') !== null &&
+      autoCaptureColdRfq &&
+      !isBounceMail &&
+      !AUTOMATED_SENDER_RE.test(sender)
+    ) {
       const senderDomain = sender.split('@')[1] ?? '';
       if (senderDomain && senderDomain !== ownDomain) {
         const intent = classifyInboundIntent(`${mail.subject}\n${mail.text}`);
@@ -1431,17 +1456,18 @@ export async function syncImapMailbox(
               customerId: createdId,
               contactId,
               type: 'EMAIL',
-              scope: 'DIRECT',
+              scope: 'CONTACT',
               address: sender,
               displayName: `${inferred.legalName}（主动询盘）`,
-              verificationStatus: 'VERIFIED',
+              verificationStatus: 'UNVERIFIED',
               sourceUrl: null,
             });
-            await repo.updateCustomer(p, createdId, {
-              status: 'ACTIVE',
-              tags: ['主动冷询盘', '待核实主体'],
-              nextAction: '核实主动询盘买家并优先回复报价',
-            });
+            if (intakeItems[0]?.action === 'CREATE')
+              await repo.updateCustomer(p, createdId, {
+                status: 'VERIFYING',
+                tags: ['主动冷询盘', '待核实主体'],
+                nextAction: '核实主动询盘买家并优先回复报价',
+              });
             target = { customerId: createdId, channelId: channel.id, ownerUserId: p.userId, primaryEmail: sender };
             emailToTarget.set(sender, target);
             if (inferred.domain && !FREE_WEBMAIL_DOMAINS.has(inferred.domain)) {
@@ -1493,6 +1519,7 @@ export async function syncImapMailbox(
       occurredAt: mail.receivedAt,
     });
     if (saved) {
+      if (!isBounceMail && mail.inReplyTo) await recordThreadHeader(repo, p, saved, sender, mail.inReplyTo).catch(() => undefined);
       existingRefs.add(extRef);
       imported++;
       importedMessages.push({

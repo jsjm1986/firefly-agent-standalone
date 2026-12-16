@@ -8,6 +8,9 @@ import type { Claim, ProfileVersion, Repository } from '../db/types.js';
 import { chunkText, type UploadStorage } from '../routes/sources.js';
 import { activeWriter, parseMaterialFile } from './source-intake.js';
 import {
+  productCapability,
+  deliveryFact,
+  publicValueFact,
   factsForProduct,
   hasFactSource,
   isCertificateFact,
@@ -58,7 +61,13 @@ export const profileReminderInput = z.object({
   dueAt: z.iso.datetime(),
 });
 
-type Question = { key: string; field: 'product' | 'application' | 'certificate'; product: string; question: string; impact: string };
+type Question = {
+  key: string;
+  field: 'product' | 'application' | 'certificate' | 'delivery' | 'value';
+  product: string;
+  question: string;
+  impact: string;
+};
 export type ProfileQuestion = Question & { revision: number; error?: string };
 
 type QuestionOptions = {
@@ -131,6 +140,24 @@ export async function pendingProfileQuestion(
         question: `「${product}」是否需要特定资质、授权或检测报告？如适用，请提供范围、有效期或原件。无需资质可选不适用。`,
         impact: '依赖该资质的采购场景仍待核实，其他市场研究可以继续。',
       });
+    if (status.hasProduct && status.hasUse) {
+      for (const field of ['delivery', 'value'] as const) {
+        if (productCapability([...facts, ...waiting], product, field === 'delivery' ? deliveryFact : publicValueFact)) continue;
+        questions.push({
+          field,
+          product,
+          key: keyFor(field, product),
+          question:
+            field === 'delivery'
+              ? '「' + product + '」通常如何交付、需要多久？可提供交期、服务范围或实施周期。暂时不确定可下次补充。'
+              : '「' + product + '」除交期外，有哪项优势可以公开？例如检测指标、兼容范围、实施案例或验收记录，请附可核对的说明。',
+          impact:
+            field === 'delivery'
+              ? '先核实交付能力，避免在开发信中承诺未知条件。'
+              : '核准后用于个性化介绍。涉及客户隐私或保密的内容请勿提供。',
+        });
+      }
+    }
   }
   const byKey = new Map(records.map((item) => [item.recordKey, item.data]));
   const candidates = options.resumeKey ? questions.filter((question) => question.key === options.resumeKey) : questions;
@@ -153,7 +180,16 @@ export async function pendingProfileQuestion(
     if (!reviewed.has(profileId)) reviewed.set(profileId, await repository.listClaims(principal, profileId));
     const submitted = reviewed.get(profileId) ?? [];
     const scoped = question.product ? factsForProduct(submitted, question.product) : submitted;
-    const predicate = question.field === 'certificate' ? isCertificateFact : question.field === 'application' ? isUseFact : isProductFact;
+    const predicate =
+      question.field === 'delivery'
+        ? deliveryFact
+        : question.field === 'value'
+          ? publicValueFact
+          : question.field === 'certificate'
+            ? isCertificateFact
+            : question.field === 'application'
+              ? isUseFact
+              : isProductFact;
     const pending = scoped.some((claim) => ['PENDING', 'DRAFT'].includes(claim.status) && predicate(claim) && hasFactSource(claim));
     if (!pending) return question;
   }
@@ -261,7 +297,9 @@ export function defineProfileClarification(deps: Deps, profileAnalysis: ProfileA
                 : '企业画像对话补充 · ' +
                   (question.product || '主营产品') +
                   ' · ' +
-                  { product: '产品名称', application: '应用场景', certificate: '证书范围' }[question.field];
+                  { product: '产品名称', application: '应用场景', certificate: '证书范围', delivery: '交付能力', value: '可公开的优势' }[
+                    question.field
+                  ];
             const document = await deps.repository.createSource(
               p,
               {

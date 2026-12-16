@@ -1,6 +1,8 @@
 import { OpportunityEvidence, ContactEvidence, CustomsEvidence, HistoricalBuyers, PurchaseEvidence } from './PurchaseEvidence';
 import {
   eligibleAddresses,
+  noticeAddresses,
+  noticeMailbox,
   eligibleDomains,
   signalTitles,
   supplySummary,
@@ -64,6 +66,7 @@ export function ProcurementDetails({ findings }: { findings?: ProcurementFinding
       {findings.map((f, index) => (
         <p key={index}>
           {describeProcurement(f)} · <Source url={f.sourceUrl} text="核对出处" />
+          {f.kind === 'PORTAL' && <span className="block break-words">{f.sourceExcerpt}</span>}
         </p>
       ))}
       <small>先确认联系人职责和用途，登记支持邮箱仅用于办理准入。</small>
@@ -80,6 +83,26 @@ export function NoticeContext({ item }: { item: ProcurementClue }) {
           {item.noticeId && ' · ' + item.noticeId}
         </p>
       )}
+      {item.buyerWebsite && (
+        <p>
+          <Source url={item.buyerWebsite} text={item.websiteChecked ? '已在官网核对买方全称' : '公告所列网站 · 归属待核实'} />
+        </p>
+      )}
+      {noticeAddresses(item).map((person, index) => {
+        const check = noticeMailbox(item, person);
+        if (!check) return null;
+        const label = {
+          VALID: '通过技术核验，实际收件待确认',
+          INVALID: '地址无效，暂停使用',
+          RISKY: '存在泛收等风险，需另行核实',
+          UNKNOWN: '暂时无法判断，请稍后复查',
+        }[check.status];
+        return (
+          <p key={index}>
+            {person.name} · {person.email} · {label}（Hunter {check.checkedAt.slice(0, 10)}）
+          </p>
+        );
+      })}
       {item.reference && (
         <p>
           <Source url={item.reference.url} text="查看补充清单" /> · {item.reference.summary}
@@ -87,13 +110,15 @@ export function NoticeContext({ item }: { item: ProcurementClue }) {
           <small>外部补充于 {item.reference.addedAt.slice(0, 10)}，请对照最新官方标书。</small>
         </p>
       )}
-      {item.qualification && (item.stage === 'deadline' || item.pendingReview) && (
-        <p>
-          <strong>{item.qualification.qualified ? '符合跟进条件' : '下一步'}</strong> · {item.qualification.next}
-          {item.qualification.currentHeads > 0 && ' · 官网采购负责人 ' + item.qualification.currentHeads + ' 位'}
-          {item.qualification.matchedReply && ' · 已匹配本人近期来信'}
-        </p>
-      )}
+      {item.qualification &&
+        (item.stage === 'deadline' || item.pendingReview) &&
+        (!item.reviewReasons?.length || !item.note.includes(item.qualification.next)) && (
+          <p>
+            <strong>{item.qualification.qualified ? '符合跟进条件' : '下一步'}</strong> · {item.qualification.next}
+            {item.qualification.currentHeads > 0 && ' · 官网采购负责人 ' + item.qualification.currentHeads + ' 位'}
+            {item.qualification.matchedReply && ' · 已匹配本人近期来信'}
+          </p>
+        )}
     </>
   );
 }
@@ -332,7 +357,17 @@ function Results({ item, companyId }: { item: ProcurementWatch; companyId: strin
   );
 }
 
-export function ProcurementWatchPanel({ companyId, canWrite, refreshKey }: { companyId: string; canWrite: boolean; refreshKey: number }) {
+export function ProcurementWatchPanel({
+  companyId,
+  canWrite,
+  refreshKey,
+  onResultsChanged,
+}: {
+  companyId: string;
+  canWrite: boolean;
+  refreshKey: number;
+  onResultsChanged?: () => void;
+}) {
   const [data, setData] = useState<Watches>();
   const [loadError, setLoadError] = useState('');
   const [error, setError] = useState('');
@@ -371,6 +406,13 @@ export function ProcurementWatchPanel({ companyId, canWrite, refreshKey }: { com
     };
   }, [companyId, refreshKey, refresh, saving]);
 
+  const version = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!data) return;
+    const value = JSON.stringify(data.items.map((i) => [i.reportId, i.revision, i.checkedAt]));
+    if (version.current !== undefined && version.current !== value) onResultsChanged?.();
+    version.current = value;
+  }, [data, onResultsChanged]);
   const confirm = async (input: Preview) => {
     if (!canWrite || pending.current) return;
     const ctrl = new AbortController();
@@ -458,7 +500,7 @@ export function ProcurementWatchPanel({ companyId, canWrite, refreshKey }: { com
           });
         };
         const domains = [...eligibleDomains([...(item.supply ?? []), ...(item.history ?? [])])];
-        const emails = [...eligibleAddresses([...(item.supply ?? []), ...(item.history ?? [])])];
+        const emails = [...eligibleAddresses([...(item.supply ?? []), ...(item.history ?? [])], item.signals)];
         const canStart = status === 'IDLE' || status === 'COMPLETED' || status === 'CANCELLED';
         const canResume = data.enabled || item.days === 1;
         const unavailable = edit?.action === 'start' ? !data.enabled && edit.days !== 1 : edit?.action === 'resume' && !canResume;
@@ -534,15 +576,15 @@ export function ProcurementWatchPanel({ companyId, canWrite, refreshKey }: { com
                         <label className="watch-days">
                           每天检查一次，持续
                           <select value={edit.days} disabled={saving} onChange={(e) => propose('start', Number(e.target.value))}>
-                            {Array.from({ length: 29 }, (_, i) => (
-                              <option key={i + 2} value={i + 2}>
-                                {i + 2} 天
+                            {[...Array.from({ length: 29 }, (_, i) => i + 2), 60, 90, 180, 365].map((days) => (
+                              <option key={days} value={days}>
+                                {days} 天
                               </option>
                             ))}
                           </select>
                         </label>
                       )}
-                      <p>按产品查找历史买方，同步核对采购交易、上下游企业和岗位变化，不外发消息。</p>
+                      <p>按产品查历史买方和公开官网。合同到期前 90、30、7 天提醒核实续采，监测期间不外发消息。</p>
                       {!item.history?.length && <small>可先在资料库上传获授权的「采购历史.csv」，再一并复查。</small>}
                       {!item.reportHsCode && (
                         <label>

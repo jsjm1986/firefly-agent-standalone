@@ -1,0 +1,225 @@
+import { createContext, useContext } from 'react';
+import type { AutopilotDashboard, ProspectPoolItem, ProcurementFinding } from '@firefly/shared';
+
+export type Contact = {
+  fullName: string;
+  jobTitle?: string;
+  email?: string;
+  linkedinUrl?: string;
+  facebookUrl?: string;
+  whatsapp?: string;
+  verificationStatus?: string;
+  sourceUrl?: string;
+};
+export type Buyer = {
+  id: string;
+  legalName: string;
+  countryCode: string;
+  domain?: string;
+  buyerType: string;
+  contacts: Contact[];
+  salesProducts?: { product: string; route: string; next: string; reviewAt?: string; previous?: string }[];
+  checks?: {
+    basis?: string;
+    decisionChain?: import('@firefly/shared').DecisionChain;
+    switchboards?: { address: string; source: string; checkedAt: string; usage: string }[];
+    access?: { label: string; url: string; checkedAt: string }[];
+    missing?: string[];
+    strategy?: string;
+    commercialEntry?: import('@firefly/shared').CommercialEntry;
+    stakeholders?: { name: string; role: string; area: string; source?: string }[];
+    reportId: string;
+    product: string;
+    checkedAt?: string;
+    stage: string;
+    reason: string;
+    source?: string;
+    demand: string;
+    people: { name: string; area?: string; role: string; source?: string; mail: string }[];
+  }[];
+  procurement?: ProcurementFinding[];
+  status: string;
+  sourceLeadId?: string;
+  source?: string;
+  importStage?: string;
+  importNote?: string;
+  tags?: string[];
+  nextAction?: string;
+  nextActionAt?: string;
+  restriction?: string;
+  customerId?: string;
+  jobId?: string;
+  frontierKey?: string;
+  product?: string;
+  modelMode?: string;
+  score?: number;
+  isExercise?: boolean;
+  lei?: string;
+  websiteVerifiedAt?: string;
+  sourceCount?: number;
+  evidence?: {
+    claim: string;
+    sourceExcerpt?: string;
+    sourceUrl?: string;
+    sourceTitle?: string;
+    verifiedAt?: string;
+    publishedAt?: string;
+  }[];
+};
+export type Snapshot = {
+  company: { id: string; name: string; industry?: string; website?: string };
+  customers: Buyer[];
+  channels: { id?: string; customerId: string; type: string; address: string; verificationStatus: string; sourceUrl?: string }[];
+  conversations: { customerId: string; lastMessageAt: string; state: string; channel: string; preview: string }[];
+  leadTotal: number;
+  leads: Buyer[];
+  pools: { key: string; product: string; items: ProspectPoolItem[] }[];
+  opportunities: { customerId: string; title: string; status: string }[];
+  facts: { category: string; claimText: string; product?: string; evidenceSourceId?: string }[];
+  sources: { id: string; kind: string; title: string; status: string }[];
+  quotes: {
+    id: string;
+    customerId: string;
+    revision: number;
+    term: string;
+    currency: string;
+    total: string;
+    createdAt: string;
+    simulation?: boolean;
+  }[];
+  orders: { shipped?: boolean; customerId: string; orderNumber: string; total: string; currency: string }[];
+};
+export const verified = (value?: string) => value === 'VERIFIED' || value === 'OPERATOR_CONFIRMED';
+export function candidates(data: Snapshot): Buyer[] {
+  const collected = new Map(data.customers.map((c) => [c.sourceLeadId, c.id]));
+  const combined: Buyer[] = [
+    ...data.leads.map((l) => ({ ...l, customerId: collected.get(l.id) })),
+    ...data.pools.flatMap((group) =>
+      group.items
+        .filter((item) => item.status !== 'DISMISSED')
+        .map((item) => ({
+          id: item.id,
+          lei: item.lei,
+          websiteVerifiedAt: item.httpAlive === true ? item.enrichedAt : undefined,
+          customerId: item.customerId,
+          frontierKey: group.key,
+          product: group.product,
+          legalName: item.legalName,
+          domain: item.domain,
+          countryCode: item.countryCode,
+          buyerType: item.aiBuyerCategory || item.buyerRole || item.sliceLabel,
+          status: item.status,
+          score: item.matchScore,
+          evidence: [
+            {
+              sourceExcerpt: item.evidenceExcerpt,
+              claim: item.evidenceExcerpt || item.summary,
+              sourceUrl: item.sourceUrl,
+              sourceTitle: item.sourceName,
+            },
+          ],
+          nextAction: item.aiOutreachAngle,
+          contacts: (item.discoveredEmails ?? []).map((email) => ({ email, fullName: '公开邮箱', sourceUrl: item.sourceUrl })),
+        })),
+    ),
+  ];
+  const groups = new Map<string, Buyer[]>();
+  for (const c of combined) {
+    const k = JSON.stringify([
+      subjectKey(c),
+      normalize(c.product),
+      c.modelMode === 'fake' || c.modelMode === 'simulated' || !!c.isExercise,
+    ]);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k)!.push(c);
+  }
+  return Array.from(groups.values()).flatMap((group) => {
+    if (group.length === 1) return group;
+    // An ambiguous registration or owner is never silently resolved by source order.
+    if ([group.map((c) => c.customerId), group.map((c) => c.lei)].some((ids) => new Set(ids.filter(Boolean)).size > 1)) return group;
+    const main = group.find((c) => c.customerId) ?? group.find((c) => c.status === 'COLLECTED' || c.status === 'PROMOTED') ?? group[0]!;
+    const probe = group.find((c) => c.lei && c.websiteVerifiedAt);
+    return [
+      {
+        ...main,
+        lei: probe?.lei ?? main.lei,
+        websiteVerifiedAt: probe?.websiteVerifiedAt ?? main.websiteVerifiedAt,
+        sourceCount: group.length,
+        evidence: unique(group.flatMap((c) => c.evidence ?? [])),
+        procurement: unique(group.flatMap((c) => c.procurement ?? [])),
+        contacts: unique(group.flatMap((c) => c.contacts)),
+      },
+    ];
+  });
+}
+const unique = <T>(rows: T[]) => [...new Map(rows.map((r) => [JSON.stringify(r), r])).values()];
+const normalize = (s?: string) => s?.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ') ?? '';
+export function subjectKey(c: Buyer) {
+  const name = normalize(c.legalName),
+    country = normalize(c.countryCode);
+  const domain = normalize(c.domain)
+    .replace(/^https?:\/\//, '')
+    .replace(/^www\./, '')
+    .replace(/\/$/, '');
+  return name && country && domain ? JSON.stringify([name, country, domain]) : c.customerId || c.id;
+}
+export function buyerCount(rows: Buyer[]) {
+  const groups = new Map<string, Buyer[]>();
+  for (const c of rows) {
+    const k = JSON.stringify([subjectKey(c), c.modelMode === 'fake' || c.modelMode === 'simulated' || !!c.isExercise]);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k)!.push(c);
+  }
+  return [...groups.values()].reduce(
+    (n, g) => n + Math.max(1, new Set(g.map((c) => c.customerId).filter(Boolean)).size, new Set(g.map((c) => c.lei).filter(Boolean)).size),
+    0,
+  );
+}
+export function stage(c: Buyer, data: Snapshot) {
+  if (
+    c.importStage === '已成交/复购' ||
+    data.orders.some((o) => o.customerId === c.id) ||
+    data.opportunities.some((o) => o.customerId === c.id && o.status === 'WON')
+  )
+    return '已成交/复购';
+  if (
+    c.importStage === '高意向/报价中' ||
+    data.quotes.some((q) => q.customerId === c.id && !q.simulation) ||
+    data.opportunities.some((o) => o.customerId === c.id && o.status === 'ACTIVE')
+  )
+    return '高意向/报价中';
+  return c.importStage === '多渠道跟进中' || data.conversations.some((o) => o.customerId === c.id && o.lastMessageAt)
+    ? '多渠道跟进中'
+    : '待首次触达';
+}
+export function buyerKey(c: Buyer) {
+  return [c.frontierKey || c.jobId || 'crm', c.id].join(':');
+}
+export const country = (code: string) => {
+  try {
+    return new Intl.DisplayNames(['zh-CN'], { type: 'region' }).of(code) || code;
+  } catch {
+    return code;
+  }
+};
+export type Bench = {
+  id: string;
+  data?: Snapshot;
+  dashboard?: AutopilotDashboard;
+  updateDashboard: (value: AutopilotDashboard | null) => void;
+  error: string;
+  refresh: () => void;
+  go: (to: string, prefill?: string, runResearch?: boolean) => void;
+  takeResearch?: (key: string, company: string, text: string) => boolean;
+  open: (buyer: Buyer) => void;
+  prospectCount: number;
+  loadFailed?: boolean;
+  prospects: Buyer[];
+  write: boolean;
+};
+export const Context = createContext<Bench | null>(null);
+export function useBench() {
+  const b = useContext(Context);
+  if (!b) throw new Error('请先进入工作台');
+  return b;
+}

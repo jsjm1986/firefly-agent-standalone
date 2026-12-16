@@ -48,6 +48,7 @@ import {
   SafeWebsiteSourceFetcher,
   createDeepSeekWebTools,
   createPublicProcurement,
+  siteLookup,
   seedAnboDemo,
   type BuyerDnsResolver,
   type DeepSeekWebTools,
@@ -90,6 +91,7 @@ import { registerContentAssetRoutes } from './routes/content-assets.js';
 import { registerConversationRoutes } from './routes/conversations.js';
 import { registerMailCenterRoutes } from './routes/mail-center.js';
 import { registerOperationRoutes } from './routes/operations.js';
+import { registerWhatsApp } from './routes/whatsapp-cloud.js';
 import { registerIntegrationRoutes } from './routes/integrations.js';
 import { registerMarketRoutes } from './routes/market.js';
 import { registerCustomerPortfolioRoutes } from './routes/customer-portfolio.js';
@@ -424,6 +426,7 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
         ? {
             publicProcurement: {
               ...createPublicProcurement(),
+              discoverSites: siteLookup(fetch, deepseekWebTools),
               ...(licensedConfigured(env)
                 ? {
                     licensedFor: (tenantId: string) => licensedFor(env, tenantId),
@@ -753,7 +756,16 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
     });
   });
 
-  const app = Fastify({ logger: env.NODE_ENV !== 'test' }) as unknown as BuiltServer;
+  const app = Fastify({
+    logger:
+      env.NODE_ENV === 'test'
+        ? false
+        : {
+            serializers: {
+              req: (req) => ({ method: req.method, url: req.url?.split('?')[0], hostname: req.hostname, remoteAddress: req.ip }),
+            },
+          },
+  }) as unknown as BuiltServer;
   // 私有案例租户凭证约束所需环境（authenticate 读取）。
   app.fireflyEnv = env;
   app.repository = repository;
@@ -841,11 +853,18 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
           },
   });
   await registerAuditRoutes(app, { repository });
-  await registerWorkspaceRoutes(app, { env, repository, runtime, workflowRunner });
+  await registerWorkspaceRoutes(app, {
+    env,
+    repository,
+    runtime,
+    workflowRunner,
+    ...(realCompactionProvider ? { chatProvider: realCompactionProvider } : {}),
+  });
   await registerThreadRoutes(app, { repository, runtime, harnessStore, modelGateway, workflowUiBinder, workflowRunner, env });
   await registerContentAssetRoutes(app, { env, repository, storage: (options.uploadStorage as never) ?? uploadStorage });
   await registerConversationRoutes(app, { repository, workflowRunner, storage: (options.uploadStorage as never) ?? uploadStorage });
   await registerOperationRoutes(app, { env, repository });
+  registerWhatsApp(app, repository, env, options.fetchFn);
   await registerIntegrationRoutes(app, { env, repository });
   await registerMarketRoutes(app, { repository });
   await registerCustomerPortfolioRoutes(app, { repository });

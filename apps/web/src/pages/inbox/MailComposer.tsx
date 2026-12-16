@@ -19,6 +19,8 @@ import {
   TranslationOutlined,
 } from '@ant-design/icons';
 import { App, Button, Input, Select, Tag } from 'antd';
+import { FocusPicker } from './FocusPicker';
+import type { OutreachFocus } from '@firefly/shared';
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { InboxCustomer } from '../../api/inbox';
@@ -96,7 +98,11 @@ export function MailComposer({
     [emailChannels],
   );
 
+  const [focus, setFocus] = useState<OutreachFocus[]>([]);
   const [tab, setTab] = useState<ComposeTab>('zh');
+  const [from, setFrom] = useState('');
+  const sender = from || mailbox?.senderEmail;
+  useEffect(() => setFrom(''), [companyId, customer.id]);
   const [channelId, setChannelId] = useState<string>('');
   const [targetLanguage, setTargetLanguage] = useState<string>(() => defaultMailLanguageForCountry(customer.countryCode));
   const [chineseIntent, setChineseIntent] = useState('');
@@ -118,8 +124,9 @@ export function MailComposer({
 
   // 切换客户时重置草稿编辑器
   useEffect(() => {
+    setFocus([]);
     setTargetLanguage(defaultMailLanguageForCountry(customer.countryCode));
-    setChannelId(confirmedChannels[0]?.id ?? '');
+    setChannelId(confirmedChannels.length === 1 ? confirmedChannels[0]!.id : '');
     setChineseIntent('');
     setSubject('');
     setLocalizedText('');
@@ -133,10 +140,10 @@ export function MailComposer({
     setTab('zh');
   }, [customer.id, customer.countryCode]);
 
-  // 渠道变更时自动选中第一个已确认邮箱
+  // 多个地址必须主动选择，禁止回退到另一位联系人。
   useEffect(() => {
     if (!confirmedChannels.some((c) => c.id === channelId)) {
-      setChannelId(confirmedChannels[0]?.id ?? '');
+      setChannelId(confirmedChannels.length === 1 ? confirmedChannels[0]!.id : '');
     }
   }, [confirmedChannels, channelId]);
 
@@ -167,14 +174,8 @@ export function MailComposer({
     }
   }, [externalSeed]);
 
-  // 当前客户的报价优先排在前面
-  const orderedQuotes = useMemo(() => {
-    const mine = quotes.filter((q) => q.customerId === customer.id);
-    const others = quotes.filter((q) => q.customerId !== customer.id);
-    return [...mine, ...others];
-  }, [quotes, customer.id]);
-
-  const activeChannel = confirmedChannels.find((c) => c.id === channelId) ?? confirmedChannels[0];
+  const orderedQuotes = useMemo(() => quotes.filter((q) => q.customerId === customer.id), [quotes, customer.id]);
+  const activeChannel = confirmedChannels.find((c) => c.id === channelId);
   const selectedQuote = orderedQuotes.find((q) => q.id === selectedQuoteId);
   const totalAttachments = selectedSourceIds.length + (selectedQuote ? 1 : 0);
 
@@ -194,6 +195,7 @@ export function MailComposer({
     try {
       const res = await aiComposeMail(companyId, {
         customerId: customer.id,
+        focus,
         mode: 'zh_to_foreign',
         targetLanguage,
         chineseIntent: intentText,
@@ -206,7 +208,8 @@ export function MailComposer({
       setRationale(res.rationale);
       setWarnings(res.warnings);
       setTab('edit');
-      message.success('已生成外语商务邮件与中文回译');
+      if (!res.aiPowered || res.chineseText.includes('【待翻译】')) message.warning('请人工核对外语正文和中文含义');
+      else message.success('已生成外语商务邮件与中文回译');
     } catch (error) {
       message.error(error instanceof Error ? error.message : 'AI 起草失败');
     } finally {
@@ -227,6 +230,7 @@ export function MailComposer({
     try {
       const res = await aiComposeMail(companyId, {
         customerId: customer.id,
+        focus,
         mode,
         targetLanguage,
         ...(chineseIntent.trim() ? { chineseIntent: chineseIntent.trim() } : {}),
@@ -241,7 +245,8 @@ export function MailComposer({
       setRationale(res.rationale);
       setWarnings(res.warnings);
       setTab('edit');
-      message.success(mode === 'zh_to_foreign' ? '已生成外语商务邮件与中文回译' : 'AI 已完成起草，请核对后发送');
+      if (!res.aiPowered || res.chineseText.includes('【待翻译】')) message.warning('请人工核对外语正文和中文含义');
+      else message.success(mode === 'zh_to_foreign' ? '已生成外语商务邮件与中文回译' : 'AI 已完成起草，请核对后发送');
     } catch (error) {
       message.error(error instanceof Error ? error.message : 'AI 起草失败');
     } finally {
@@ -288,11 +293,22 @@ export function MailComposer({
 
   const doDispatch = async (saveDraftOnly: boolean) => {
     if (!activeChannel) {
-      message.warning('该客户尚无已确认邮箱，请先登记客户邮箱');
+      message.warning(confirmedChannels.length ? '请选择收件邮箱' : '该客户尚无已确认邮箱，请先登记客户邮箱');
       return;
     }
     if (!subject.trim() || !localizedText.trim()) {
       message.warning('请先填写或由 AI 生成邮件主题和正文');
+      return;
+    }
+    if (
+      !saveDraftOnly &&
+      (selectedSourceIds.some((id) => !attachableSources.some((s) => s.id === id)) || (selectedQuoteId && !selectedQuote))
+    ) {
+      message.error('所选附件已变化，请移除后重新核对。');
+      return;
+    }
+    if (!saveDraftOnly && totalAttachments && mailbox?.provider === 'ZOHO') {
+      message.error('Zoho 通道目前不能携带附件，邮件未发出。请移除附件或改用 SMTP。');
       return;
     }
     setSending(true);
@@ -300,6 +316,8 @@ export function MailComposer({
       const res = await sendMailCenterEmail(companyId, {
         customerId: customer.id,
         channelId: activeChannel.id,
+        toEmail: activeChannel.address,
+        ...(!saveDraftOnly && sender ? { expectedFrom: sender } : {}),
         subject: subject.trim(),
         localizedText: localizedText.trim(),
         ...(chineseText.trim() ? { chineseText: chineseText.trim() } : {}),
@@ -311,7 +329,7 @@ export function MailComposer({
       });
 
       if (saveDraftOnly) {
-        message.success('已存为待复核草稿');
+        message.success(totalAttachments ? '已保存邮件正文草稿，发送前需重新选择附件。' : '已存为待复核草稿');
       } else {
         const attachNote = res.attachedFiles?.length ? `（已附 ${res.attachedFiles.length} 个 PDF）` : '';
         message.success(`邮件已发出至 ${res.toEmail || activeChannel.address}${attachNote}`);
@@ -336,7 +354,7 @@ export function MailComposer({
 
   const confirmAndSend = () => {
     if (!activeChannel) {
-      message.warning('该客户尚无已确认邮箱，请先登记客户邮箱');
+      message.warning(confirmedChannels.length ? '请选择收件邮箱' : '该客户尚无已确认邮箱，请先登记客户邮箱');
       return;
     }
     if (!subject.trim() || !localizedText.trim()) {
@@ -361,7 +379,7 @@ export function MailComposer({
         <div className="mc-confirm-summary">
           <div className="mc-confirm-row">
             <span>发件邮箱</span>
-            <strong>{mailbox?.senderEmail || '企业邮箱'}</strong>
+            <strong>{sender || '企业邮箱'}</strong>
           </div>
           <div className="mc-confirm-row">
             <span>收件人</span>
@@ -445,13 +463,36 @@ export function MailComposer({
           ) : null}
         </div>
       </header>
+      <FocusPicker value={focus} onChange={setFocus} disabled={blocked || composing || sending} />
 
+      {mailbox?.connected && mailbox.senderEmail && (
+        <div className="mc-composer-to-row">
+          <span className="mc-to-label">发件邮箱</span>
+          <Select
+            aria-label="发件邮箱"
+            value={sender}
+            disabled={sending}
+            onChange={setFrom}
+            size="small"
+            style={{ flex: 1, minWidth: 150 }}
+            options={[
+              { value: mailbox.senderEmail, label: mailbox.senderEmail + ' · 主邮箱' },
+              ...(mailbox.senders ?? []).map((s) => ({
+                value: s.address,
+                label: s.address + ' · ' + s.sentToday + '/' + s.limit + (s.available ? '' : ' · 暂不可用'),
+                disabled: !s.available,
+              })),
+            ]}
+          />
+        </div>
+      )}
       <div className="mc-composer-to-row">
         <span className="mc-to-label">收件邮箱</span>
         {confirmedChannels.length > 0 ? (
           <Select
             size="small"
-            value={channelId}
+            value={channelId || undefined}
+            placeholder="请选择收件邮箱"
             onChange={setChannelId}
             style={{ flex: 1, minWidth: 220 }}
             options={confirmedChannels.map((c) => ({
@@ -688,7 +729,7 @@ export function MailComposer({
               发信通道已熔断（{mailbox.circuitReason || '退信率偏高'}），请先在<Link to={scopedSettingsUrl}>邮箱设置</Link>处理。
             </span>
           ) : (
-            <span className="mc-foot-hint">经 {mailbox.senderEmail} 发出 · 发送前会二次确认收件人与附件</span>
+            <span className="mc-foot-hint">经 {sender} 发出 · 发送前会二次确认收件人与附件</span>
           )}
         </div>
 

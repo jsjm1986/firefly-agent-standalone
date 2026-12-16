@@ -1,3 +1,5 @@
+import type { PurchaseRecord } from '@firefly/shared';
+import { buyerSite } from './notice-review.js';
 import { z } from 'zod';
 import { getDomain } from 'tldts';
 import { directory } from '../market/market-scope.js';
@@ -23,7 +25,7 @@ const party = who.extend({
   identifier: z.object({ id: z.string().optional() }).optional(),
   address: z.object({ countryName: z.string().optional(), country: z.string().optional() }).optional(),
   details: website.optional(),
-  contactPoint: website.optional(),
+  contactPoint: website.extend({ email: z.string().optional(), name: z.string().optional() }).optional(),
 });
 const cpv = z.object({ scheme: z.string(), id: z.string(), description: z.string().optional() });
 const item = z.object({
@@ -56,7 +58,18 @@ const release = z.object({
     items: z.array(item).optional(),
   }),
   awards: z.array(award).optional(),
-  contracts: z.array(z.object({ awardID: z.string(), status: z.string(), dateSigned: z.string().optional() })).optional(),
+  contracts: z
+    .array(
+      z.object({
+        id: z.string().optional(),
+        awardID: z.string(),
+        status: z.string(),
+        dateSigned: z.string().optional(),
+        period: z.object({ endDate: z.string().optional() }).optional(),
+        value: z.object({ amount: z.number().optional(), currency: z.string().optional() }).optional(),
+      }),
+    )
+    .optional(),
 });
 type Release = z.infer<typeof release>;
 type Party = z.infer<typeof party>;
@@ -323,3 +336,118 @@ export const inspectUKAwards: AwardReader = async (input, fetcher = fetch) => {
     ...(partial ? { gap: failed ? '英国部分授标记录无法核实。' : '仅覆盖近期英国公开授标记录及可核对的原项目，未查遍历史合同。' } : {}),
   };
 };
+
+// Two recent public windows, independent of the target. Match locally so a
+// company's private product list is never included in the UK feed request.
+export function ukContractReader(fetcher: typeof fetch = fetch, now = Date.now) {
+  let cache: { until: number; result: Promise<{ rows: Release[]; gaps: string[] }> } | undefined;
+  async function load() {
+    const gaps = ['英国签约明细仅覆盖最近两组公开记录，未遍历全部历史及后续变更。'];
+    const uncertain = new Set<string>();
+    const pages = await Promise.all(
+      [endpoint + '?limit=100', feed].map(async (url) => {
+        try {
+          const res = await fetcher(url, { signal: AbortSignal.timeout(12000), redirect: 'error' });
+          if (!res.ok || Number(res.headers.get('content-length')) > 14000000) throw Error();
+          const raw = await res.text();
+          if (raw.length > 14000000) throw Error();
+          const body = JSON.parse(raw);
+          if (!Array.isArray(body?.releases)) throw Error();
+          const rows: Release[] = [];
+          for (const part of body.releases.slice(0, 100)) {
+            const parsed = release.safeParse(part);
+            if (!parsed.success) {
+              if (typeof part?.ocid === 'string') uncertain.add(part.ocid);
+              continue;
+            }
+            if (Date.parse(parsed.data.date) <= now()) rows.push(parsed.data);
+          }
+          return rows;
+        } catch {
+          gaps.push('英国部分签约明细不可用');
+          return [] as Release[];
+        }
+      }),
+    );
+    const latest = new Map<string, Release>();
+    for (const row of pages.flat()) {
+      const old = latest.get(row.ocid);
+      if (!old || Date.parse(row.date) > Date.parse(old.date)) latest.set(row.ocid, row);
+      else if (old.date === row.date && JSON.stringify(old) !== JSON.stringify(row)) uncertain.add(row.ocid);
+    }
+    return { rows: [...latest.values()].filter((r) => !uncertain.has(r.ocid)), gaps };
+  }
+  return async (input: Omit<AwardQuery, 'buyer'>) => {
+    const rows: PurchaseRecord[] = [];
+    if (input.country !== 'GB' || input.signal.aborted || !(words(input.product) || words(input.keyword))) return { rows, gaps: [] };
+    if (!cache || cache.until <= now()) cache = { until: now() + 600000, result: load() };
+    const batch = await cache.result;
+    if (input.signal.aborted) return { rows, gaps: ['英国签约查询已取消'] };
+    for (const r of batch.rows) {
+      if (!r.tag.includes('contract') && !r.tag.includes('contractUpdate')) continue;
+      if (r.contracts?.length !== 1 || r.awards?.length !== 1) continue;
+      const c = r.contracts[0]!,
+        a = r.awards[0]!;
+      if (
+        !c.dateSigned ||
+        c.status !== 'active' ||
+        a.id !== c.awardID ||
+        a.suppliers?.length !== 1 ||
+        !c.id ||
+        !/^[\w.-]{1,100}$/.test(c.id)
+      )
+        continue;
+      const buyer = validParty(r, r.buyer, 'buyer');
+      if (!buyer || buyer.roles.includes('supplier') || !/^GB-[\w.-]{2,120}$/.test(buyer.id)) continue;
+      const link = suppliers(r, matcher({ ...input, buyer: buyer.name }))[0];
+      if (!link || link.match !== 'PRODUCT') continue;
+      const url = buyerSite([buyer.details?.url || buyer.contactPoint?.url]);
+      const end = c.period?.endDate?.slice(0, 10);
+      const value = c.value;
+      const email = buyer.contactPoint?.email?.trim().toLowerCase();
+      const contact = text(buyer.contactPoint?.name);
+      const projectContact =
+        url && email && z.email().safeParse(email).success && email.split('@')[1] === new URL(url).hostname.replace(/^www\./, '')
+          ? { email, ...(contact && contact.length < 100 && !/@|https?:|[<>]/i.test(contact) ? { name: contact } : {}) }
+          : undefined;
+      const term = words(input.product);
+      const titleMatch = [r.tender.title, a.title].some((t) => includes(t ?? '', term) || includes(t ?? '', words(input.keyword)));
+      const supplier = a.suppliers[0]!;
+      rows.push({
+        kind: 'CONTRACT',
+        origin: 'PUBLIC',
+        scope: titleMatch ? 'PRODUCT' : 'CATEGORY',
+        country: 'GB',
+        date: link.date,
+        ref: r.ocid + '-' + c.id,
+        buyer: link.buyer,
+        buyerId: buyer.id,
+        supplier: link.company,
+        supplierId: supplier.id,
+        product: link.title,
+        url: link.url,
+        sourceName: 'UK Find a Tender · ' + r.id,
+        ...(url &&
+        new URL(url).hostname !== 'www.gov.uk' &&
+        !r.parties.some(
+          (p) =>
+            p.id !== buyer.id &&
+            [p.details?.url, p.contactPoint?.url].some(
+              (raw) => raw && URL.parse(raw)?.hostname.replace(/^www\./, '') === new URL(url).hostname.replace(/^www\./, ''),
+            ),
+        )
+          ? { website: url, projectContact }
+          : {}),
+        ...(end && z.iso.date().safeParse(end).success && end > link.date ? { contractEnd: end } : {}),
+        ...(value?.amount &&
+        value.amount > 0 &&
+        value.amount <= Number.MAX_SAFE_INTEGER &&
+        value.currency &&
+        /^[A-Z]{3}$/.test(value.currency)
+          ? { amount: value.amount, currency: value.currency }
+          : {}),
+      });
+    }
+    return { rows, gaps: batch.gaps };
+  };
+}

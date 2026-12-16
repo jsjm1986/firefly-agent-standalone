@@ -9,6 +9,7 @@ type BuyerQuery = {
   companyId?: string;
   product: string;
   keyword: string;
+  historyEnd?: string;
   signal: AbortSignal;
 };
 type History = { rows: PurchaseRecord[]; gaps: string[] };
@@ -37,6 +38,7 @@ const contract = z.object({
   receita: z.literal(false),
   objetoContrato: z.string().trim().min(3).max(5120),
   dataAssinatura: z.iso.date(),
+  dataVigenciaFim: z.iso.date().nullish(),
   valorGlobal: z.number().positive().max(Number.MAX_SAFE_INTEGER),
 });
 
@@ -74,17 +76,38 @@ async function brazil(input: BuyerQuery, fetcher: typeof fetch): Promise<History
   // 以公布日期查询，交易时间取实际签约日。只收初始支出合同，排除收入、其他文书及自然人。
   const now = Date.now();
   const day = (back: number) => new Date(now - back * 86400000).toISOString().slice(0, 10);
-  const params = new URLSearchParams({
-    dataInicial: day(13).replaceAll('-', ''),
-    dataFinal: day(0).replaceAll('-', ''),
-    cnpjOrgao: id,
-    pagina: '1',
-    tamanhoPagina: '200',
-  });
-  const result = await json(pncp + 'consulta/v1/contratos?' + params, signal, fetcher);
-  const records = result === null ? [] : z.object({ data: z.array(z.unknown()) }).parse(result).data;
+  const windows = [day(0)];
+  if (
+    input.historyEnd &&
+    z.iso.date().safeParse(input.historyEnd).success &&
+    input.historyEnd <= day(14) &&
+    input.historyEnd >= day(5 * 366)
+  )
+    windows.push(input.historyEnd);
+  const gaps: string[] = [];
+  const records: unknown[] = [];
+  for (const end of windows) {
+    const from = new Date(Date.parse(end) - 13 * 86400000).toISOString().slice(0, 10);
+    const params = new URLSearchParams({
+      dataInicial: from.replaceAll('-', ''),
+      dataFinal: end.replaceAll('-', ''),
+      cnpjOrgao: id,
+      pagina: '1',
+      tamanhoPagina: '200',
+    });
+    try {
+      const result = await json(pncp + 'consulta/v1/contratos?' + params, signal, fetcher);
+      const page = result === null ? [] : z.object({ data: z.array(z.unknown()) }).parse(result).data;
+      records.push(...page.slice(0, 200));
+      gaps.push('PNCP 公布期 ' + from + ' 至 ' + end + '，读取 ' + Math.min(page.length, 200) + ' 份，单期上限 200。');
+    } catch {
+      gaps.push('PNCP ' + from + ' 至 ' + end + ' 读取失败，无法判断该期交易。');
+      break;
+    }
+  }
+  const rejected = new Set<string>();
   const rows = new Map<string, PurchaseRecord>();
-  for (const record of records.slice(0, 200)) {
+  for (const record of records) {
     const v = contract.safeParse(record).data;
     if (
       !v ||
@@ -102,7 +125,24 @@ async function brazil(input: BuyerQuery, fetcher: typeof fetch): Promise<History
     const description = ' ' + key(product) + ' ';
     const mentions = (term: string) => key(term).length >= 3 && description.includes(' ' + key(term) + ' ');
     if (!mentions(input.product) && !mentions(input.keyword)) continue;
+    if (rejected.has(ref)) continue;
+    const existing = rows.get(ref);
+    const contractEnd = v.dataVigenciaFim && v.dataVigenciaFim >= v.dataAssinatura ? v.dataVigenciaFim : undefined;
+    if (
+      existing &&
+      (existing.date !== v.dataAssinatura ||
+        existing.amount !== v.valorGlobal ||
+        existing.supplier !== clean(v.nomeRazaoSocialFornecedor) ||
+        existing.contractEnd !== contractEnd ||
+        existing.product !== product)
+    ) {
+      rejected.add(ref);
+      rows.delete(ref);
+      gaps.push('合同编号 ' + ref + ' 对应的披露记录存在冲突，暂停推算。');
+      continue;
+    }
     rows.set(ref, {
+      ...(contractEnd ? { contractEnd } : {}),
       kind: 'CONTRACT',
       ref,
       date: v.dataAssinatura,
@@ -117,7 +157,7 @@ async function brazil(input: BuyerQuery, fetcher: typeof fetch): Promise<History
       scope: mentions(input.product) ? 'PRODUCT' : 'CATEGORY',
     });
   }
-  const gaps = ['PNCP 仅查近 14 天公布的前 200 份合同。金额为整份合同总额，不代表单品金额、付款或交货。'];
+  gaps.push('金额为整份合同总额，不代表单品金额、付款或交货。');
   if (!rows.size) gaps.push('未查到采购方和品名同时相符的已签合同，仍可能有非公开采购或更早交易。');
   return { rows: [...rows.values()].sort((a, b) => b.date.localeCompare(a.date)), gaps };
 }

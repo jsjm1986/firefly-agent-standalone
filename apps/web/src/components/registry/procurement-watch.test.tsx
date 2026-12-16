@@ -182,11 +182,11 @@ describe('今日业务的采购跟踪与获客排序', () => {
       job: 'CORROBORATED',
       name: 'Alex Smith',
       role: '采购总监',
-      urls: [],
+      urls: ['https://buyer.example/team'],
       reasons: [],
-      checkedAt,
+      checkedAt: new Date().toISOString(),
     };
-    const item = { ...history.candidates[0], identityChecked: true, assurance: [person] };
+    const item = { ...history.candidates[0], identityChecked: true, website: 'https://buyer.example', assurance: [person] };
     request.mockResolvedValue({
       enabled: true,
       mailboxEnabled: true,
@@ -197,6 +197,47 @@ describe('今日业务的采购跟踪与获客排序', () => {
     expect(el.textContent).toContain('可选的邮箱核验');
     const field = Array.from(el.querySelectorAll('label')).find((l) => l.textContent?.includes(person.email));
     expect(field?.querySelector('input')?.checked).toBe(false);
+    expect(writes()).toHaveLength(0);
+  });
+
+  it('公告的具名负责人可选择核验，项目咨询地址不提交', async () => {
+    const now = new Date().toISOString(),
+      sourceUrl = 'https://buyer.example/procurement/team';
+    const email = 'alex@buyer.example';
+    const contact = {
+      countryCode: 'GB',
+      sourceUrl,
+      anchorUrl: 'https://buyer.example',
+      kind: 'PERSON_EMAIL',
+      name: 'Alex Smith',
+      role: 'Head of Procurement',
+      sourceExcerpt: 'Alex Smith Head of Procurement alex@buyer.example',
+      email,
+      checkedAt: now,
+      mx: 'FOUND',
+      authority: 'PURCHASING_HEAD',
+      tenure: 'CURRENT_DIRECTORY',
+    };
+    const signal = {
+      title: 'Pump supply',
+      buyer: 'Pump Works',
+      country: 'GB',
+      reportId: 'report',
+      stage: 'deadline',
+      websiteChecked: true,
+      buyerWebsite: 'https://buyer.example',
+      deadline: new Date(Date.now() + 864000000).toISOString().slice(0, 10),
+      checked: now.slice(0, 10),
+      note: '请复核原文',
+      url: 'https://buyer.example/bids',
+      details: [contact, { ...contact, name: 'Anne Miller', email: 'project@buyer.example', purpose: 'PROJECT_ONLY' }],
+    };
+    request.mockResolvedValue({ enabled: true, mailboxEnabled: true, items: [{ ...watch, signals: [signal] }] });
+    await render(true);
+    await click('复查一次');
+    const labels = [...el.querySelectorAll('label')];
+    expect(labels.find((l) => l.textContent?.includes(email))?.querySelector('input')?.checked).toBe(false);
+    expect(labels.some((l) => l.textContent?.includes('project@buyer.example'))).toBe(false);
     expect(writes()).toHaveLength(0);
   });
 

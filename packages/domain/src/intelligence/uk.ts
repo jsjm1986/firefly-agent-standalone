@@ -1,3 +1,4 @@
+import { buyerSite, procurementChecks } from './notice-review.js';
 import { z } from 'zod';
 import type { ProcurementFinding } from '@firefly/shared';
 import { checkMailDomains, quotedEmails, sharedMailbox } from '../research/procurement-research.js';
@@ -37,6 +38,7 @@ const release = z.object({
       roles: z.array(z.string()),
       address: z.object({ countryName: z.string().optional(), country: z.string().optional() }).optional(),
       contactPoint: point.nullish(),
+      details: z.object({ url: z.unknown() }).nullish().catch(undefined),
     }),
   ),
   tender: item.extend({
@@ -208,8 +210,12 @@ export async function inspectUK(
                   ? 'NOTICE'
                   : 'UNKNOWN';
       const sourceUrl = 'https://www.find-tender.service.gov.uk/Notice/' + id;
+      const site = buyerSite([party.details?.url]);
+      const reasons = procurementChecks(clean([tender.title, tender.description, match.sourceExcerpt].join(' ')));
+      const portal = portalOnly(row);
+      if (portal) reasons.push('公告限定平台沟通，请通过指定入口咨询');
       const findings =
-        stage === 'NOTICE' && party.contactPoint && !portalOnly(row) ? contacts(party.contactPoint, sourceUrl, checkedAt, deadline) : [];
+        stage === 'NOTICE' && party.contactPoint && !portal ? contacts(party.contactPoint, sourceUrl, checkedAt, deadline) : [];
       const notice: ProcurementNotice = {
         provider: 'UK',
         countryCode: 'GB',
@@ -220,6 +226,8 @@ export async function inspectUK(
         stage,
         title: clean(tender.title).slice(0, 200),
         buyerName: clean(buyer.name).slice(0, 240),
+        ...(site ? { buyerWebsite: site } : {}),
+        ...(reasons.length ? { reviewReasons: reasons } : {}),
         ...match,
         ...(deadline ? { submissionDeadline: deadline } : {}),
         ...(findings.length ? { projectContacts: findings } : {}),

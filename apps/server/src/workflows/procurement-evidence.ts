@@ -39,6 +39,7 @@ export async function approvedResearchTerms(repository: Repository, p: Principal
 }
 
 export type ProcurementReader = {
+  discoverSites?: import('@firefly/domain').SiteLookup;
   findPurchasers?: (domain: string) => Promise<{ rows: import('@firefly/shared').DirectoryContact[]; gaps: string[] }>;
   verifyMailbox?: (email: string) => Promise<import('@firefly/shared').MailboxCheck>;
   licensedFor?: (tenantId: string) => boolean;
@@ -49,7 +50,15 @@ export type ProcurementReader = {
     hsCode?: string;
     signal: AbortSignal;
   }): Promise<{ rows: import('@firefly/shared').PurchaseRecord[]; gaps: string[] }>;
+  inspectTraderHistory?(input: {
+    country: string;
+    hsCode: string;
+    company: string;
+    ukTraderId: string;
+    signal: AbortSignal;
+  }): Promise<{ rows: import('@firefly/shared').PurchaseRecord[]; gaps: string[] }>;
   inspectHistoricalBuyers?(input: {
+    traders?: { company: string; ukTraderId: string }[];
     country: string;
     product: string;
     keyword: string;
@@ -57,6 +66,7 @@ export type ProcurementReader = {
     signal: AbortSignal;
   }): Promise<{ rows: import('@firefly/shared').PurchaseRecord[]; gaps: string[] }>;
   inspectBuyerTransactions?(input: {
+    historyEnd?: string;
     country: string;
     company: string;
     companyId?: string;
@@ -74,6 +84,9 @@ export type ProcurementReader = {
 
 const storedNotice = z.object({
   provider: z.enum(['TED', 'PNCP', 'WORLD_BANK', 'COMPRAS_BR', 'VIETNAM', 'UK']),
+  buyerWebsite: z.string().optional(),
+  reviewReasons: z.array(z.string()).optional(),
+  deadlineKind: z.enum(['TENDER', 'REQUEST']).optional(),
   bidScope: z.enum(['DOMESTIC', 'INTERNATIONAL']).optional(),
   projectContacts: z.unknown().transform(readProcurementFindings).optional(),
   id: z.string().min(1),
@@ -100,7 +113,7 @@ export function reuseProcurementEvidence(saved: unknown, fresh: ProcurementNotic
   for (const item of Array.isArray(saved) ? saved : []) {
     const parsed = storedNotice.safeParse(item);
     if (!parsed.success || parsed.data.countryCode !== countryCode) continue;
-    const { buyerRegistration, submissionDeadline, ...notice } = parsed.data;
+    const { buyerRegistration, submissionDeadline, buyerWebsite, reviewReasons, deadlineKind, ...notice } = parsed.data;
     if (
       (['PNCP', 'COMPRAS_BR'].includes(notice.provider) && countryCode !== 'BR') ||
       (notice.provider === 'VIETNAM' && countryCode !== 'VN') ||
@@ -122,6 +135,9 @@ export function reuseProcurementEvidence(saved: unknown, fresh: ProcurementNotic
       bySource.set(notice.sourceUrl, {
         ...notice,
         ...deadline,
+        ...(buyerWebsite ? { buyerWebsite } : {}),
+        ...(reviewReasons?.length ? { reviewReasons } : {}),
+        ...(deadlineKind ? { deadlineKind } : {}),
         stage: procurementStage({ ...notice, ...deadline }),
         ...(buyerRegistration ? { buyerRegistration } : {}),
       });
@@ -352,8 +368,13 @@ export function procurementMarketEvidence(notices: ProcurementNotice[]): MarketE
           : notice.stage === 'CLOSED'
             ? '采购已截止'
             : '公开采购线索',
-      ...(notice.submissionDeadline ? [`截止 ${notice.submissionDeadline}`] : []),
-      notice.relevance === 'CATEGORY' ? '同类采购，具体产品待核实' : '原文明示该产品',
+      ...(notice.submissionDeadline ? [(notice.deadlineKind === 'REQUEST' ? '申请截止 ' : '截止 ') + notice.submissionDeadline] : []),
+      notice.relevance === 'CATEGORY'
+        ? '同类采购，具体产品待核实'
+        : notice.reviewReasons?.length
+          ? '关键词匹配，适配性待复核'
+          : '原文明示该产品',
+      ...(notice.reviewReasons ?? []),
       notice.buyerName,
     ]
       .filter(Boolean)
@@ -394,9 +415,12 @@ export function procurementBuyers(notices: ProcurementNotice[], product: string)
       profile: {
         businessSummary: '公开采购原文列出了该主体及相关产品。采购窗口、买方类型和合作条件待核对。',
         legalIdentity: { registeredName: buyerName, ...(buyerRegistration ? { registrationNumber: buyerRegistration } : {}) },
-        fitAnalysis: { matchedProducts: [product], gaps: ['核对采购规格、场景与当前进度'] },
+        fitAnalysis: {
+          matchedProducts: [product],
+          gaps: ['核对采购规格、场景与当前进度', ...new Set(rows.flatMap((row) => row.reviewReasons ?? []))],
+        },
         projectAndPurchaseSignals: rows.map((row) => ({
-          signal: row.sourceExcerpt,
+          signal: [row.sourceExcerpt, ...(row.reviewReasons ?? [])].join(' · '),
           signalType: row.stage === 'RESULT' ? 'HISTORICAL_AWARD' : row.stage === 'CLOSED' ? 'HISTORICAL_NOTICE' : 'PUBLIC_NOTICE',
           observedAt: row.publishedAt,
           sourceUrl: row.sourceUrl,

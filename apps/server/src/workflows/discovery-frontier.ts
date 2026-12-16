@@ -1,3 +1,4 @@
+import { marketBlocks } from './global-market-portfolio.js';
 /**
  * 全球三维非重复勘探图谱（DISCOVERY_FRONTIER）与宽网潜在客户候选池（PROSPECT_POOL）持久化服务：
  *
@@ -77,6 +78,7 @@ async function buildScopedPlanInput(
   const company = await repo.getCompany(p, companyId);
   if (!company) throw new AppError(404, 'COMPANY_NOT_FOUND', '企业不存在');
   const cc = input.countryCode.trim().toUpperCase();
+  if ((await marketBlocks(repo, p, companyId)).has(cc)) throw new AppError(409, 'MARKET_BLOCKED', '该国家已暂停或排除，请核对市场设置');
   const [aiSearchCtx, specListRes] = await Promise.all([
     buildMarketSearchAiContext(repo, p, companyId, {
       ...(input.productName ? { productName: input.productName } : {}),
@@ -400,6 +402,8 @@ export async function enrichFrontierPoolProspect(
   const frontierRec = frontierRows.find((r) => r.recordKey === frontierKey);
   if (!frontierRec) throw new AppError(404, 'FRONTIER_NOT_FOUND', '未找到对应的国家勘探图谱');
   const frontier = frontierRec.data as unknown as MarketDiscoveryFrontier;
+  if ((await marketBlocks(deps.repository, p, companyId)).has(frontier.countryCode))
+    throw new AppError(409, 'MARKET_BLOCKED', '该国家已暂停或排除，请核对市场设置');
 
   const idx = prospects.findIndex((item) => item.id === prospectId);
   if (idx < 0) throw new AppError(404, 'PROSPECT_NOT_FOUND', '候选池中未找到该企业');
@@ -454,6 +458,8 @@ export async function promoteFrontierPoolProspect(
   const frontierRec = frontierRows.find((r) => r.recordKey === frontierKey);
   if (!frontierRec) throw new AppError(404, 'FRONTIER_NOT_FOUND', '未找到对应的国家勘探图谱');
   const frontier = frontierRec.data as unknown as MarketDiscoveryFrontier;
+  if ((await marketBlocks(deps.repository, p, companyId)).has(frontier.countryCode))
+    throw new AppError(409, 'MARKET_BLOCKED', '该国家已暂停或排除，请核对市场设置');
 
   const idx = prospects.findIndex((item) => item.id === prospectId);
   if (idx < 0) throw new AppError(404, 'PROSPECT_NOT_FOUND', '候选池中未找到该企业');
@@ -514,7 +520,7 @@ export async function promoteFrontierPoolProspect(
     }
   }
 
-  // 若已核验出官网公开邮箱，直接落 EMAIL 渠道并将客户推进至 READY_FOR_OUTREACH，无缝衔接托管与开发信
+  // 公开地址只作线索，保留人工复核和其他待办。
   if (primaryEmail) {
     const reloaded = await deps.repository.getCustomer(p, created.customerId).catch(() => null);
     const contactId = reloaded?.contacts.find((c) => c.email?.toLowerCase() === primaryEmail.toLowerCase())?.id ?? null;
@@ -528,22 +534,8 @@ export async function promoteFrontierPoolProspect(
           scope: contactId ? 'CONTACT' : 'COMPANY',
           address: primaryEmail,
           displayName: target.aiBuyerCategory || target.legalName,
-          verificationStatus: target.mxVerified ? 'VERIFIED' : 'OPERATOR_CONFIRMED',
+          verificationStatus: 'UNVERIFIED',
           sourceUrl: target.sourceUrl,
-        })
-        .catch(() => undefined);
-    }
-    const tasks = await deps.repository.listCustomerTasks(p, created.customerId).catch(() => []);
-    for (const t of tasks) {
-      if (t.status === 'TODO') {
-        await deps.repository.decideCustomerTask(p, t.id, 'DONE').catch(() => undefined);
-      }
-    }
-    if (!reloaded || reloaded.status === 'VERIFYING') {
-      await deps.repository
-        .updateCustomer(p, created.customerId, {
-          status: 'READY_FOR_OUTREACH',
-          nextAction: target.aiOutreachAngle ? `发首封开发信（${target.aiOutreachAngle.slice(0, 48)}）` : '拟定首封开发信',
         })
         .catch(() => undefined);
     }

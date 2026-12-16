@@ -512,6 +512,7 @@ describe('真实使用场景 6 项核心修复回归测试', () => {
     expect(res.summary).toContain('待补充');
     const saved = await getPriceCatalog(repo, principal, company.id);
     expect(saved).toHaveLength(1);
+    expect(saved[0]).toMatchObject({ defaultMarginPct: '', loadingPort: '', paymentTerms: '', leadTime: '' });
     expect(saved[0]!.packagingConfirmed).toBe(false);
     expect(saved[0]!.packageGrossKg).toBe('');
     expect(saved[0]!.packageCbm).toBe('');
@@ -638,6 +639,20 @@ describe('真实使用场景 6 项核心修复回归测试', () => {
       } as never,
     };
 
+    const before = await repo.listQuoteVersions(principal.tenantId, company.id);
+    for (const goods of [
+      [{ description: '其他型号', quantity: 12, unitCost: 18, unit: 'pcs' }],
+      [
+        { description: 'API 608 Ball Valve DN50', quantity: 20 },
+        { description: '相似品', quantity: 20, unitCost: 88, unit: '箱' },
+      ],
+      [{ description: 'API 608 Ball Valve DN50', quantity: 20, unit: '箱' }],
+      [{ description: 'API 608 Ball Valve DN50', quantity: 1 }],
+    ])
+      await expect(quoteTool.execute(ctx, { customerName: 'Nordic Valve', term: 'EXW', goods })).rejects.toMatchObject({
+        code: 'QUOTE_TERMS_REQUIRED',
+      });
+    expect(await repo.listQuoteVersions(principal.tenantId, company.id)).toHaveLength(before.length);
     // 对话直接用扁平结构化参数创建正式 EXW 报价（自动读取底价表 100 USD / 20% 毛利 -> 单价 125，总价 2500.00 USD）
     const qRes = await quoteTool.execute(ctx, {
       customerName: 'Nordic Valve',

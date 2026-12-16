@@ -43,3 +43,7 @@ export * from './product-spec.js';
 export * from './ai-dossiers.js';
 export * from './buyer-intelligence.js';
 export * from './discovery-frontier.js';
+export { tradeAmountInWords } from './trade-amount.js';
+
+export * from './outreach-focus.js';
+export * from './digital-asset.js';

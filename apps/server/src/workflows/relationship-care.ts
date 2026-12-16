@@ -1,10 +1,11 @@
+import { reviewDate } from './response-strategy.js';
 import { createHash } from 'node:crypto';
 import { AppError, type Principal, type RelationshipReview, type ProcurementWatch, type SupplyTrace } from '@firefly/shared';
 import { contactPolicies, requestsNoContact } from '../db/contact-policy.js';
 import { confirmedOutreachChannel } from '../db/customer-verification.js';
 import type { Conversation, ConversationMessage, Customer, CustomerChannel, FollowUpPlan, Repository } from '../db/types.js';
 import { domainKey } from '../db/customer-intake.js';
-import { orderCycles } from './purchase-history.js';
+import { contractWindows, orderCycles } from './purchase-history.js';
 import { listTradeOrders } from '../routes/trade-orders.js';
 import { supplyView } from './supply-chain.js';
 import { conversationForWork } from './customer-queue.js';
@@ -50,18 +51,6 @@ function verifiedChannels(channels: CustomerChannel[]) {
 
 // Only an explicit, unambiguous return date counts. A quote deadline or a date
 // buried in a signature cannot become permission to resume contact.
-function returnDate(text: string) {
-  const own = text.split(/^\s*(?:>|On .+wrote:|From:|发件人[:：]|--\s*$)/im, 1)[0]!;
-  const match =
-    /(?:check back|reconnect|contact (?:us|me)|reach out|follow up|再联系|回访)(?:\s+(?:on|after))?\s*(\d{4}-\d\d-\d\d)\b|(?:请|等到|到)\s*(\d{4}-\d\d-\d\d)\s*(?:之后|后)?再联系/iu.exec(
-      own,
-    );
-  const value = match?.[1] ?? match?.[2];
-  if (!value || own.match(/\d{4}-\d\d-\d\d/g)?.length !== 1) return;
-  const time = Date.parse(value);
-  return Number.isFinite(time) && new Date(time).toISOString().startsWith(value) ? time : undefined;
-}
-
 // Only a newly published, still open request from this verified customer may interrupt a quiet period.
 export function latestPurchase(c: Customer, traces: SupplyTrace[], now: number) {
   const name = (s: string) =>
@@ -137,7 +126,7 @@ function decide(
   const incoming = recent.findLast((m) => m.direction === 'INBOUND');
   const feedback = responseStrategy(incoming);
   if (incoming && (requestsNoContact(incoming.originalText) || feedback?.action === 'check')) return null;
-  const explicit = incoming && returnDate(incoming.originalText);
+  const explicit = incoming && reviewDate(incoming.originalText, incoming.occurredAt);
   const registeredDelay =
     feedback?.action === 'wait' &&
     promise > sent &&
@@ -147,9 +136,12 @@ function decide(
   const agreed = Math.max(promise, explicit ?? 0);
   const review = (kind: Review['kind'], why: string, next: string, at: number): Review | null =>
     at <= now ? { kind, why, next, customerId: c.id, name: c.legalName, dueAt: new Date(at).toISOString() } : null;
-  if (inbound && (!['MANUAL_IMPORT', 'ZOHO_API_SYNC', 'IMAP_SYNC'].includes(last.origin) || conversation.state !== 'NEEDS_REPLY'))
+  if (
+    inbound &&
+    (!['MANUAL_IMPORT', 'ZOHO_API_SYNC', 'IMAP_SYNC', 'WHATSAPP_CLOUD'].includes(last.origin) || conversation.state !== 'NEEDS_REPLY')
+  )
     return null;
-  if (inbound && !explicit && !done && feedback?.action === 'reply' && now - sent <= 30 * day) {
+  if (inbound && !done && feedback?.action === 'reply' && now - sent <= 30 * day) {
     return review('REPLY', feedback.why, '复核最新来信。' + feedback.next, sent);
   }
   if (agreed > done && agreed >= sent) {
@@ -177,12 +169,13 @@ function decide(
       '先查看供应链追查中的原文，核对规格、当地准入和客户约定，不自动联系',
       signal.at,
     );
+  if (agreed > now) return null;
   const cycles = orders.filter((o) => o.customerId === c.id).map(({ product, cycle }) => ({ product, cycle }));
   for (const t of traces) {
     if (t.stale || t.country !== c.countryCode || !domainKey(c.domain)) continue;
     for (const row of t.candidates) {
       if (
-        !row.purchases?.cycle ||
+        !row.purchases ||
         !row.identityChecked ||
         row.priority === 'HOLD' ||
         row.review?.fit === 'HOLD' ||
@@ -191,7 +184,23 @@ function decide(
       )
         continue;
       if (row.review?.missing.some((gap) => /目标市场|本方产品|客户类型/.test(gap))) continue;
-      cycles.push({ product: t.product, cycle: row.purchases.cycle });
+      const renewal = contractWindows(
+        row.purchases.rows.filter(
+          (r) =>
+            r.country === t.country &&
+            r.buyer.toLowerCase().trim() === c.legalName.toLowerCase().trim() &&
+            (!r.buyerId || !row.companyId || r.buyerId === row.companyId),
+        ),
+        isoDay(now),
+      ).find((w) => w.due && Date.parse(w.at) > Math.max(sent, done));
+      if (renewal)
+        return review(
+          'CHECK',
+          '「' + t.product.slice(0, 100) + '」原合同列明 ' + renewal.end + ' 到期',
+          '核实合同是否延期或重新采购、当前采购负责人及上一轮沟通意向。仅安排内部复核',
+          Date.parse(renewal.at),
+        );
+      if (row.purchases.cycle) cycles.push({ product: t.product, cycle: row.purchases.cycle });
     }
   }
   const due = cycles
@@ -298,7 +307,12 @@ export async function reviewRelationships(
         .filter(
           (t) =>
             !t.stale &&
-            t.candidates.some((row) => row.purchases?.cycle || row.sourcing?.signals.some((s) => s.kind === 'RFQ' && s.published)),
+            t.candidates.some(
+              (row) =>
+                row.purchases?.cycle ||
+                row.purchases?.rows.some((r) => r.contractEnd) ||
+                row.sourcing?.signals.some((s) => s.kind === 'RFQ' && s.published),
+            ),
         )
     : [];
   const signals = await supplyView(repo, p, companyId, traces);
@@ -331,6 +345,8 @@ export async function reviewRelationships(
         channel.type !== last.channelType ||
         recent.some((m) => m.direction !== last.direction && Date.parse(m.occurredAt) === Date.parse(last.occurredAt)) ||
         !last.originalText.trim() ||
+        (last.origin === 'WHATSAPP_CLOUD' && (channel.type !== 'WHATSAPP' || !last.externalReference?.startsWith('wa:'))) ||
+        (last.origin === 'IMAP_SYNC' && (channel.type !== 'EMAIL' || !last.externalReference?.startsWith('imap:'))) ||
         (last.origin === 'ZOHO_API_SYNC' && (channel.type !== 'EMAIL' || !last.externalReference?.startsWith('zoho:')))
       )
         return [];
@@ -394,7 +410,7 @@ export async function reviewRelationships(
         return null;
       if (last.direction === 'OUTBOUND' && last.origin !== 'MANUAL_IMPORT') {
         if (
-          !['ZOHO_API', 'REPLY_EXECUTION', 'OUTREACH_EXECUTION'].includes(last.origin) ||
+          !['ZOHO_API', 'SMTP_API', 'REPLY_EXECUTION', 'OUTREACH_EXECUTION'].includes(last.origin) ||
           !all.some(
             (d) =>
               owned(d) &&
@@ -404,7 +420,10 @@ export async function reviewRelationships(
               Date.parse(d.executedAt) === Date.parse(last.occurredAt) &&
               !simulated.test(d.modelMode) &&
               !simulated.test(d.modelProvider) &&
-              d.localizedText === last.originalText,
+              (d.localizedText === last.originalText ||
+                (last.origin === 'SMTP_API' &&
+                  d.externalReference === last.externalReference &&
+                  last.originalText === 'Subject: ' + d.subject + '\n\n' + d.localizedText)),
           )
         )
           return null;

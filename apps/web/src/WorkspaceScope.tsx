@@ -1,8 +1,9 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { apiRequest } from './api/client';
 
-type Scope = { companies: { id: string; name: string }[]; role: string };
+type ResearchTask = { key: string; company: string; text: string; created: number };
+type Scope = { research?: MutableRefObject<ResearchTask | null>; companies: { id: string; name: string }[]; role: string };
 const Workspace = createContext<Scope>({ companies: [], role: '' });
 export const useWorkspace = () => useContext(Workspace);
 export function quotationUrl(companyId: string, versionId = '', extra: Record<string, string> = {}) {
@@ -22,6 +23,9 @@ export function WorkspaceScope({ children }: { children: ReactNode }) {
   const { pathname, search } = useLocation();
   const params = new URLSearchParams(search);
   const id = params.get('company');
+  // Keep the one-click task above the keyed company/chat subtree. It is
+  // intentionally absent from storage and is destroyed on logout.
+  const research = useRef<ResearchTask | null>(null);
   const [scope, setScope] = useState<Scope>();
   const [error, setError] = useState('');
   useEffect(() => {
@@ -66,7 +70,7 @@ export function WorkspaceScope({ children }: { children: ReactNode }) {
       </main>
     );
   return (
-    <Workspace.Provider key={pathname === '/' ? 'chat' : id} value={scope}>
+    <Workspace.Provider key={pathname === '/' ? 'chat' : id} value={{ ...scope, research }}>
       {children}
     </Workspace.Provider>
   );

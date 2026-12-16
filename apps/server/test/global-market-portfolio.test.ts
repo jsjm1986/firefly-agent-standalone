@@ -51,6 +51,17 @@ describe('全球目标市场组合（249 国开放 + AI 推荐 + 人工调整 + 
     companyId = comp.id;
   });
 
+  it('跨产品缓存隔离，软件服务不套用制造业推荐，历史勘探不能授权自动选国', async () => {
+    const comp = await repo.createCompany(owner, { legalName: '多业务测试企业', displayName: '多业务测试企业' });
+    const sw = await recommendCrossIndustryMarketsWithAi(repo, owner, comp.id, undefined, { productName: '财务软件' });
+    expect(sw.offeringMode).toBe('SOFTWARE_SERVICE');
+    expect(JSON.stringify(sw.recommendedMarkets)).not.toMatch(/整机|工厂|设备分销/);
+    const pv = await recommendCrossIndustryMarketsWithAi(repo, owner, comp.id, undefined, { productName: '光伏组件', cacheOnly: true });
+    expect(pv.productName).toBe('光伏组件');
+    await repo.updateWorkspaceRecord(owner, comp.id, 'DISCOVERY_FRONTIER', 'previous', { countryCode: 'DE', totalRounds: 1 });
+    expect(await pickNextCountryForAutopilotExplore(repo, owner, comp.id)).toBeNull();
+  });
+
   afterAll(async () => {
     await app?.close();
   });

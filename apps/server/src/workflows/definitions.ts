@@ -1,9 +1,11 @@
 import { responseStrategy } from './response-strategy.js';
+import { categoryMarkets } from './category-markets.js';
 import { relationshipMonitor } from './care-plan.js';
 import { supplyDiscoveryEvidence } from './supply-chain.js';
 import { procurementMonitor, watchedNotices } from './procurement-watch.js';
 import { reviewLead, reviewMarket, publicReview } from './source-review.js';
 import { contactPolicies } from '../db/contact-policy.js';
+import { leadTrails, saveTrails } from './purchase-trails.js';
 import { sourceDate } from '@firefly/domain';
 import { dailyBuyers, checkPlan } from './buyer-plan.js';
 import { domainKey as buyerDomain } from '../db/customer-intake.js';
@@ -1056,6 +1058,17 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
           };
         }
       }
+      const requestedHs = scopeText(input.scope?.['hsCode']);
+      const analysisSource = obj(obj(generated)['analysis']);
+      const unverified = [...(countriesInScope(loaded.scope as never) ?? [])].filter(
+        (country) =>
+          analysisSource['sourceStatus'] === 'TO_CONFIRM' ||
+          arr(analysisSource['priorityCountries']).some((r) => r['countryCode'] === country && r['evidenceStatus'] === 'TO_CONFIRM'),
+      );
+      const categories =
+        loaded.scope.hsCode === requestedHs && requestedHs && !loaded.scope.recheckSourcesOnly && unverified.length && !metaOverride
+          ? await ctx.step('verify-category-directories', () => categoryMarkets(deps.publicProcurement, requestedHs, unverified))
+          : [];
       const persisted = await ctx.step('validate-persist', async () => {
         const m = metaOverride ?? modelMeta(generated);
         const scope = (scopeFinal ?? obj(obj(generated)['scope'])) as Record<string, unknown>;
@@ -1087,7 +1100,38 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
               })),
           ];
         }
-        const rawEvidence = [...arr(obj(generated)['evidence']), ...procurementMarketEvidence(notices)];
+        // 外部模型不能自行赋予官方名录覆盖标记。
+        delete analysis['categoryMarkets'];
+        if (categories.length) {
+          analysis['categoryMarkets'] = categories;
+          const existing = arr(analysis['priorityCountries']);
+          const additional = categories.filter((c) => !strArr(analysis['publicProcurementMarkets']).includes(c.countryCode));
+          analysis['priorityCountries'] = [
+            ...existing.filter((row) => !additional.some((c) => c.countryCode === row['countryCode'])),
+            ...additional.map((c) => ({
+              ...existing.find((r) => r['countryCode'] === c.countryCode),
+              countryCode: c.countryCode,
+              countryNameZh: directory.find((d) => d.code === c.countryCode)?.name ?? c.countryCode,
+              evidenceStatus: 'IMPORT_CATEGORY',
+              rationale: c.claim,
+              importScale: '品类名录 ' + c.count + ' 个名称 · 需求待核',
+            })),
+          ];
+          analysis['limitations'] = combineSearchTerms(analysis['limitations'], [
+            '税号名录仅说明该品类曾有进口，不证明单个买方正在采购或产品完全匹配。',
+          ]);
+        }
+        const rawEvidence = [
+          ...arr(obj(generated)['evidence']),
+          ...procurementMarketEvidence(notices),
+          ...categories.map((c) => ({
+            ...c,
+            evidenceType: 'IMPORT_CATEGORY',
+            sourceTier: 'PRIMARY',
+            sourceExcerpt: c.sourceExcerpt,
+            confidence: 0.8,
+          })),
+        ] as Loose[];
         // 市场范围约束（对齐旧 market.js 语义）：证据无国家标记时是报告级/全球证据，必须保留；
         // 只有带 countryCode 且超出 scope 的证据才过滤。把空串当国家码再按白名单过滤会让
         // live/official 的全球证据在受限 scope 下全部丢失（evidence=[]）。
@@ -1828,6 +1872,36 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
           modelMode: m.modelMode,
           leads: leads as never,
         } as never);
+        if (m.modelMode === 'live' || m.modelMode === 'public-procurement') {
+          const product = scopeText(criteria['product']);
+          const today = new Date().toISOString().slice(0, 10);
+          const observations = [
+            ...leadTrails(result.leads, product, today),
+            ...notices
+              .filter(
+                (n) =>
+                  n.stage === 'NOTICE' &&
+                  n.submissionDeadline &&
+                  n.submissionDeadline > today &&
+                  result.leads.some(
+                    (l) => l.countryCode === n.countryCode && normalizedFactText(l.legalName) === normalizedFactText(n.buyerName),
+                  ),
+              )
+              .map((n) => ({
+                country: n.countryCode,
+                product,
+                buyer: n.buyerName,
+                ref: n.id,
+                kind: 'NOTICE',
+                date: n.checkedAt.slice(0, 10),
+                deadline: n.submissionDeadline,
+                detail: n.title.slice(0, 340),
+                url: n.sourceUrl,
+                domestic: n.bidScope === 'DOMESTIC',
+              })),
+          ];
+          if (observations.length) await saveTrails(repository, p, input.companyId, loaded.market.id, observations);
+        }
         await repository.appendAudit(p, {
           action: 'WORKFLOW_BUYER_DISCOVERY',
           entityType: 'discovery_job',

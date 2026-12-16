@@ -945,13 +945,17 @@ export class MemoryRepository implements Repository {
       const product = String(job.criteria['product'] ?? report.scope['product'] ?? '');
       if (productFilter && normalizedFactText(product) !== productFilter) continue;
       for (const lead of await this.listDiscoveryLeads(principal, job.id)) {
-        if (matches.has(lead.id) || (search.countryCode && lead.countryCode !== search.countryCode)) continue;
+        const matchKey = search.perProduct ? JSON.stringify([lead.id, normalizedFactText(product)]) : lead.id;
+        if (matches.has(matchKey) || (search.countryCode && lead.countryCode !== search.countryCode)) continue;
         if (query && !normalizedFactText(lead.legalName).includes(query) && !lead.domain?.toLowerCase().includes(domain)) continue;
-        matches.set(lead.id, { lead, reportId: job.marketAnalysisId, product, researchedAt: job.createdAt, modelMode: job.modelMode });
-        if (matches.size === search.limit) return [...matches.values()];
+        matches.set(matchKey, { lead, reportId: job.marketAnalysisId, product, researchedAt: job.createdAt, modelMode: job.modelMode });
+        if (!search.activeWithTotal && matches.size === search.limit + (search.offset ?? 0))
+          return [...matches.values()].slice(search.offset ?? 0);
       }
     }
-    return [...matches.values()];
+    const all = [...matches.values()].filter((m) => !search.activeWithTotal || m.lead.status !== 'REJECTED');
+    const start = search.offset ?? 0;
+    return all.slice(start, start + search.limit).map((m) => (search.activeWithTotal ? { ...m, total: all.length } : m));
   }
 
   async collectLeads(principal: Principal, companyId: string, leadIds: string[], origin: ResearchOrigin): Promise<CollectLeadsResult> {
@@ -1123,7 +1127,18 @@ export class MemoryRepository implements Repository {
         item.type === input.type &&
         item.address.toLowerCase() === input.address.toLowerCase(),
     );
-    if (existing) return existing;
+    if (existing) {
+      if (existing.verificationStatus !== 'UNVERIFIED' || input.verificationStatus === 'UNVERIFIED') return existing;
+      const confirmed = {
+        ...existing,
+        verificationStatus: input.verificationStatus,
+        sourceUrl: input.sourceUrl ?? existing.sourceUrl,
+        displayName: input.displayName,
+        updatedAt: now(),
+      };
+      this.customerChannels.set(existing.id, confirmed);
+      return confirmed;
+    }
     const timestamp = now();
     const channel: CustomerChannel = {
       id: randomUUID(),
@@ -1265,6 +1280,7 @@ export class MemoryRepository implements Repository {
       reviewedAt: status === 'REVIEWED' ? timestamp : draft.reviewedAt,
       copiedAt: status === 'COPIED' ? timestamp : draft.copiedAt,
       executedAt: status === 'EXECUTED' ? timestamp : draft.executedAt,
+      ...patch.reviewedContent,
       externalReference: patch.externalReference !== undefined ? patch.externalReference : draft.externalReference,
       executionNote: patch.executionNote !== undefined ? patch.executionNote : draft.executionNote,
       executionMode: patch.executionMode !== undefined ? patch.executionMode : draft.executionMode,
@@ -1532,6 +1548,7 @@ export class MemoryRepository implements Repository {
       reviewedAt: status === 'REVIEWED' ? timestamp : draft.reviewedAt,
       copiedAt: status === 'COPIED' ? timestamp : draft.copiedAt,
       executedAt: status === 'EXECUTED' ? timestamp : draft.executedAt,
+      ...patch.reviewedContent,
       externalReference: patch.externalReference !== undefined ? patch.externalReference : draft.externalReference,
       executionNote: patch.executionNote !== undefined ? patch.executionNote : draft.executionNote,
     };

@@ -368,11 +368,11 @@ function WelcomeTextForm({
         ) : null}
         <label>
           主营产品或服务
-          <input name="product" required minLength={2} maxLength={200} placeholder="例如：钢化玻璃绝缘子 U120B 或 工业循环水泵" />
+          <input name="product" required minLength={2} maxLength={200} placeholder="例如工业循环水泵、食品包装或多语言软件服务" />
         </label>
         <label>
           卖给谁用、解决什么问题（选填）
-          <textarea name="use" rows={2} maxLength={500} placeholder="例如：用于海外高压输电线路建设与电网运维" />
+          <textarea name="use" rows={2} maxLength={500} placeholder="例如帮助出口企业维护多语言产品目录" />
         </label>
         {problem ? <p role="alert">{problem}</p> : null}
         <div>

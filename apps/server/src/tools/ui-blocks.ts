@@ -869,7 +869,13 @@ export function marketAnalysisBlocks(analysis: MarketAnalysis, evidence: MarketE
       const row = rec(item);
       const score = num(row['score']);
       const amount = typeof row['amount'] === 'number' ? row['amount'] : undefined;
-      if (score === undefined && amount === undefined && row['evidenceStatus'] !== 'PUBLIC_PROCUREMENT') return null;
+      if (
+        score === undefined &&
+        amount === undefined &&
+        row['evidenceStatus'] !== 'PUBLIC_PROCUREMENT' &&
+        row['evidenceStatus'] !== 'IMPORT_CATEGORY'
+      )
+        return null;
       const growth = typeof row['change'] === 'number' ? row['change'] : undefined;
       return compact({
         countryCode: text(row['countryCode'])?.toUpperCase() ?? '—',
@@ -1037,7 +1043,14 @@ export function targetMarketSelectorBlock(
       const code = text(row['countryCode'])?.toUpperCase();
       const score = num(row['score']);
       const amount = typeof row['amount'] === 'number' ? row['amount'] : undefined;
-      if (!code || (score === undefined && amount === undefined && row['evidenceStatus'] !== 'PUBLIC_PROCUREMENT')) return null;
+      if (
+        !code ||
+        (score === undefined &&
+          amount === undefined &&
+          row['evidenceStatus'] !== 'PUBLIC_PROCUREMENT' &&
+          row['evidenceStatus'] !== 'IMPORT_CATEGORY')
+      )
+        return null;
       const target = savedByCode.get(code);
       return compact({
         countryCode: code,

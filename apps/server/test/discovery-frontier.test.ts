@@ -314,7 +314,9 @@ describe('全球三维非重复勘探图谱与潜在客户候选池', () => {
         { tenantId: user.principal.tenantId, userId: user.principal.userId, email: user.principal.email, role: 'OWNER' },
         companyId,
       );
-      expect(customers.some((c) => c.id === promoteBody.customerId)).toBe(true);
+      expect(customers.find((c) => c.id === promoteBody.customerId)?.status).toBe('VERIFYING');
+      const channels = await repository.listCustomerChannels({ ...user.principal, role: 'OWNER' }, promoteBody.customerId);
+      expect(channels.find((c) => c.address === 'einkauf@dormed.de')?.verificationStatus).toBe('UNVERIFIED');
 
       // 8) 永久排重（dismiss）→ 状态变为 DISMISSED 且域名留在 seenDomains
       const ksItem = b1.newProspects.find((p) => p.domain === 'ksmedizintechnik.de')!;

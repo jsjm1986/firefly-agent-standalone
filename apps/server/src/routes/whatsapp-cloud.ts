@@ -1,0 +1,349 @@
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { z } from 'zod';
+import { AppError, type Principal } from '@firefly/shared';
+import type { FastifyInstance } from 'fastify';
+import { authenticate, requireRole, writeRoles } from '../auth/index.js';
+import type { Repository } from '../db/types.js';
+import { assertContact, confirmedOutreachChannel } from '../db/customer-verification.js';
+import { dispatchOnce } from '../mail/dispatch-once.js';
+import type { ServerEnv } from '../env.js';
+
+const digits = z.string().regex(/^\d{1,30}$/);
+const account = z.object({
+  tenantId: z.string().uuid(),
+  companyId: z.string().uuid(),
+  userId: z.string().uuid(),
+  wabaId: digits,
+  phoneNumberId: digits,
+  displayPhone: z.string().regex(/^\+[1-9]\d{6,14}$/),
+  name: z.string().trim().min(1).max(80),
+  accessToken: z.string().trim().min(1),
+});
+type Route = z.infer<typeof account>;
+const config = z.object({
+  version: z.string().regex(/^v\d+\.\d+$/),
+  appSecret: z.string().min(16),
+  verifyToken: z.string().min(16),
+  routes: z.array(account).min(1),
+});
+function load(env: ServerEnv) {
+  if (!env.WHATSAPP_CLOUD_CONFIG) return;
+  try {
+    const cfg = config.parse(JSON.parse(env.WHATSAPP_CLOUD_CONFIG));
+    for (const key of ['phoneNumberId', 'displayPhone'] as const)
+      if (new Set(cfg.routes.map((r) => r[key])).size !== cfg.routes.length) throw Error();
+    return cfg;
+  } catch {
+    throw Error('WhatsApp Cloud 配置无效，请检查业务号、路由唯一性及凭据。');
+  }
+}
+const payload = z.object({
+  object: z.literal('whatsapp_business_account'),
+  entry: z.array(
+    z.object({
+      id: digits,
+      changes: z.array(
+        z.object({
+          field: z.string(),
+          value: z.object({
+            metadata: z.object({ phone_number_id: digits, display_phone_number: z.string().optional() }).optional(),
+            messages: z
+              .array(
+                z.object({
+                  from: digits,
+                  id: z.string().min(1).max(240),
+                  timestamp: z.string().regex(/^\d{10}$/),
+                  type: z.string(),
+                  text: z.object({ body: z.string().max(10000) }).optional(),
+                }),
+              )
+              .optional(),
+            statuses: z.array(z.object({ id: z.string(), status: z.string(), timestamp: z.string() })).optional(),
+          }),
+        }),
+      ),
+    }),
+  ),
+});
+const same = (a: string, b: string) => {
+  const x = Buffer.from(a);
+  const y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+};
+const phone = (s: string) => s.replace(/[^0-9]/g, '');
+const hash = (s: string) => createHash('sha256').update(s).digest('hex');
+const unavailable = () => new AppError(409, 'WHATSAPP_ROUTE', '未授权此业务号，仍可在站外沟通后登记。');
+const changed = () => new AppError(409, 'WHATSAPP_CONTEXT', '最新来信或号码已变化，请刷新后重新核对。');
+const params = z.object({ companyId: z.string().uuid(), customerId: z.string().uuid() });
+const incomingKey = (id: string, mid: string) => 'wa:' + id + ':' + mid;
+const waKind = 'DISPATCH';
+
+export function registerWhatsApp(app: FastifyInstance, repo: Repository, env: ServerEnv, requestGraph: typeof fetch = fetch) {
+  const cfg = load(env);
+  const routes = cfg?.routes ?? [];
+  const scoped = (p: Principal, companyId: string) => routes.filter((r) => r.tenantId === p.tenantId && r.companyId === companyId);
+  async function actor(r: Route) {
+    const scope: Principal = { tenantId: r.tenantId, userId: r.userId, role: 'OPERATOR', email: '' };
+    const member = (await repo.listTenantMembers(scope)).find(
+      (m) => m.id === r.userId && m.status === 'ACTIVE' && writeRoles.includes(m.role),
+    );
+    if (!member || !(await repo.getCompany(scope, r.companyId))) throw unavailable();
+    return { ...scope, email: member.email, role: member.role };
+  }
+  async function assign(p: Principal, companyId: string, data: { from: string; body: string; ref: string; at: string }) {
+    if ((await repo.existingMessageReferences(p, companyId, [data.ref])).size) return true;
+    const matches = (await repo.listCompanyChannels(p, companyId)).filter(
+      (c) => c.type === 'WHATSAPP' && phone(c.address) === data.from && confirmedOutreachChannel(c),
+    );
+    if (matches.length !== 1) return false;
+    const ch = matches[0]!;
+    const conversation = await repo.ensureConversation(p, companyId, ch.customerId);
+    await repo.createConversationMessage(p, {
+      companyId,
+      conversationId: conversation.id,
+      customerId: ch.customerId,
+      channelId: ch.id,
+      channelType: 'WHATSAPP',
+      direction: 'INBOUND',
+      origin: 'WHATSAPP_CLOUD',
+      originalText: data.body,
+      chineseText: data.body,
+      externalReference: data.ref,
+      occurredAt: data.at,
+    });
+    await repo.updateWorkspaceRecord(p, companyId, waKind, 'wa-origin:' + hash(data.ref), { sender: hash(data.from), channelId: ch.id });
+    await repo.appendAudit(p, {
+      action: 'whatsapp.received',
+      entityType: 'customer',
+      entityId: ch.customerId,
+      after: { companyId, reference: data.ref },
+    });
+    return true;
+  }
+  if (cfg)
+    app.register(async (server) => {
+      const url = '/api/v1/webhooks/whatsapp';
+      server.removeContentTypeParser('application/json');
+      server.addContentTypeParser('application/json', { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
+      server.get(url, { logLevel: 'silent' }, async (req, reply) => {
+        const query = req.query as Record<string, unknown>;
+        if (
+          query['hub.mode'] !== 'subscribe' ||
+          typeof query['hub.verify_token'] !== 'string' ||
+          !same(query['hub.verify_token'], cfg.verifyToken) ||
+          typeof query['hub.challenge'] !== 'string'
+        )
+          return reply.code(403).send();
+        return reply.type('text/plain').send(query['hub.challenge']);
+      });
+      server.post(url, { bodyLimit: 1024 * 1024, logLevel: 'silent' }, async (req, reply) => {
+        const raw = req.body;
+        if (
+          !Buffer.isBuffer(raw) ||
+          !same(String(req.headers['x-hub-signature-256'] ?? ''), 'sha256=' + createHmac('sha256', cfg.appSecret).update(raw).digest('hex'))
+        )
+          return reply.code(403).send();
+        let batch;
+        try {
+          batch = payload.parse(JSON.parse(raw.toString('utf8')));
+        } catch {
+          return reply.code(400).send();
+        }
+        for (const entry of batch.entry)
+          for (const change of entry.changes) {
+            const v = change.value;
+            if (change.field !== 'messages' || !v.metadata) continue;
+            const route = routes.find((r) => r.wabaId === entry.id && r.phoneNumberId === v.metadata!.phone_number_id);
+            if (!route || (v.metadata.display_phone_number && phone(v.metadata.display_phone_number) !== phone(route.displayPhone)))
+              continue;
+            const p = await actor(route);
+            const { companyId, phoneNumberId } = route;
+            for (const msg of v.messages ?? []) {
+              const ref = incomingKey(phoneNumberId, msg.id);
+              const at = new Date(Number(msg.timestamp) * 1000).toISOString();
+              if (Date.parse(at) > Date.now() + 60000) continue;
+              const data = { from: msg.from, body: msg.text?.body?.trim() || '[非文本消息，请在 WhatsApp 核对原件]', ref, at };
+              await repo.atomic(p, ref, async () => {
+                const key = 'wa-unmatched:' + hash(ref);
+                // 已待核实的来信只允许人工重新匹配，避免重放事件绕过归属核对。
+                if ((await repo.listWorkspaceRecords(p, companyId, waKind, key)).length) return;
+                if (!(await assign(p, companyId, data)))
+                  await repo.updateWorkspaceRecord(p, companyId, waKind, key, { ...data, phoneNumberId, state: 'UNMATCHED' });
+              });
+            }
+            for (const status of v.statuses ?? []) {
+              const ref = incomingKey(phoneNumberId, status.id);
+              if (!['sent', 'delivered', 'read', 'failed'].includes(status.status)) continue;
+              const key = 'wa-receipt:' + hash(ref);
+              await repo.atomic(p, key, async () => {
+                const old = (await repo.listWorkspaceRecords(p, companyId, waKind, key))[0]?.data;
+                if (
+                  old &&
+                  (Number(old['at']) > Number(status.timestamp) ||
+                    old['state'] === 'read' ||
+                    (old['state'] === 'delivered' && status.status === 'sent'))
+                )
+                  return;
+                await repo.updateWorkspaceRecord(p, companyId, waKind, key, { reference: ref, state: status.status, at: status.timestamp });
+              });
+            }
+          }
+        return { received: true };
+      });
+    });
+  const base = '/api/v1/companies/:companyId/whatsapp-cloud';
+  app.get(base, { preHandler: authenticate }, async (req) => {
+    const { companyId } = params.pick({ companyId: true }).parse(req.params);
+    if (!(await repo.getCompany(req.user, companyId))) throw new AppError(404, 'COMPANY_NOT_FOUND', '企业不存在');
+    const pending = await repo.listWorkspaceRecords(req.user, companyId, waKind, 'wa-unmatched:');
+    return {
+      accounts: scoped(req.user, companyId).map(({ name, phoneNumberId, displayPhone }) => ({ name, phoneNumberId, displayPhone })),
+      pending: pending
+        .filter((r) => r.data['state'] === 'UNMATCHED')
+        .map((r) => ({ key: r.recordKey, from: r.data['from'], phoneNumberId: r.data['phoneNumberId'], at: r.data['at'] })),
+    };
+  });
+  app.post(base + '/reconcile', { preHandler: requireRole(...writeRoles) }, async (req) => {
+    const { companyId } = params.pick({ companyId: true }).parse(req.params);
+    const { key } = z.object({ key: z.string().regex(/^wa-unmatched:[a-f0-9]{64}$/) }).parse(req.body);
+    const row = (await repo.listWorkspaceRecords(req.user, companyId, waKind, key))[0];
+    if (!row || !scoped(req.user, companyId).some((r) => r.phoneNumberId === row.data['phoneNumberId']))
+      throw new AppError(404, 'WA_UNKNOWN', '未找到来信');
+    const data = z.object({ ref: z.string(), from: digits, body: z.string(), at: z.string() }).parse(row.data);
+    return repo.atomic(req.user, data.ref, async () => {
+      if (!(await assign(req.user, companyId, data)))
+        throw new AppError(409, 'WA_AMBIGUOUS', '请将此号码核实并登记到唯一客户，再重新匹配。');
+      await repo.updateWorkspaceRecord(req.user, companyId, waKind, key, { ...row.data, body: '', state: 'MATCHED' });
+      return { matched: true };
+    });
+  });
+  const thread = base + '/:customerId';
+  async function session(p: Principal, companyId: string, customerId: string) {
+    const customer = await repo.getCustomer(p, customerId);
+    if (!customer || customer.companyId !== companyId) throw new AppError(404, 'CUSTOMER_NOT_FOUND', '客户不存在');
+    const conversation = await repo.getCustomerConversation(p, customerId);
+    if (!conversation) return {};
+    const latest = (await repo.listRecentConversationMessages(p, [conversation.id], 1)).get(conversation.id)?.messages.at(-1);
+    if (!latest || latest.origin !== 'WHATSAPP_CLOUD' || !latest.externalReference) return {};
+    const ref = latest.externalReference;
+    const route = scoped(p, companyId).find((r) => ref.startsWith('wa:' + r.phoneNumberId + ':'));
+    if (!route) return {};
+    const receipt =
+      latest.direction === 'OUTBOUND'
+        ? (await repo.listWorkspaceRecords(p, companyId, waKind, 'wa-receipt:' + hash(ref)))[0]?.data['state']
+        : undefined;
+    const ch = (await repo.listCustomerChannels(p, customerId)).find(
+      (c) => c.id === latest.channelId && c.type === 'WHATSAPP' && confirmedOutreachChannel(c),
+    );
+    const original =
+      latest.direction === 'INBOUND'
+        ? (await repo.listWorkspaceRecords(p, companyId, waKind, 'wa-origin:' + hash(ref)))[0]?.data
+        : undefined;
+    const to = ch && original?.['sender'] === hash(phone(ch.address)) && original['channelId'] === ch.id ? phone(ch.address) : undefined;
+    return { latest, route, receipt, customer, to };
+  }
+  app.get(thread, { preHandler: authenticate }, async (req) => {
+    const { companyId, customerId } = params.parse(req.params);
+    const { latest, route, receipt, to } = await session(req.user, companyId, customerId);
+    if (!latest || !route) return { available: false };
+    const expiresAt = Date.parse(latest.occurredAt) + 86400000;
+    return {
+      to,
+      available: !!to && latest.direction === 'INBOUND' && expiresAt > Date.now(),
+      expiresAt,
+      phoneNumberId: route.phoneNumberId,
+      displayPhone: route.displayPhone,
+      body: latest.originalText,
+      latestId: latest.id,
+      receipt,
+      direction: latest.direction,
+    };
+  });
+  app.post(thread + '/reply', { preHandler: requireRole(...writeRoles) }, async (req) => {
+    const { companyId, customerId } = params.parse(req.params);
+    const input = z
+      .object({
+        latestId: z.string().uuid(),
+        to: digits,
+        phoneNumberId: digits,
+        text: z.string().trim().min(1).max(4096),
+        confirmed: z.literal(true),
+      })
+      .strict()
+      .parse(req.body);
+    const p = req.user;
+    const { latest, route, customer, to: originalTo } = await session(p, companyId, customerId);
+    if (!cfg || !route || !latest || !customer) throw unavailable();
+    if (customer.domain?.endsWith('.invalid') || customer.profile['sourceType'] === 'EXERCISE')
+      throw new AppError(409, 'EXERCISE_CHANNEL', '演练客户不支持真实外发');
+    if (
+      input.to !== originalTo ||
+      latest.direction !== 'INBOUND' ||
+      latest.id !== input.latestId ||
+      input.phoneNumberId !== route.phoneNumberId
+    )
+      throw changed();
+    await actor(route);
+    return dispatchOnce(repo, p, companyId, customerId, ['whatsapp', latest.id, route.phoneNumberId], async () => {
+      const ch = await assertContact(repo, p, latest, 'reply');
+      const to = phone(ch.address);
+      if (
+        input.to !== to ||
+        ch.type !== 'WHATSAPP' ||
+        !/^\d{7,15}$/.test(to) ||
+        (await repo.listCompanyChannels(p, companyId)).filter(
+          (c) => c.type === 'WHATSAPP' && confirmedOutreachChannel(c) && phone(c.address) === to,
+        ).length !== 1
+      )
+        throw changed();
+      const current = await session(p, companyId, customerId);
+      if (current.latest?.id !== latest.id || current.to !== to) throw changed();
+      if (Date.parse(latest.occurredAt) + 86400000 <= Date.now())
+        throw new AppError(409, 'WA_WINDOW_CLOSED', '已超过 24 小时回复窗口，请核对可用模板。');
+      let mid: string;
+      try {
+        const response = await requestGraph('https://graph.facebook.com/' + cfg.version + '/' + route.phoneNumberId + '/messages', {
+          method: 'POST',
+          redirect: 'error',
+          headers: { authorization: 'Bearer ' + route.accessToken, 'content-type': 'application/json' },
+          signal: AbortSignal.timeout(15000),
+          body: JSON.stringify({
+            messaging_product: 'whatsapp',
+            to,
+            type: 'text',
+            text: { body: input.text },
+            context: { message_id: latest.externalReference!.slice(('wa:' + route.phoneNumberId + ':').length) },
+          }),
+        });
+        if (!response.ok && response.status >= 400 && response.status < 500 && response.status !== 408)
+          throw new AppError(409, 'WA_REJECTED', '官方通道拒绝请求，请检查授权、号码和回复窗口。');
+        if (!response.ok) throw new Error();
+        mid = z.object({ messages: z.array(z.object({ id: z.string().min(1) })).min(1) }).parse(await response.json()).messages[0]!.id;
+      } catch (e) {
+        if (e instanceof AppError) throw e;
+        throw new AppError(502, 'WA_UNCERTAIN', '尚未收到可靠回执，请核对业务号消息，切勿重复发送。');
+      }
+      const ref = incomingKey(route.phoneNumberId, mid);
+      await repo.createConversationMessage(p, {
+        companyId,
+        customerId,
+        channelId: ch.id,
+        conversationId: latest.conversationId,
+        channelType: 'WHATSAPP',
+        direction: 'OUTBOUND',
+        origin: 'WHATSAPP_CLOUD',
+        originalText: input.text,
+        chineseText: input.text,
+        externalReference: ref,
+        occurredAt: new Date(Math.max(Date.now(), Date.parse(latest.occurredAt) + 1)).toISOString(),
+      });
+      await repo.appendAudit(p, {
+        action: 'whatsapp.accepted',
+        entityId: customerId,
+        entityType: 'customer',
+        after: { companyId, phoneNumberId: route.phoneNumberId, reference: ref },
+      });
+      return { messageId: ref, accepted: true };
+    });
+  });
+}

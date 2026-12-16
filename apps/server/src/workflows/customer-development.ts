@@ -1,6 +1,8 @@
+import { marketBlocks } from './global-market-portfolio.js';
+import { companyKey } from './sales-decision.js';
 import { supplyView } from './supply-chain.js';
 import { qualifyProcurement } from './procurement-qualification.js';
-import { procurementStage, type ProcurementNotice } from '@firefly/domain';
+import { buyerSite, procurementStage, type ProcurementNotice } from '@firefly/domain';
 import {
   procurementProviders,
   readProcurementFindings,
@@ -43,11 +45,14 @@ export function noticeClue(n: ProcurementNotice, reportId: string, product: stri
   const state = procurementStage(n, today);
   const closed = ['CLOSED', 'RESULT', 'CANCELLED'].includes(state);
   // 只有日期，没有当地具体时刻的当日公告也需回到原文确认。
+  const site = buyerSite([n.buyerWebsite]);
+  const reviewReasons = scopeList(n.reviewReasons);
   const pending =
     n.provider !== 'VIETNAM' &&
     n.bidScope !== 'DOMESTIC' &&
     state === 'NOTICE' &&
     n.relevance === 'PRODUCT' &&
+    !reviewReasons.length &&
     validDay(deadline) &&
     deadline > today &&
     !!str(n.buyerName);
@@ -55,12 +60,17 @@ export function noticeClue(n: ProcurementNotice, reportId: string, product: stri
     ? '有截止日，请核对公告变更、当地时间和准入条件'
     : closed
       ? '历史、已截止或已撤销，可研究采购周期'
-      : n.relevance === 'CATEGORY'
-        ? '品类相近，产品和采购进度待核实'
-        : '采购进度或截止时间待核实';
+      : reviewReasons.length
+        ? '请先确认这些条件，再决定是否跟进'
+        : n.relevance === 'CATEGORY'
+          ? '品类相近，产品和采购进度待核实'
+          : '采购进度或截止时间待核实';
   return {
     provider: n.provider,
     noticeId: n.id,
+    ...(site ? { buyerWebsite: site } : {}),
+    ...(n.deadlineKind ? { deadlineKind: n.deadlineKind } : {}),
+    ...(reviewReasons.length ? { reviewReasons } : {}),
     ...(n.bidScope ? { bidScope: n.bidScope } : {}),
     pendingReview: !pending && state === 'NOTICE' && !!deadline && deadline > today,
     title: clean(n.title),
@@ -75,8 +85,11 @@ export function noticeClue(n: ProcurementNotice, reportId: string, product: stri
     deadline: validDay(deadline) ? deadline : '',
     excerpt: clean(n.sourceExcerpt, 260),
     note:
+      (reviewReasons.length ? reviewReasons.join('。') + '。' : '') +
       (n.provider === 'VIETNAM' ? '越南公告镜像，需核对官方原件。' : '') +
-      (n.bidScope === 'DOMESTIC' ? '国内招标，先核对当地投标资格和合作渠道。' : '') +
+      (n.bidScope === 'DOMESTIC'
+        ? '国内招标，先核对当地投标资格和合作渠道。查分项清单、供货品牌限制和本地投标商，开标后追踪正式结果。'
+        : '') +
       note,
     stage: pending ? 'deadline' : closed ? 'closed' : 'context',
   };
@@ -251,7 +264,7 @@ function decide(
   if (q.feedback)
     return {
       ...q.feedback,
-      due: q.feedback.action === 'reply' ? (conversation?.lastMessageAt ?? null) : null,
+      due: q.feedback.action === 'reply' ? (conversation?.lastMessageAt ?? null) : (q.feedback.dueAt ?? null),
       next: (q.feedback.action === 'reply' && drafts.some((d) => d.kind === 'reply') ? '先核对已有回复草稿。' : '') + q.feedback.next,
     };
   if (inbound)
@@ -261,6 +274,8 @@ function decide(
       next: drafts.some((d) => d.kind === 'reply') ? '对照最新来信复核已有回复' : '先解决客户上次提出的问题',
       due: conversation.lastMessageAt,
     };
+  if (q.salesDecision?.route === 'HOLD' || q.salesDecision?.route === 'NURTURE')
+    return { action: q.salesDecision.route === 'HOLD' ? 'check' : 'wait', why: q.salesDecision.reason, next: q.salesDecision.reason, due };
   if (future && (!lastMessage || c.status === 'NURTURING' || !due || Date.parse(due) > now))
     return { action: 'wait', why: '未到计划联系时间', next: c.nextAction || '复查上次约定和业务变化', due: c.nextActionAt };
   if (action.queue === 'FOLLOW') return { action: 'follow', why: '约定或内部任务到期，请先核对上次往来', next: action.text, due };
@@ -286,12 +301,13 @@ function decide(
 
 export async function customerDevelopment(repo: Repository, p: Principal, companyId: string): Promise<Development> {
   if (!(await repo.getCompany(p, companyId))) throw new AppError(404, 'COMPANY_NOT_FOUND', '本方企业不存在');
-  const [customers, queue, drafts, channels, market] = await Promise.all([
+  const [customers, queue, drafts, channels, market, blocked] = await Promise.all([
     repo.listCustomers(p, companyId),
     loadCustomerQueue(repo, p, companyId),
     repo.openDrafts(p, companyId),
     repo.listCompanyChannels(p, companyId),
     procurement(repo, p, companyId),
+    marketBlocks(repo, p, companyId),
   ]);
   const group = <T extends { customerId: string }>(list: T[]) => {
     const byId = new Map<string, T[]>();
@@ -304,9 +320,9 @@ export async function customerDevelopment(repo: Repository, p: Principal, compan
   };
   const byChannel = group(channels.filter(confirmedOutreachChannel));
   const byDraft = group(drafts);
-  const key = (country: string, name: string) => country + '|' + name.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+  const key = (country: string, name: string) => country + '|' + companyKey(name);
   const byBuyer = new Map<string, string[]>();
-  for (const n of market.signals.filter((n) => n.stage === 'deadline')) {
+  for (const n of market.signals.filter((n) => n.stage === 'deadline' && !blocked.has(n.country))) {
     const id = key(n.country, n.buyer);
     byBuyer.set(id, [...(byBuyer.get(id) ?? []), n.url]);
   }
@@ -350,7 +366,7 @@ export async function customerDevelopment(repo: Repository, p: Principal, compan
   for (const { data } of await repo.listWorkspaceRecords(p, companyId, 'TARGET_MARKET')) {
     const product = str(data['product']),
       code = str(data['countryCode']);
-    if (product && code && data['state'] === 'ACTIVE') {
+    if (product && code && !blocked.has(code) && data['state'] === 'ACTIVE') {
       if (!scopes.has(product)) scopes.set(product, new Set());
       scopes.get(product)!.add(code);
     }

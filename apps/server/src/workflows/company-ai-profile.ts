@@ -5,7 +5,8 @@
  * - 支持人工在线修订并按字段锁定（userEditedFields），重跑企业画像绝不覆盖；
  * - 提供「所见即 AI 所读」完整预览与紧凑喂模摘要。
  */
-import { AppError, type CompanyAiProfile, type CompanyAiProfilePatch, type Principal } from '@firefly/shared';
+import { profileBuyerGroups } from './profile-buyers.js';
+import { AppError, type BuyerRouteGroup, type CompanyAiProfile, type CompanyAiProfilePatch, type Principal } from '@firefly/shared';
 import type { Claim, Repository } from '../db/types.js';
 import { enterpriseBrief, enterpriseSource } from './enterprise-brief.js';
 import { researchState } from './business-state.js';
@@ -99,7 +100,7 @@ function deriveFromFacts(
   industry: string,
   products: string[],
   approvedFacts: Claim[],
-  hints: { buyers: string[]; boundaries: string[] },
+  hints: { boundaries: string[] },
   searchTerms: string[],
   memoryRules: string[],
 ): Omit<CompanyAiProfile, 'companyId' | 'version' | 'updatedAt' | 'userEditedFields' | 'aiPromptPreview'> {
@@ -143,7 +144,7 @@ function deriveFromFacts(
     aiIdentity,
     coreAdvantages,
     exportCapabilitySummary,
-    preferredBuyerSegments: uniqueStrings(hints.buyers, 10),
+    preferredBuyerSegments: [],
     excludedBuyerSegments: [],
     communicationBoundaries,
     forbiddenClaims,
@@ -156,6 +157,7 @@ export async function getCompanyAiProfile(
   principal: Principal,
   companyId: string,
 ): Promise<{
+  buyerGroups: BuyerRouteGroup[];
   contract: CompanyAiProfile;
   claims: Claim[];
   sourceTitles: Record<string, string>;
@@ -193,7 +195,7 @@ export async function getCompanyAiProfile(
     brief.company.industry ?? '',
     brief.products.map((p) => p.name),
     approvedBacked,
-    { buyers: brief.hints.buyers, boundaries: brief.hints.boundaries },
+    { boundaries: brief.hints.boundaries },
     authorizedTerms,
     memoryRules,
   );
@@ -227,6 +229,14 @@ export async function getCompanyAiProfile(
   };
 
   return {
+    buyerGroups: profileBuyerGroups(
+      state.profile?.profile ?? {},
+      brief.products.map((p) => p.name),
+      approvedBacked,
+      brief.company.industry ?? '',
+      merged.preferredBuyerSegments,
+      merged.excludedBuyerSegments,
+    ),
     contract: finalize(merged),
     claims: latestClaims,
     sourceTitles,

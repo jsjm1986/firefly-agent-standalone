@@ -50,6 +50,42 @@ async function seedReadyCustomer(repository: Repository, principal: Principal, c
 }
 
 describe('POST outreach-batches REST 端点', () => {
+  it('多联系人需显式选择，同一地址对应渠道必须一致，草稿记录沟通方向', async () => {
+    const { app, repository } = await createTestApp();
+    try {
+      const u = await registerUser(app);
+      const principal = principalOf(u);
+      const company = u.company;
+      await seedApprovedProfile(repository, principal, company.id);
+      const { customer } = await seedReadyCustomer(repository, principal, company.id);
+      const other = await repository.createCustomerChannel(principal, {
+        customerId: customer.id,
+        companyId: company.id,
+        type: 'EMAIL',
+        scope: 'COMPANY',
+        contactId: null,
+        displayName: '采购',
+        address: 'second@example.com',
+        sourceUrl: null,
+        verificationStatus: 'OPERATOR_CONFIRMED',
+      });
+      const send = (extra: Record<string, unknown>) =>
+        app.inject({
+          method: 'POST',
+          url: '/api/v1/companies/' + company.id + '/outreach-batches',
+          headers: auth(u.token),
+          payload: { customerIds: [customer.id], ...extra },
+        });
+      expect((await send({ channelStrategy: 'EMAIL' })).json().skipped[0].code).toBe('RECIPIENT_REQUIRED');
+      const channels = { [customer.id]: other.id };
+      expect((await send({ channels, channelStrategy: 'WHATSAPP' })).json().summary.generated).toBe(0);
+      const draft = (await send({ channels, channelStrategy: 'EMAIL', focus: ['样品或试用'] })).json().items[0].draft;
+      expect(draft.channelId).toBe(other.id);
+      expect(draft.rationale.join(' ')).toContain('样品或试用');
+    } finally {
+      await app.close();
+    }
+  });
   it('生成草稿批次：目标语言推断/批次摘要/幂等重生成；角色与租户隔离', async () => {
     const { app, repository } = await createTestApp();
     const user = await registerUser(app);

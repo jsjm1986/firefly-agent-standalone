@@ -414,20 +414,25 @@ function normalizeStoredPortfolio(raw: Record<string, unknown> | undefined): Glo
   };
 }
 
-/** 读取企业全球目标市场组合；若尚未显式保存，则优雅聚合旧 TARGET_MARKET 选定与已有勘探图谱作为初始视图（不隐式写库）。 */
-export async function getGlobalMarketPortfolio(repo: Repository, p: Principal, companyId: string): Promise<GlobalMarketPortfolio> {
-  const storedRecs = await repo
-    .listWorkspaceRecords(p, companyId, GLOBAL_MARKET_PORTFOLIO_KIND, GLOBAL_MARKET_PORTFOLIO_KEY)
-    .catch(() => []);
+/** 读取企业全球目标市场组合；若尚未显式保存，则优雅聚合已确认的旧 TARGET_MARKET作为初始视图（不隐式写库）。 */
+export async function storedPortfolio(repo: Repository, p: Principal, companyId: string) {
+  const storedRecs = await repo.listWorkspaceRecords(p, companyId, GLOBAL_MARKET_PORTFOLIO_KIND, GLOBAL_MARKET_PORTFOLIO_KEY);
   const exact = storedRecs.find((r) => r.recordKey === GLOBAL_MARKET_PORTFOLIO_KEY);
   const parsed = normalizeStoredPortfolio(exact?.data as Record<string, unknown> | undefined);
+  return parsed;
+}
+
+export async function marketBlocks(repo: Repository, p: Principal, companyId: string) {
+  const stored = await storedPortfolio(repo, p, companyId);
+  return new Set(stored?.entries.filter((e) => e.status !== 'ACTIVE').map((e) => e.countryCode));
+}
+
+export async function getGlobalMarketPortfolio(repo: Repository, p: Principal, companyId: string): Promise<GlobalMarketPortfolio> {
+  const parsed = await storedPortfolio(repo, p, companyId);
   if (parsed) return parsed;
 
-  // 兼容冷启动：聚合已确认的旧 TARGET_MARKET（ACTIVE/PAUSED）与已真实探索过的 DISCOVERY_FRONTIER
-  const [legacyTargets, frontiers] = await Promise.all([
-    repo.listWorkspaceRecords(p, companyId, 'TARGET_MARKET').catch(() => []),
-    repo.listWorkspaceRecords(p, companyId, 'DISCOVERY_FRONTIER').catch(() => []),
-  ]);
+  // 历史搜索并不代表用户批准了持续自动开发。
+  const legacyTargets = await repo.listWorkspaceRecords(p, companyId, 'TARGET_MARKET');
   const map = new Map<string, GlobalMarketPortfolioEntry>();
   for (const row of legacyTargets) {
     const cc = typeof row.data['countryCode'] === 'string' ? row.data['countryCode'].trim().toUpperCase() : '';
@@ -438,19 +443,6 @@ export async function getGlobalMarketPortfolio(repo: Repository, p: Principal, c
       priority: state === 'ACTIVE' ? 'HIGH' : 'MEDIUM',
       source: 'REPORT',
       addedAt: typeof row.data['confirmedAt'] === 'string' ? row.data['confirmedAt'] : row.createdAt,
-      updatedAt: row.updatedAt,
-    });
-    if (entry) map.set(cc, entry);
-  }
-  for (const row of frontiers) {
-    const cc = typeof row.data['countryCode'] === 'string' ? row.data['countryCode'].trim().toUpperCase() : '';
-    const rounds = typeof row.data['totalRounds'] === 'number' ? row.data['totalRounds'] : 0;
-    if (!cc || rounds <= 0 || map.has(cc)) continue;
-    const entry = makeEntry(cc, {
-      status: 'ACTIVE',
-      priority: 'MEDIUM',
-      source: 'USER',
-      addedAt: row.createdAt,
       updatedAt: row.updatedAt,
     });
     if (entry) map.set(cc, entry);
@@ -495,7 +487,7 @@ export async function updateGlobalMarketPortfolio(
     for (const item of items) {
       const cc = item.countryCode.toUpperCase();
       const existing = byCode.get(cc);
-      if (existing?.status === 'EXCLUDED') continue;
+      if (existing && existing.status !== 'ACTIVE') continue;
       if (existing) {
         existing.status = 'ACTIVE';
         if (typeof item.fitScore === 'number') existing.fitScore = Math.round(item.fitScore);
@@ -538,6 +530,7 @@ export async function updateGlobalMarketPortfolio(
     }
     for (const cc of codes) {
       const existing = byCode.get(cc);
+      if (existing?.status === 'EXCLUDED') continue;
       if (existing) {
         existing.status = 'ACTIVE';
         if (mutation.addPriority) existing.priority = mutation.addPriority;
@@ -566,7 +559,7 @@ export async function updateGlobalMarketPortfolio(
     unknownInputs.push(...unknown);
     for (const cc of codes) {
       const existing = byCode.get(cc);
-      if (existing) {
+      if (existing && existing.status !== 'EXCLUDED') {
         existing.status = 'PAUSED';
         existing.updatedAt = now;
         byCode.set(cc, existing);
@@ -581,6 +574,7 @@ export async function updateGlobalMarketPortfolio(
     unknownInputs.push(...unknown);
     for (const cc of codes) {
       const existing = byCode.get(cc);
+      if (existing?.status === 'EXCLUDED') continue;
       if (existing) {
         existing.status = 'ACTIVE';
         existing.updatedAt = now;
@@ -734,21 +728,11 @@ export async function syncReportSelectionToPortfolio(
   countryCodes: string[],
   state: 'ACTIVE' | 'PAUSED',
 ): Promise<void> {
-  if (!countryCodes.length) return;
-  const current = await getGlobalMarketPortfolio(repo, p, companyId);
-  const excluded = new Set(current.entries.filter((e) => e.status === 'EXCLUDED').map((e) => e.countryCode));
-  const eligible = countryCodes.map((c) => c.trim().toUpperCase()).filter((c) => c && c !== 'CN' && !excluded.has(c));
-  if (!eligible.length) return;
-  if (state === 'ACTIVE') {
-    await updateGlobalMarketPortfolio(repo, p, companyId, {
-      addCountries: eligible,
-      addSource: 'REPORT',
-    });
-  } else {
-    await updateGlobalMarketPortfolio(repo, p, companyId, {
-      pauseCountries: eligible,
-    });
-  }
+  // 暂停单个产品不改变其他产品的国家授权。
+  if (!countryCodes.length || state === 'PAUSED') return;
+  const blocked = await marketBlocks(repo, p, companyId);
+  const eligible = countryCodes.map((c) => c.trim().toUpperCase()).filter((c) => c && c !== 'CN' && !blocked.has(c));
+  if (eligible.length) await updateGlobalMarketPortfolio(repo, p, companyId, { addCountries: eligible, addSource: 'REPORT' });
 }
 
 /** 汇总各国已有的非重复勘探图谱进度，用于在市场组合卡片上直观展示每国深挖轮次与候选池规模。 */
@@ -882,21 +866,6 @@ export async function pickNextCountryForAutopilotExplore(
     };
   }
 
-  // 4. 清单为空且未开启全球滚动：兜底参考 AI 推荐中未被排除的首选国（兼容旧企业冷启动）
-  const oppRecs = await repo.listWorkspaceRecords(p, companyId, AI_MARKET_OPPORTUNITIES_KIND).catch(() => []);
-  const fallbackAi = oppRecs
-    .flatMap((r) => (Array.isArray(r.data['recommendedMarkets']) ? (r.data['recommendedMarkets'] as Array<{ countryCode?: string }>) : []))
-    .map((m) => (typeof m.countryCode === 'string' ? m.countryCode.trim().toUpperCase() : ''))
-    .find((cc) => cc && cc !== 'CN' && GEO_BY_CODE.has(cc) && !excludedSet.has(cc) && !pausedSet.has(cc));
-  if (fallbackAi) {
-    const place = GEO_BY_CODE.get(fallbackAi)!;
-    return {
-      countryCode: fallbackAi,
-      countryNameZh: place.name,
-      autoExpanded: false,
-      reason: `按 AI 优先推荐市场冷启动推进 ${place.name} 勘探`,
-    };
-  }
-
+  // 未授权的市场只供推荐。
   return null;
 }

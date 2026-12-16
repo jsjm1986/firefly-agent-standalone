@@ -10,7 +10,14 @@ export type EnterpriseBrief = {
   questions: Array<{ question: string; impact: string; status: string; threadId: string; runId: string; revisitAt: string }>;
   pendingCount: number;
   confirmedCount: number;
-  products: Array<{ name: string; confirmed: boolean; uses: string[]; ready: boolean; pending: number }>;
+  products: Array<{
+    name: string;
+    confirmed: boolean;
+    uses: string[];
+    ready: boolean;
+    pending: number;
+    readiness?: { research: boolean; matching: boolean; outreach: boolean; quotation: boolean; missing: string[]; next: string };
+  }>;
   markets: Array<{
     reportId: string;
     product: string;

@@ -1,3 +1,8 @@
+import { assessImports, assessBuyer } from './buyer-assessment.js';
+import { filterTrade, projectSuppliers } from './upstream.js';
+import { reviewProof } from './procurement-audit.js';
+import { linkedReply } from '../mail/thread-proof.js';
+import { linkBuyer } from './buyer-link.js';
 import { supplierOpportunity } from './supplier-opportunity.js';
 import { historyOf } from './purchase-history.js';
 import { z } from 'zod';
@@ -27,10 +32,11 @@ import type { WebsiteSourceFetcherLike } from '../routes/sources.js';
 import { contactPolicies } from '../db/contact-policy.js';
 import { domainKey } from '../db/customer-intake.js';
 import { buyerIdentity, discoveryFeedback } from './buyer-feedback.js';
+import { decisionChain } from './buyer-decision-chain.js';
 import { productInquiry, sourcingReview } from './sourcing-review.js';
-import { responseStrategy } from './response-strategy.js';
-import { applicableClaims, loadBusinessClaims } from '../db/profile-facts.js';
-import { profileReadiness } from './profile-readiness.js';
+import { isMailboxBounce, isSyncedMail, responseStrategy } from './response-strategy.js';
+import { loadBusinessClaims } from '../db/profile-facts.js';
+import { commercialEntry, sellerScope } from './commercial-entry.js';
 import { matchingTarget } from './market-selection.js';
 import { assessContactMail, inspectContactAssurance } from './contact-assurance.js';
 import { verifiedInbound } from './procurement-qualification.js';
@@ -239,10 +245,14 @@ export async function inspectCompany(
   c: SupplyCandidate,
   reader: WebsiteSourceFetcherLike,
   sites: Map<string, Promise<Awaited<ReturnType<typeof reviewPublicPages>>>>,
+  officialPages: string[] = [],
 ) {
   const country = c.country ?? t.country;
   const found = await repo.searchDiscoveryLeads(p, companyId, { query: c.company, countryCode: country, limit: 6 });
-  const urls = new Set(c.evidence.flatMap((l) => (l.website ? [l.website] : [])));
+  const urls = new Set([
+    ...officialPages.filter((u) => https.safeParse(u).success),
+    ...c.evidence.flatMap((l) => (l.website ? [l.website] : [])),
+  ]);
   for (const row of c.purchases?.rows ?? [])
     if (row.origin === 'PUBLIC' && row.website && https.safeParse(row.website).success) urls.add(row.website);
   for (const { lead, modelMode } of found) {
@@ -252,6 +262,7 @@ export async function inspectCompany(
       lead.countryCode !== country ||
       !same(lead.legalName, c.company) ||
       !lead.domain ||
+      lead.status === 'REJECTED' ||
       lead.profile['dataStatus'] === 'CURATED_DEMO'
     )
       continue;
@@ -273,7 +284,7 @@ export async function inspectCompany(
   }
   const domain = [...domains][0];
   if (!domain) return;
-  const key = [country, nameKey(c.company), domain].join('|');
+  const key = [country, nameKey(c.company), domain, ...[...urls].slice(0, 3)].join('|');
   if (!sites.has(key))
     sites.set(
       key,
@@ -290,16 +301,40 @@ export async function inspectCompany(
           confidence: 0.6,
           publishedAt: null,
         })),
-        { domain, legalName: c.company, countryCode: country, roles: [] },
+        { domain, legalName: c.company, countryCode: country, roles: [], useSitemap: true },
       ),
     );
-  const result = await sites.get(key)!;
+  let result = await sites.get(key)!;
+  // Only a terminal British company suffix may vary. Keep every geographic and legal qualifier.
+  const alias =
+    country === 'GB' && /\s(?:limited|ltd)\.?$/i.test(c.company)
+      ? c.company.replace(/\s(?:limited|ltd)\.?$/i, (m) => (/limited/i.test(m) ? ' Ltd' : ' Limited'))
+      : undefined;
+  let legal = c.company;
+  if (alias && !result.evidence.some((e) => e.evidenceType === 'ENTITY_IDENTITY' && e.verifiedAt)) {
+    legal = alias;
+    result = await reviewPublicPages(
+      reader,
+      [...urls].slice(0, 3).map((sourceUrl) => ({
+        sourceUrl,
+        sourceTitle: alias,
+        sourceExcerpt: alias,
+        claim: '复核企业主体',
+        evidenceType: 'ENTITY_IDENTITY',
+        countryCode: country,
+        sourceTier: 'PRIMARY' as const,
+        confidence: 0.6,
+        publishedAt: null,
+      })),
+      { domain, legalName: alias, countryCode: country, roles: [], useSitemap: true },
+    );
+  }
   const page = result.evidence.find(
     (e) =>
       e.evidenceType === 'ENTITY_IDENTITY' &&
       e.verifiedAt &&
       domainKey(e.sourceUrl) === domain &&
-      (' ' + nameKey(e.sourceExcerpt ?? '') + ' ').includes(' ' + nameKey(c.company) + ' '),
+      (' ' + nameKey(e.sourceExcerpt ?? '') + ' ').includes(' ' + nameKey(legal) + ' '),
   );
   if (!page) {
     t.gaps.push(c.company + ' · 未能从官网核对企业全称');
@@ -310,7 +345,10 @@ export async function inspectCompany(
   const official = result.findings.filter(
     (f) => domainKey(f.sourceUrl) === domain && domainKey(f.anchorUrl) === domain && !f.purpose && f.countryCode === country,
   );
-  c.findings = official.filter((f) => f.tenure !== 'HISTORICAL').slice(0, 12);
+  c.findings = official
+    .filter((f) => f.tenure !== 'HISTORICAL')
+    .sort((a, b) => Number(currentPurchasingHead(b)) - Number(currentPurchasingHead(a)))
+    .slice(0, 12);
   c.assurance = await inspectContactAssurance({ ...c, findings: official }, reader, AbortSignal.timeout(12000)).catch(() => {
     t.gaps.push(c.company + ' · 在职核对未完成');
     return [];
@@ -520,6 +558,8 @@ export async function traceSupply(
             !['TED', 'UK', 'PNCP', 'WORLD_BANK', 'COMPRAS_BR'].includes(n.provider ?? '') ||
             n.stage !== 'deadline' ||
             n.pendingReview ||
+            !!n.reviewReasons?.length ||
+            (n.buyerWebsite && c.website && domainKey(n.buyerWebsite) !== domainKey(c.website)) ||
             n.bidScope === 'DOMESTIC' ||
             !(n.deadline > today && age(n.checked, now) >= 0 && age(n.checked, now) <= 2) ||
             !https.safeParse(n.url).success
@@ -527,6 +567,7 @@ export async function traceSupply(
             continue;
           data.signals.push({
             origin: 'NOTICE',
+            buyerWebsite: n.websiteChecked ? n.buyerWebsite : undefined,
             kind: 'RFQ',
             scope: 'PRODUCT',
             url: n.url,
@@ -629,6 +670,30 @@ export async function supplyView(repo: Repository, p: Principal, companyId: stri
     inbox.map((r) => r.id),
     24,
   );
+  const emailOwners = new Map<string, Set<string>>();
+  const bounced = new Set<string>();
+  for (const conv of inbox)
+    for (const m of history.get(conv.id)?.messages ?? []) {
+      if (
+        m.tenantId === p.tenantId &&
+        m.companyId === companyId &&
+        m.channelType === 'EMAIL' &&
+        m.channelId &&
+        m.direction === 'INBOUND' &&
+        (isSyncedMail(m) || m.origin === 'MANUAL_IMPORT') &&
+        Date.parse(m.occurredAt) <= now &&
+        isMailboxBounce(m.originalText)
+      )
+        bounced.add(m.channelId);
+    }
+  const rejected = new Set<string>();
+  for (const ch of channels) {
+    if (ch.companyId !== companyId || ch.tenantId !== p.tenantId || ch.type !== 'EMAIL') continue;
+    const address = ch.address.trim().toLowerCase();
+    if (bounced.has(ch.id)) rejected.add(address);
+    if (!emailOwners.has(address)) emailOwners.set(address, new Set());
+    emailOwners.get(address)!.add(ch.customerId);
+  }
   const memo = new Map<string, Awaited<ReturnType<typeof discoveryFeedback>>>();
   const result = structuredClone(traces);
   for (const trace of result) {
@@ -646,10 +711,36 @@ export async function supplyView(repo: Repository, p: Principal, companyId: stri
       : await matchingTarget(repo, p, companyId, { reportId: trace.reportId, product: trace.product, countries: [trace.country] }).catch(
           () => null,
         );
-    const profile = profileReadiness(applicableClaims(facts, trace.product), trace.product);
+    const allowedSupplier = (name: string, website?: string) => {
+      const country = trace.country;
+      const id = buyerIdentity(country, name);
+      const site = domainKey(website);
+      if (rules.excludedBuyers.has(id) || rules.badContacts.has(id) || (site && rules.excludedDomains.has(site))) return false;
+      const accounts = scoped.filter(
+        (a) => a.countryCode === country && (same(a.legalName, name) || (site && domainKey(a.domain) === site)),
+      );
+      return (
+        accounts.length <= 1 &&
+        accounts.every(
+          (a) =>
+            !policies.blocked.has(a.id) &&
+            ['ACTIVE', 'READY_FOR_OUTREACH', 'NURTURING'].includes(a.status) &&
+            !rules.excludedDomains.has(domainKey(a.domain)) &&
+            (!site || !a.domain || domainKey(a.domain) === site) &&
+            !rules.strategy.some((s) => s.countryCode === country && s.excludeBuyerTypes.some((t) => buyerTypeMatches(a.buyerType, t))),
+        )
+      );
+    };
+    filterTrade(trace, now, allowedSupplier);
+    const offer = sellerScope(facts, trace.product, !!target);
     for (const c of trace.candidates) {
+      delete c.commercialEntry;
+      delete c.sourcingReview;
+      delete c.buyerLink;
+      delete c.decisionChain;
       const country = c.country ?? trace.country;
       const matches = scoped.filter((r) => r.countryCode === country && same(r.legalName, c.company));
+      c.priorConversation = matches.some((m) => inbox.some((i) => i.customerId === m.id && !!i.lastMessageAt));
       const crm = matches[0],
         domain = domainKey(c.website);
       if (historical && matches.length === 1) c.knownVia = 'CUSTOMER';
@@ -670,7 +761,7 @@ export async function supplyView(repo: Repository, p: Principal, companyId: stri
             (domain && domainKey(crm.domain) && domainKey(crm.domain) !== domain)));
       const ctx = {
         market: !!target,
-        ready: profile.hasProduct && profile.hasUse,
+        ready: offer.ready,
         directInquiry: false,
         customerFit: !target?.buyerSegments.length || (!!crm && target.buyerSegments.some((s) => buyerTypeMatches(crm.buyerType, s))),
       };
@@ -693,7 +784,27 @@ export async function supplyView(repo: Repository, p: Principal, companyId: stri
       );
       for (const r of c.directoryReviews ?? [])
         if (r.verification && !(age(r.verification.checkedAt, now) >= 0 && age(r.verification.checkedAt, now) <= 30)) delete r.verification;
+      for (const r of c.purchases?.rows ?? [])
+        if (
+          r.projectContact &&
+          (blocked ||
+            !c.identityChecked ||
+            !domain ||
+            r.origin !== 'PUBLIC' ||
+            r.kind !== 'CONTRACT' ||
+            r.country !== country ||
+            !same(r.buyer, c.company) ||
+            domainKey(r.website) !== domain ||
+            r.projectContact.email.split('@')[1] !== domain ||
+            r.projectContact.mx !== 'FOUND' ||
+            age(r.date, now) > 180 ||
+            age(r.lastObserved ?? '', now) > 7 ||
+            !r.lastObserved)
+        )
+          delete r.projectContact;
       if (blocked) {
+        delete c.upstream;
+        delete c.supplierResearch;
         c.next = expired
           ? '先复查公告和企业资料'
           : historical && c.priority === 'HOLD'
@@ -705,7 +816,16 @@ export async function supplyView(repo: Repository, p: Principal, companyId: stri
         c.review = sourcingReview(c, { ...ctx, holdReason: c.next }, now);
         delete c.directory;
         delete c.directoryReviews;
+        delete c.teamChecks;
         delete c.supplierPages;
+        delete c.researchRoutes;
+        delete c.registryOfficers;
+        delete c.companyDesk;
+        delete c.receiptSamples;
+        delete c.buyerDisclosures;
+        delete c.publicPreview;
+        delete c.researchStaff;
+        delete c.researchLiaisons;
         c.opportunity = supplierOpportunity(c, now);
         c.assurance = [];
         c.findings = [];
@@ -713,6 +833,8 @@ export async function supplyView(repo: Repository, p: Principal, companyId: stri
         continue;
       }
       let holdReason: string | undefined;
+      let confirmedAddress: string | undefined;
+      let replyEvidence: import('./buyer-proof.js').BuyerReply | undefined;
       if (crm && domain && c.identityChecked && domain === domainKey(crm.domain)) {
         const messages = inbox.filter((r) => r.customerId === crm.id).flatMap((r) => history.get(r.id)?.messages ?? []);
         c.assurance = assessContactMail(c, { customerId: crm.id, companyId, tenantId: p.tenantId, channels, messages }, now);
@@ -741,6 +863,8 @@ export async function supplyView(repo: Repository, p: Principal, companyId: stri
           const reply = verifiedInbound(ch, messages, now);
           if (!reply || reply.id !== latest?.id || holdReason) continue;
           c.replyConfirmed = true;
+          confirmedAddress = address;
+          replyEvidence = { address, product: trace.product, message: reply };
           ctx.directInquiry =
             age(reply.occurredAt, now) <= 30 &&
             !messages.some((m) => m.direction === 'OUTBOUND' && Date.parse(m.occurredAt) >= Date.parse(reply.occurredAt)) &&
@@ -768,8 +892,16 @@ export async function supplyView(repo: Repository, p: Principal, companyId: stri
       if (historical && c.review.fit === 'REVIEW' && c.review.demand !== 'CURRENT') c.review.next = c.next;
       c.next = c.review.next;
       if (c.review.fit === 'HOLD') {
+        for (const r of c.purchases?.rows ?? []) delete r.projectContact;
         delete c.supplierPages;
+        delete c.researchRoutes;
+        delete c.registryOfficers;
+        delete c.companyDesk;
+        delete c.publicPreview;
+        delete c.researchStaff;
+        delete c.researchLiaisons;
         delete c.directoryReviews;
+        delete c.teamChecks;
         delete c.directory;
         c.priority = 'HOLD';
         c.assurance = c.assurance?.map(({ email: _, ...a }) => a);
@@ -777,11 +909,104 @@ export async function supplyView(repo: Repository, p: Principal, companyId: stri
         for (const e of c.evidence) delete e.registry;
       }
       c.opportunity = supplierOpportunity(c, now);
+      c.buyerLink = linkBuyer(c, country, now, confirmedAddress);
+      const allowedAddress = (email: string) => {
+        const owners = emailOwners.get(email);
+        return (
+          !rejected.has(email) &&
+          (!owners || (owners.size === 1 && !!crm && owners.has(crm.id))) &&
+          !c.directoryReviews?.some((r) => r.email === email && (r.status === 'CONFLICT' || r.verification?.status === 'INVALID'))
+        );
+      };
+      c.findings = c.findings.filter(
+        (f) => !['COMPANY_EMAIL', 'PUBLIC_INBOX'].includes(f.kind) || !f.email || allowedAddress(f.email.trim().toLowerCase()),
+      );
+      if (c.buyerLink) {
+        for (const person of c.buyerLink.people) {
+          if (!person.email || allowedAddress(person.email)) continue;
+          delete person.email;
+          person.mail = 'RISK';
+          c.buyerLink.note = '存在退信、地址归属冲突或无效记录，请先复核';
+        }
+        if (!c.buyerLink.people.some((person) => person.mail === 'REPLIED')) c.buyerLink.contactable = false;
+        if (c.buyerLink.team) c.buyerLink.team = c.buyerLink.team.filter((m) => allowedAddress(m.email));
+      }
+      if (c.companyDesk && rules.excludedDomains.has(c.companyDesk.email.split('@')[1] ?? '')) delete c.companyDesk;
+      projectSuppliers(trace, c, now, allowedSupplier, (email, subject, source) => {
+        if (rejected.has(email) || email.split('@')[1] !== domainKey(source)) return false;
+        const owners = emailOwners.get(email);
+        if (!owners) return true;
+        return (
+          owners.size === 1 &&
+          scoped.some(
+            (a) => a.countryCode === country && owners.has(a.id) && same(a.legalName, subject) && domainKey(a.domain) === domainKey(source),
+          )
+        );
+      });
+      c.decisionChain = decisionChain(c, country, allowedAddress, now, replyEvidence);
+      // Verify only the exact address in the selected company's synchronized conversation.
+      const staff = [...(c.upstream ?? []).flatMap((g) => g.research.flatMap((s) => s.staff ?? [])), ...(c.decisionChain?.staff ?? [])];
+      for (const card of staff) {
+        delete card.receiptAt;
+        const email = card.email;
+        if (!email || !emailOwners.has(email)) continue;
+        const matching = channels.filter(
+          (ch) =>
+            ch.tenantId === p.tenantId && ch.companyId === companyId && ch.type === 'EMAIL' && ch.address.trim().toLowerCase() === email,
+        );
+        if (matching.length !== 1) {
+          delete card.email;
+          continue;
+        }
+        const ch = matching[0]!;
+        const msgs = inbox.filter((conv) => conv.customerId === ch.customerId).flatMap((conv) => history.get(conv.id)?.messages ?? []);
+        const reply = verifiedInbound(ch, msgs, now);
+        if (!reply) continue;
+        const advice = responseStrategy(reply);
+        if (advice && advice.action !== 'reply') {
+          delete card.email;
+          continue;
+        }
+        const link = await linkedReply(repo, p, companyId, email, reply, history.get(reply.conversationId)?.messages ?? [], now).catch(
+          () => undefined,
+        );
+        if (link?.recipientMatched) card.receiptAt = link.at;
+      }
+      if (replyEvidence && c.decisionChain && c.buyerLink?.people.some((a) => a.mail === 'REPLIED' && a.email === replyEvidence?.address)) {
+        const { message, address } = replyEvidence;
+        c.decisionChain.replyLink = await linkedReply(
+          repo,
+          p,
+          companyId,
+          address,
+          message,
+          history.get(message.conversationId)?.messages ?? [],
+          now,
+        ).catch(() => undefined);
+      }
+      if (c.buyerLink && c.decisionChain?.authority?.scope === 'DENIED') {
+        c.buyerLink.contactable = false;
+        c.buyerLink.note = '对方明确不负责最终审批，先核实实际签批人';
+      }
+      delete c.registryOfficers;
+      delete c.companyDesk;
+      reviewProof(c, trace.product, now, replyEvidence);
+      if (historical && c.priority !== 'HOLD') c.sourcingReview = assessBuyer(c.company, c, ctx.ready, now);
+      c.commercialEntry = commercialEntry(c, { ...offer, customerFit: ctx.customerFit }, now, trace.channelWindows);
+      delete c.receiptSamples;
+      delete c.buyerDisclosures;
+      delete c.publicPreview;
+      delete c.researchStaff;
+      delete c.researchLiaisons;
+      delete c.researchRoutes;
+      if (c.teamChecks)
+        c.teamChecks = c.teamChecks.filter((m) => c.buyerLink?.team?.some((person) => person.verification === m.verification));
       if (c.opportunity && ['ALTERNATE', 'RENEWAL'].includes(c.opportunity.stage) && c.review.fit === 'REVIEW') {
         c.next = c.opportunity.next;
         c.review.next = c.next;
       }
     }
+    assessImports(trace, offer.ready, now);
     const contactRank = (row: SupplyCandidate) =>
       row.review?.fit === 'REPLIED'
         ? 4
@@ -792,12 +1017,27 @@ export async function supplyView(repo: Repository, p: Principal, companyId: stri
             : row.findings.some((f) => currentPurchasingHead(f))
               ? 1
               : 0;
+    // Break ties only within the same research stage. No lead changes stage or gains contact rights.
+    const researchRank = (c: SupplyCandidate) =>
+      c.commercialEntry?.kind === 'INQUIRY'
+        ? 4
+        : c.commercialEntry?.kind === 'AWARD'
+          ? 3
+          : c.commercialEntry?.kind === 'BID'
+            ? (c.commercialEntry.projects ?? 0) > 1 || c.purchases?.rows.length
+              ? 2
+              : 1
+            : 0;
+    const activity = (c: SupplyCandidate) => c.decisionChain?.activity.find((a) => a.related)?.months.length ?? 0;
     trace.candidates.sort(
       (a, b) =>
         Number(a.priority === 'HOLD') - Number(b.priority === 'HOLD') ||
+        Number(!!b.buyerLink?.contactable) - Number(!!a.buyerLink?.contactable) ||
         Number(contactRank(b) >= 3) - Number(contactRank(a) >= 3) ||
         byPriority(a) - byPriority(b) ||
-        contactRank(b) - contactRank(a),
+        contactRank(b) - contactRank(a) ||
+        researchRank(b) - researchRank(a) ||
+        activity(b) - activity(a),
     );
   }
   return result;

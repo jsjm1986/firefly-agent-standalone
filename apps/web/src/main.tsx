@@ -23,6 +23,7 @@ import './styles/pages.css';
 import './styles/autopilot.css';
 import './styles/assessment.css';
 import './styles/mail-center.css';
+import './workbench/bench.css';
 
 function readInvitation(): string | null {
   return new URLSearchParams(window.location.hash.slice(1)).get('invite') || null;

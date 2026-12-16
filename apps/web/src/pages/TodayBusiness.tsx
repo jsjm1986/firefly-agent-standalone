@@ -248,7 +248,7 @@ function DevelopmentBrief({ companyId, refreshKey, canWrite }: { companyId: stri
           </summary>
           {summary && (
             <p>
-              产品匹配且未截止 {summary.open} 条，其中有项目邮箱 {summary.withProjectEmail} 条，有官网采购负责人 {summary.withHead}{' '}
+              产品词匹配且截止日在未来 {summary.open} 条，其中有项目邮箱 {summary.withProjectEmail} 条，有官网采购负责人 {summary.withHead}{' '}
               条，匹配负责人近期来信 {summary.withHeadReply} 条。
             </p>
           )}

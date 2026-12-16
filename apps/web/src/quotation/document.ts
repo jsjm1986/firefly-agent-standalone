@@ -55,12 +55,12 @@ export function buildDocumentHtml(doc: TradeDocument, version: QuoteVersionSnaps
     list('Seller', sellerName),
     list('Buyer', customerName),
     list('Order reference', doc.orderRef),
-    list('Shipment', doc.shipmentRef),
+    list(q.term === 'SERVICE' ? 'Delivery' : 'Shipment', doc.shipmentRef),
     table,
     packing
       ? list('Packages', doc.packages) + list('Shipping marks', doc.marks) + list('Net / gross kg', `${doc.netKg} / ${doc.grossKg}`)
       : list('Total', `${q.currency} ${asString(doc.shipmentTotal ?? version.result?.computedTotal)}`),
-    list('Incoterms® 2020', `${q.term} ${namedPlace}`),
+    q.term === 'SERVICE' ? list('Service Delivery', namedPlace) : list('Incoterms® 2020', `${q.term} ${namedPlace}`),
     type === 'QUOTATION' ? list('Valid until', q.validUntil) : '',
     !packing ? list('Payment terms', q.conditions?.payment) + list('Lead time', q.conditions?.leadTime) : '',
     type === 'PI' ? list('Payment instructions', doc.bank) : '',
@@ -101,7 +101,7 @@ export function emptyDocumentForm(): DocumentFormData {
 /** 返回首条校验错误消息（中文，与服务端文案一致），通过时返回空串。 */
 export function validateDocumentForm(data: DocumentFormData): string {
   if (['INVOICE', 'PACKING', 'CONTRACT'].includes(data.type) && !data.orderRef.trim()) return '请先填写真实订单或双方确认记录';
-  if (['INVOICE', 'PACKING'].includes(data.type) && !data.shipmentRef.trim()) return '请填写本批出运依据';
+  if (['INVOICE', 'PACKING'].includes(data.type) && !data.shipmentRef.trim()) return '请填写本批交付依据';
   if (
     data.type === 'PACKING' &&
     (!data.marks.trim() ||

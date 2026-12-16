@@ -3,12 +3,14 @@
  *
  * 彻底摆脱「穷举行业正则字典 + 5 套固定切片模板」的局限，将「谁对本企业产品有真实潜在需求」交给 AI 基于完整企业画像与产品动态推导：
  * 1. assembleCompanyDiscoveryDossier：汇总企业画像事实、能力评估护栏、价目表、长期记忆、AI 作业契约与产品说明书；
- * 2. generateAiDemandBlueprint：零行业预设，针对任意「企业画像 × 产品 × 目标国家」推导 3–5 类下游需求买方画像、原生语种检索切片与同行排除规则；
+ * 2. generateAiDemandBlueprint：零行业预设，针对任意「企业画像 × 产品 × 目标国家」推导多类下游需求买方画像、原生语种检索切片与同行排除规则；
  * 3. qualifyProspectsWithAi：宽网搜回候选后 2–4 秒批量语义研判（自动拦截同行竞争对手、上游供应商与无关企业，为每家合格买方输出需求依据与切入抓手）；
  * 4. deepQualifyProspectWebsiteWithAi：Stage-2 深度验真抓取官网全文后，由 AI 二次核实真实业务需求与具体切入点；
  * 5. proposeAdaptiveNextSlicesWithAi：按本轮真实命中与拦截反馈，动态生成下一轮更精准的垂直切口；
  * 6. recommendCrossIndustryMarketsWithAi：不强依赖海关 HS 统计，直接按企业画像与产品推荐最易出单的 3–5 个目标国家与买方画像。
  */
+import { normalizedFactText } from '../db/profile-facts.js';
+import { isProductFact } from './profile-readiness.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import {
@@ -128,16 +130,21 @@ export async function assembleCompanyDiscoveryDossier(
 
   // 在全部产品说明书中精确/模糊查找；未传产品名时优先选第一份已编译的主营产品说明书
   const matchedSpec = reqProdNorm
-    ? (allSpecs.find(
+    ? (allSpecs.find((s) => normalizedFactText(s.productName) === normalizedFactText(reqProdNorm)) ??
+      allSpecs.find(
         (s) => s.productName.trim().toLowerCase().includes(reqProdNorm) || reqProdNorm.includes(s.productName.trim().toLowerCase()),
-      ) ?? null)
+      ) ??
+      null)
     : (aiSearchCtx?.productSpec ?? allSpecs[0] ?? null);
 
-  const productOnlyClaims = state.facts.filter((f) => f.category === 'PRODUCT');
+  const productOnlyClaims = state.facts.filter(isProductFact);
   const reqMatchesKnownClaim = Boolean(
     reqProdNorm &&
       productOnlyClaims.some(
-        (f) => f.claimText.trim().toLowerCase().includes(reqProdNorm) || reqProdNorm.includes(f.claimText.trim().toLowerCase()),
+        (f) =>
+          f.product?.trim().toLowerCase() === reqProdNorm ||
+          f.claimText.trim().toLowerCase().includes(reqProdNorm) ||
+          reqProdNorm.includes(f.claimText.trim().toLowerCase()),
       ),
   );
 
@@ -158,10 +165,17 @@ export async function assembleCompanyDiscoveryDossier(
   const resolvedProduct =
     opts?.productName?.trim() ||
     matchedSpec?.productName ||
+    productOnlyClaims[0]?.product ||
     productOnlyClaims[0]?.claimText?.replace(/^主营产品[：:]\s*/, '').slice(0, 80) ||
     companyName;
 
-  const offeringMode: ProductOfferingMode = opts?.offeringMode ?? (specMatches && spec ? spec.offeringMode : 'STANDARD_GOODS');
+  const offeringMode: ProductOfferingMode =
+    opts?.offeringMode ??
+    (specMatches && spec
+      ? spec.offeringMode
+      : /软件|云服务|咨询服务|运维服务|开发服务|外包服务|培训服务|\b(?:saas|software|consulting|cloud services?)\b/i.test(resolvedProduct)
+        ? 'SOFTWARE_SERVICE'
+        : 'STANDARD_GOODS');
 
   const industryLabel =
     opts?.industryLabel?.trim() ||
@@ -169,7 +183,22 @@ export async function assembleCompanyDiscoveryDossier(
     (!isCustomOverrideProduct ? companyIndustry : '') ||
     'B2B 跨行业供给';
 
-  const relevantClaims = isCustomOverrideProduct ? [] : state.facts.filter((f) => !f.sensitive).slice(0, 22);
+  const hypotheses = isCustomOverrideProduct
+    ? []
+    : (companyProfileRes?.buyerGroups?.find((g) => g.ready && normalizedFactText(g.product) === normalizedFactText(resolvedProduct))
+        ?.rows ?? []);
+  const relevantClaims = isCustomOverrideProduct
+    ? []
+    : state.facts
+        .filter(
+          (f) =>
+            !f.sensitive &&
+            (f.product
+              ? normalizedFactText(f.product) === normalizedFactText(resolvedProduct)
+              : !/buyer|customer|客户|买方/i.test(f.category) ||
+                normalizedFactText(f.claimText).includes(normalizedFactText(resolvedProduct))),
+        )
+        .slice(0, 22);
 
   const certifications = cleanStrings(
     relevantClaims
@@ -191,7 +220,7 @@ export async function assembleCompanyDiscoveryDossier(
 
   const matchedCatalog = isCustomOverrideProduct
     ? undefined
-    : (catalog.find((c) => c.productName.toLowerCase().includes(resolvedProduct.toLowerCase())) ?? catalog[0]);
+    : catalog.find((c) => c.productName.trim().toLowerCase() === resolvedProduct.trim().toLowerCase());
 
   const moqAndPricingHint = matchedCatalog
     ? `出厂参考：${matchedCatalog.currency} ${matchedCatalog.exwUnitPrice}/${matchedCatalog.unit}，MOQ ${matchedCatalog.moq}，交期 ${matchedCatalog.leadTime}，付款 ${matchedCatalog.paymentTerms}`
@@ -199,9 +228,10 @@ export async function assembleCompanyDiscoveryDossier(
 
   const assessmentHint = !isCustomOverrideProduct && assessmentDir ? formatAssessmentDirectivesCompact(assessmentDir) : '';
 
+  const buyerRoles = specMatches ? (aiSearchCtx?.targetBuyerRoles ?? []) : [];
   const preferredBuyerSegments = cleanStrings(
     [
-      ...(specMatches ? (aiSearchCtx?.targetBuyerRoles ?? []) : []),
+      ...(spec?.userEditedFields?.includes('buyerIcp') ? spec.buyerIcp.targetBuyerRoles : []),
       ...(!isCustomOverrideProduct ? (companyProfileRes?.contract.preferredBuyerSegments ?? []) : []),
     ],
     10,
@@ -242,8 +272,13 @@ export async function assembleCompanyDiscoveryDossier(
       : '【已有资质与认证】资料中尚未标注特定国际认证（切勿假设已持证，应优先匹配对应门槛买方或标明准入前置条件）',
     `【商业与产能口径】${moqAndPricingHint}`,
     assessmentHint ? `【企业外贸就绪度】${assessmentHint}` : '',
+    buyerRoles.length ? '【产品与市场建议角色，需核实】' + buyerRoles.join('、') : '',
     preferredBuyerSegments.length ? `【企业偏好买方】${preferredBuyerSegments.join('、')}` : '',
     excludedBuyerSegments.length ? `【明确排除对象】${excludedBuyerSegments.join('、')}` : '',
+    hypotheses.length
+      ? '【潜在客户方向，仅供验证。按路径分开研究，不视作已确认客户或企业偏好。仅 BUYER 可作为直接买家假设】' +
+        JSON.stringify(hypotheses.slice(0, 16).map((r) => [r.priority, r.channel, r.relationship, r.targets, r.cooperation]))
+      : '',
     relevantClaims.length
       ? `【企业画像核心事实】\n${relevantClaims
           .slice(0, 14)
@@ -260,6 +295,8 @@ export async function assembleCompanyDiscoveryDossier(
         productName: resolvedProduct.toLowerCase(),
         offeringMode,
         industryLabel: industryLabel.toLowerCase(),
+        buyerRoles,
+        hypotheses,
         claims: relevantClaims.map((f) => f.claimText).slice(0, 12),
         preferredBuyerSegments,
         excludedBuyerSegments,
@@ -319,7 +356,7 @@ const blueprintResponseSchema = z.object({
       }),
     )
     .min(2)
-    .transform((arr) => arr.slice(0, 5)),
+    .transform((arr) => arr.slice(0, 12)),
   applicationNiches: z
     .array(
       z.object({
@@ -362,7 +399,7 @@ export async function generateAiDemandBlueprint(
 
   const systemPrompt = [
     '你是顶级全球 B2B 产业链需求分析师与海外精准获客专家。你服务的企业可能来自任意冷门、细分或新兴行业，绝不套用任何固定行业模板。',
-    '请严格基于「本企业完整画像、能力体量、已有资质与具体产品」，站在【目标国家真实下游需求方】的视角推理：到底哪 3–5 类企业对这款产品有真实采购需求？',
+    '请严格基于「本企业完整画像、能力体量、已有资质与具体产品」，站在【目标国家真实下游需求方】的视角推理：哪些企业可能采购？覆盖不同采购路径，条件允许时列出 6–12 类，细分品类按实际收窄，避免凑数。剔除企业明确排除的客群，区分会签单的买方和只影响选型的机构。',
     '核心纪律：',
     '1. 【严格区分买家与同行】：我们的客户是「使用、配套集成、工程采购、或本地进口分销」该产品的下游企业，绝对不是在目标国或中国生产同类产品的竞争对手制造商，也不是上游原材料供应商！',
     '2. 【体量与资质匹配】：结合我方产能、MOQ、认证情况合理锁定买家档次（例如暂无大牌认证/小批量快反时优先区域进口商、中小集成商、独立品牌商或维保替换渠道，不要盲目只盯国家电网或顶级巨头）。',
@@ -777,107 +814,118 @@ function fallbackMarketRecommendations(dossier: CompanyDiscoveryDossier): AiMark
     complianceWatchouts: string[];
     estimatedCycle: string;
   }> =
-    mode === 'ENGINEERING_PROJECT'
-      ? [
-          {
-            code: 'MY',
-            fitScore: 84,
-            entryDifficulty: 'EASY',
-            whyThisMarket: '基建与工业升级活跃，英语沟通顺畅，对高性价比中国工程配套接受度高。',
-            idealBuyerTypes: ['本地 EPC 总包商', '机电工程分包商', '区域工业设备库存代理'],
-            firstOrderStrategy: '避开漫长国家业主入库期，优先切入已中标二线 EPC 与本地机电分包采购。',
-            complianceWatchouts: ['确认当地行业技术规范与业主准入清单（AVL）要求'],
-            estimatedCycle: '2–3 个月',
-          },
-          {
-            code: 'SA',
-            fitScore: 81,
-            entryDifficulty: 'MEDIUM',
-            whyThisMarket: '大型基建与产业园区持续扩建，采购预算充足，偏好整套交付与稳定交期。',
-            idealBuyerTypes: ['中东工程总包商', '本地代理贸易商', '工业园运维承包商'],
-            firstOrderStrategy: '绑定当地有业主准入资质的工程代理共同投标或做备件替换切入。',
-            complianceWatchouts: ['注意 SASO / SABER 清关合规与付款保函条款'],
-            estimatedCycle: '3–5 个月',
-          },
-          {
-            code: 'BR',
-            fitScore: 76,
-            entryDifficulty: 'MEDIUM',
-            whyThisMarket: '南美体量最大的工程与工业市场，对具备稳定产能和成本优势的海外工厂需求旺盛。',
-            idealBuyerTypes: ['本地工业进口商', '区域工程集成商', '设备维保服务商'],
-            firstOrderStrategy: '先找具备自主清关与本地仓储能力的专业进口代理合作试单。',
-            complianceWatchouts: ['核算巴西进口综合税负与本地认证要求'],
-            estimatedCycle: '3–6 个月',
-          },
-        ]
-      : mode === 'CONSUMER_GOODS'
+    mode === 'SOFTWARE_SERVICE'
+      ? ['SG', 'GB', 'AU'].map((code) => ({
+          code,
+          fitScore: 50,
+          entryDifficulty: 'MEDIUM' as const,
+          whyThisMarket: '待验证的英语服务市场，需先核对本地需求、语言支持和服务覆盖。',
+          idealBuyerTypes: ['企业业务部门', '信息化负责人', '本地实施与咨询伙伴'],
+          firstOrderStrategy: '先确认业务场景、预算和决策人，再提供试用或小范围试点。',
+          complianceWatchouts: ['确认数据处理、部署区域和服务协议要求'],
+          estimatedCycle: '待确认',
+        }))
+      : mode === 'ENGINEERING_PROJECT'
         ? [
             {
-              code: 'JP',
-              fitScore: 83,
-              entryDifficulty: 'MEDIUM',
-              whyThisMarket: '细分消费与 OEM 代工需求成熟，复购稳定，重视品质稳定性与小批量柔单能力。',
-              idealBuyerTypes: ['专业品类进口商社', '独立品牌贴牌方', '连锁渠道供应链采购'],
-              firstOrderStrategy: '突出打样速度、品控溯源与小 MOQ 定制优势，切入垂直品牌与专业商社。',
-              complianceWatchouts: ['核对食品/消费品进口检疫与日文标签规范'],
-              estimatedCycle: '2–4 个月',
-            },
-            {
               code: 'MY',
-              fitScore: 82,
+              fitScore: 84,
               entryDifficulty: 'EASY',
-              whyThisMarket: '东南亚商贸枢纽，华商与英语渠道丰富，试单门槛低且便于辐射周边东盟市场。',
-              idealBuyerTypes: ['区域进口分销商', '连锁零售采购商', '本地自有品牌方'],
-              firstOrderStrategy: '用现货组合或低起订量试销装快速拿下首批分销试单。',
-              complianceWatchouts: ['注意目标渠道是否要求清真（Halal）或本地注册'],
-              estimatedCycle: '1–2 个月',
+              whyThisMarket: '基建与工业升级活跃，英语沟通顺畅，对高性价比中国工程配套接受度高。',
+              idealBuyerTypes: ['本地 EPC 总包商', '机电工程分包商', '区域工业设备库存代理'],
+              firstOrderStrategy: '避开漫长国家业主入库期，优先切入已中标二线 EPC 与本地机电分包采购。',
+              complianceWatchouts: ['确认当地行业技术规范与业主准入清单（AVL）要求'],
+              estimatedCycle: '2–3 个月',
             },
             {
-              code: 'DE',
-              fitScore: 78,
-              entryDifficulty: 'HARD',
-              whyThisMarket: '欧洲最大消费与渠道中心，客单价和品牌溢价高，适合作为中长期高毛利阵地。',
-              idealBuyerTypes: ['德国专业品类进口商', '欧洲独立垂直品牌商', '连锁专业零售买手'],
-              firstOrderStrategy: '准备完整英文/德文成分检测与合规说明，主打差异化与环保包装卖点。',
-              complianceWatchouts: ['需提前核实欧盟包装法 EPR 及对应品类安全标准'],
+              code: 'SA',
+              fitScore: 81,
+              entryDifficulty: 'MEDIUM',
+              whyThisMarket: '大型基建与产业园区持续扩建，采购预算充足，偏好整套交付与稳定交期。',
+              idealBuyerTypes: ['中东工程总包商', '本地代理贸易商', '工业园运维承包商'],
+              firstOrderStrategy: '绑定当地有业主准入资质的工程代理共同投标或做备件替换切入。',
+              complianceWatchouts: ['注意 SASO / SABER 清关合规与付款保函条款'],
+              estimatedCycle: '3–5 个月',
+            },
+            {
+              code: 'BR',
+              fitScore: 76,
+              entryDifficulty: 'MEDIUM',
+              whyThisMarket: '南美体量最大的工程与工业市场，对具备稳定产能和成本优势的海外工厂需求旺盛。',
+              idealBuyerTypes: ['本地工业进口商', '区域工程集成商', '设备维保服务商'],
+              firstOrderStrategy: '先找具备自主清关与本地仓储能力的专业进口代理合作试单。',
+              complianceWatchouts: ['核算巴西进口综合税负与本地认证要求'],
               estimatedCycle: '3–6 个月',
             },
           ]
-        : [
-            {
-              code: 'DE',
-              fitScore: 85,
-              entryDifficulty: 'MEDIUM',
-              whyThisMarket: '欧洲制造业与工业分销核心，下游整机厂与专业渠道密集，重视工艺稳定性与交期履约。',
-              idealBuyerTypes: ['德国专业工业分销商', '下游设备整机/OEM 厂', '本地系统集成商'],
-              firstOrderStrategy: '直接主打核心参数对标、快速打样与本地备件替代优势，优先触达腰部 Fachhändler 与集成商。',
-              complianceWatchouts: ['确认欧盟 CE/RoHS/REACH 等基础准入资料是否齐备'],
-              estimatedCycle: '2–4 个月',
-            },
-            {
-              code: 'MY',
-              fitScore: 83,
-              entryDifficulty: 'EASY',
-              whyThisMarket: '东盟制造与区域转口中心，英语商业环境成熟、准入友好，非常适合快速验证首单。',
-              idealBuyerTypes: ['本地授权设备经销商', '工业制造终端工厂', '区域系统集成与维保商'],
-              firstOrderStrategy: '提供清晰英文选型资料与快速交付承诺，直接切入当地二线分销商与外资工厂采购。',
-              complianceWatchouts: ['按具体品类核查是否涉及 SIRIM 或特种设备许可'],
-              estimatedCycle: '1–3 个月',
-            },
-            {
-              code: 'MX',
-              fitScore: 79,
-              entryDifficulty: 'MEDIUM',
-              whyThisMarket: '北美近岸制造中心，工业配套与设备采购持续扩张，对高性价比中国工业供应链需求强劲。',
-              idealBuyerTypes: ['蒙特雷/巴希奥制造配套厂', '本地工业品进口分销商', '产线系统集成商'],
-              firstOrderStrategy: '聚焦新莱昂、瓜纳华托等制造集群，提供西/英双语选型与明确交期方案。',
-              complianceWatchouts: ['核查 NOM 认证适用性及美墨供应链原产地要求'],
-              estimatedCycle: '2–4 个月',
-            },
-          ];
+        : mode === 'CONSUMER_GOODS'
+          ? [
+              {
+                code: 'JP',
+                fitScore: 83,
+                entryDifficulty: 'MEDIUM',
+                whyThisMarket: '细分消费与 OEM 代工需求成熟，复购稳定，重视品质稳定性与小批量柔单能力。',
+                idealBuyerTypes: ['专业品类进口商社', '独立品牌贴牌方', '连锁渠道供应链采购'],
+                firstOrderStrategy: '突出打样速度、品控溯源与小 MOQ 定制优势，切入垂直品牌与专业商社。',
+                complianceWatchouts: ['核对食品/消费品进口检疫与日文标签规范'],
+                estimatedCycle: '2–4 个月',
+              },
+              {
+                code: 'MY',
+                fitScore: 82,
+                entryDifficulty: 'EASY',
+                whyThisMarket: '东南亚商贸枢纽，华商与英语渠道丰富，试单门槛低且便于辐射周边东盟市场。',
+                idealBuyerTypes: ['区域进口分销商', '连锁零售采购商', '本地自有品牌方'],
+                firstOrderStrategy: '用现货组合或低起订量试销装快速拿下首批分销试单。',
+                complianceWatchouts: ['注意目标渠道是否要求清真（Halal）或本地注册'],
+                estimatedCycle: '1–2 个月',
+              },
+              {
+                code: 'DE',
+                fitScore: 78,
+                entryDifficulty: 'HARD',
+                whyThisMarket: '欧洲最大消费与渠道中心，客单价和品牌溢价高，适合作为中长期高毛利阵地。',
+                idealBuyerTypes: ['德国专业品类进口商', '欧洲独立垂直品牌商', '连锁专业零售买手'],
+                firstOrderStrategy: '准备完整英文/德文成分检测与合规说明，主打差异化与环保包装卖点。',
+                complianceWatchouts: ['需提前核实欧盟包装法 EPR 及对应品类安全标准'],
+                estimatedCycle: '3–6 个月',
+              },
+            ]
+          : [
+              {
+                code: 'DE',
+                fitScore: 85,
+                entryDifficulty: 'MEDIUM',
+                whyThisMarket: '欧洲制造业与工业分销核心，下游整机厂与专业渠道密集，重视工艺稳定性与交期履约。',
+                idealBuyerTypes: ['德国专业工业分销商', '下游设备整机/OEM 厂', '本地系统集成商'],
+                firstOrderStrategy: '直接主打核心参数对标、快速打样与本地备件替代优势，优先触达腰部 Fachhändler 与集成商。',
+                complianceWatchouts: ['确认欧盟 CE/RoHS/REACH 等基础准入资料是否齐备'],
+                estimatedCycle: '2–4 个月',
+              },
+              {
+                code: 'MY',
+                fitScore: 83,
+                entryDifficulty: 'EASY',
+                whyThisMarket: '东盟制造与区域转口中心，英语商业环境成熟、准入友好，非常适合快速验证首单。',
+                idealBuyerTypes: ['本地授权设备经销商', '工业制造终端工厂', '区域系统集成与维保商'],
+                firstOrderStrategy: '提供清晰英文选型资料与快速交付承诺，直接切入当地二线分销商与外资工厂采购。',
+                complianceWatchouts: ['按具体品类核查是否涉及 SIRIM 或特种设备许可'],
+                estimatedCycle: '1–3 个月',
+              },
+              {
+                code: 'MX',
+                fitScore: 79,
+                entryDifficulty: 'MEDIUM',
+                whyThisMarket: '北美近岸制造中心，工业配套与设备采购持续扩张，对高性价比中国工业供应链需求强劲。',
+                idealBuyerTypes: ['蒙特雷/巴希奥制造配套厂', '本地工业品进口分销商', '产线系统集成商'],
+                firstOrderStrategy: '聚焦新莱昂、瓜纳华托等制造集群，提供西/英双语选型与明确交期方案。',
+                complianceWatchouts: ['核查 NOM 认证适用性及美墨供应链原产地要求'],
+                estimatedCycle: '2–4 个月',
+              },
+            ];
 
   return {
-    companySummary: `${dossier.companyName} · ${dossier.productName}（${dossier.industryLabel}）：优先从准入友好与下游需求密集的 3 个重点市场切入。`,
+    companySummary: `${dossier.companyName} · ${dossier.productName}（${dossier.industryLabel}）：以下为待调研的候选市场，尚未核实实际订单或采购需求。`,
     productName: dossier.productName,
     offeringMode: dossier.offeringMode,
     industryLabel: dossier.industryLabel,
@@ -951,13 +999,15 @@ export async function recommendCrossIndustryMarketsWithAi(
   if (!opts?.forceRefresh) {
     const existing = await repo.listWorkspaceRecords(p, companyId, AI_MARKET_OPPORTUNITIES_KIND).catch(() => []);
     const exact = existing.find((r) => r.recordKey === recordKey)?.data as unknown as AiMarketOpportunityRecommendation | undefined;
-    const hit = exact ?? (existing[0]?.data as unknown as AiMarketOpportunityRecommendation | undefined);
+    const hit = exact;
     if (
       hit &&
+      hit.productName?.toLowerCase() === dossier.productName.toLowerCase() &&
+      hit.profileFingerprint === dossier.profileFingerprint &&
+      hit.offeringMode === dossier.offeringMode &&
       Array.isArray(hit.recommendedMarkets) &&
       hit.recommendedMarkets.length >= 2 &&
-      (opts?.cacheOnly ||
-        (hit.profileFingerprint === dossier.profileFingerprint && (hit.generatedBy === 'AI' || !isRealChatProvider(chatProvider))))
+      (opts?.cacheOnly || hit.generatedBy === 'AI' || !isRealChatProvider(chatProvider))
     ) {
       const cleaned = filterOutExcluded(hit);
       if (cleaned.recommendedMarkets.length >= 2 || opts?.cacheOnly) {

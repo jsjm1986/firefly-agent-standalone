@@ -1,18 +1,23 @@
+import { channelWindows } from './commercial-entry.js';
+import { inspectUpstream, upstreamSource, upstreamChanges } from './upstream.js';
+import { marketBlocks } from './global-market-portfolio.js';
+import { bindTeamChecks, connectNoticePeople } from './buyer-link.js';
 import { buyerTimeline } from './buyer-timeline.js';
-import { readBuyerHistory, groupBuyers, historyDiff, checkBuyerSites } from './historical-buyers.js';
+import { attachProjectHistory, buyerSiteInput, readBuyerHistory, groupBuyers, historyDiff, checkBuyerSites } from './historical-buyers.js';
 import { reviewDirectory } from './directory-review.js';
 import { lookupDomains, eligibleAddresses, verifyAddresses } from './mailbox-check.js';
 import { customsSnapshot, purchaseSource, traceTransactions, type PurchaseSource } from './purchase-history.js';
 import type { ProcurementReader } from './procurement-evidence.js';
 import { chainSource, traceSupply, supplyView, supplyDiff } from './supply-chain.js';
 import type { AwardReader, ModelGateway } from '@firefly/domain';
-import { refreshPurchasingTeams } from './procurement-qualification.js';
+import { refreshPurchasingTeams, noticeVerificationScope, attachNoticeChecks } from './procurement-qualification.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { defineWorkflow, StepRetriesExhaustedError } from '@firefly/durable';
 import {
   AppError,
   eligibleDomains,
+  noticeAddresses,
   procurementProviders,
   readProcurementFindings,
   type Principal,
@@ -31,9 +36,13 @@ import { buildMarketSearchAiContext } from './ai-execution-context.js';
 
 const kind = 'PROCUREMENT_WATCH';
 type Stored = ProcurementWatch & {
+  seenHistory?: string[];
+  siteQueue?: import('./historical-buyers.js').SiteQueue;
   buyerMemory?: import('@firefly/shared').BuyerMemory[];
   directoryDomains?: string[];
   verifyEmails?: string[];
+  upstreamSources?: z.infer<typeof upstreamSource>[];
+  buyerSites?: z.infer<typeof buyerSiteInput>[];
   purchaseSources?: PurchaseSource[];
   chainSources?: z.infer<typeof chainSource>[];
   activation: string;
@@ -53,9 +62,13 @@ type Lookup = (
 const changed = () => new AppError(409, 'WATCH_CHANGED', '监测进度已变化，请刷新后重新确认。');
 const missing = () => new AppError(404, 'WATCH_NOT_FOUND', '当前企业没有这项可跟踪的采购研究。');
 const view = ({
+  seenHistory: _seenHistory,
+  siteQueue: _queue,
   buyerMemory: _memory,
   directoryDomains: _domains,
   verifyEmails: _mail,
+  upstreamSources: _upstream,
+  buyerSites: _buyerSites,
   purchaseSources: _refs,
   chainSources: _hidden,
   activation: _,
@@ -70,7 +83,7 @@ const cycle = z.object({
   userId: z.uuid(),
   reportId: z.uuid(),
   activation: z.uuid(),
-  cycles: z.number().int().min(1).max(30),
+  cycles: z.number().int().min(1).max(365),
 });
 export const watchRequest = z.object({
   licensedMarkets: z
@@ -97,6 +110,21 @@ export const watchRequest = z.object({
     .nullable()
     .optional()
     .describe('仅供海关统计试查，不修改画像或报告，传 null 清除'),
+  upstreamSources: z
+    .array(upstreamSource)
+    .max(8)
+    .refine((a) => new Set(a.map((s) => JSON.stringify([s.kind, s.supplier, s.subject, s.url]))).size === a.length, '重复的上游页面')
+    .optional()
+    .describe(
+      '仅 start，按采购单 supplier 原名。subject 是待核企业全称。US_MANIFEST 限 ImportInfo 美国收货方公开页。独立找进口商用 US_TRADE，此时 supplier 填 ImportInfo 发货或收货页面标题中的全名，subject 填实际收货全名，不挂到下游买方，DIRECTORY 限企业官网在职团队页。最多八项，空数组清除，仅作核对。',
+    ),
+  buyerSites: z
+    .array(buyerSiteInput)
+    .max(8)
+    .optional()
+    .describe(
+      '用户明确指定或已核实的采购方官网或采购团队页，提交时替换本报告的定向名单，最多八家，逐轮核对。只接受报告内市场的企业全名、国家和公开 HTTPS 网址。英国 ukTraderId 为 HMRC 贸易编号，ukCompanyNumber 为公司注册号，禁止猜测或混用。proofPages 指向买方官网签约或授权披露，receiptSamples 提供已读原文的具名收货日期及税号，tradePreview 只登记已核对的公开进口样本，样本不计订单。',
+    ),
   purchaseSources: z
     .array(purchaseSource)
     .max(30)
@@ -106,7 +134,7 @@ export const watchRequest = z.object({
   chainSources: z.array(chainSource).max(24).optional(),
   reportId: z.uuid(),
   action: z.enum(['start', 'pause', 'resume', 'cancel']),
-  days: z.number().int().min(1).max(30).optional(),
+  days: z.number().int().min(1).max(365).optional(),
   revision: z.number().int().nonnegative().optional(),
 });
 
@@ -203,6 +231,8 @@ async function save(repo: Repository, p: Principal, companyId: string, data: Sto
         licensedMarkets: data.licensedMarkets ?? [],
         directoryCount: data.directoryDomains?.length ?? 0,
         verificationCount: data.verifyEmails?.length ?? 0,
+        upstreamCount: data.upstreamSources?.length ?? 0,
+        siteCount: data.buyerSites?.length ?? 0,
         purchaseCount: data.purchaseSources?.length ?? 0,
         trialHsCode: data.trialHsCode ?? null,
         sourceCount: data.chainSources?.length ?? 0,
@@ -225,7 +255,7 @@ export async function prepareWatch(
   const seed = report && initial(report);
   if (!seed) throw missing();
   const prev = await current(repo, p, companyId, seed.reportId);
-  const data = prev ?? seed;
+  const data: ProcurementWatch & { upstreamSources?: Stored['upstreamSources'] } = prev ?? seed;
   if (request.revision !== undefined && request.revision !== data.revision) throw changed();
   await authority(repo, p);
   const valid = {
@@ -237,7 +267,12 @@ export async function prepareWatch(
   if (!valid[request.action].includes(data.status)) throw changed();
   if (
     request.action !== 'start' &&
-    (request.purchaseSources || request.trialHsCode !== undefined || request.chainSources || request.deepSearch !== undefined)
+    (request.upstreamSources ||
+      request.buyerSites ||
+      request.purchaseSources ||
+      request.trialHsCode !== undefined ||
+      request.chainSources ||
+      request.deepSearch !== undefined)
   )
     throw changed();
   if (
@@ -253,6 +288,10 @@ export async function prepareWatch(
     )
   )
     throw new AppError(400, 'CHAIN_SOURCE_SCOPE', '只能为本报告尚未截止的公告补充供应链依据。');
+  if (request.upstreamSources?.some((s) => !data.countries.includes(s.country)))
+    throw new AppError(422, 'UPSTREAM_SCOPE', '上游页面必须属于本报告的市场。');
+  if (request.buyerSites?.some((s) => !data.countries.includes(s.country)))
+    throw new AppError(422, 'BUYER_SITE_SCOPE', '仅可复查本报告范围内的采购方网站。');
   if (request.trialHsCode && report.scope['hsCode'] && request.trialHsCode !== report.scope['hsCode'])
     throw new AppError(422, 'HS_SCOPE', '请沿用报告中的 HS 编码。');
   if (request.licensedMarkets?.length) {
@@ -268,7 +307,10 @@ export async function prepareWatch(
   }
   if (request.verifyEmails?.length) {
     if (!mailboxEnabled) throw new AppError(409, 'MAIL_VERIFIER_REQUIRED', '未配置邮箱核验服务，仍可核对官网、域名和真实往来。');
-    const allowed = eligibleAddresses(await supplyView(repo, p, companyId, [...(data.supply ?? []), ...(data.history ?? [])]));
+    const allowed = eligibleAddresses(
+      await supplyView(repo, p, companyId, [...(data.supply ?? []), ...(data.history ?? [])]),
+      await noticeVerificationScope(repo, p, companyId, data.signals),
+    );
     if (request.action !== 'start' || (request.days ?? 1) !== 1 || request.verifyEmails.some((a) => !allowed.has(a)))
       throw new AppError(422, 'VERIFICATION_SCOPE', '只能单次核验经官网复核的采购岗位公开企业邮箱。');
   }
@@ -306,6 +348,18 @@ export async function prepareWatch(
     case 'start':
       return {
         ...base,
+        upstreamSources: request.upstreamSources ?? prev?.upstreamSources ?? [],
+        ...(request.upstreamSources
+          ? {
+              history: data.history?.map((t) => ({
+                ...t,
+                importLeads: undefined,
+                importReviews: undefined,
+                candidates: t.candidates.map(({ supplierResearch: _, upstream: __, ...rest }) => rest),
+              })),
+            }
+          : {}),
+        buyerSites: request.buyerSites ?? prev?.buyerSites ?? [],
         purchaseSources: [...refs.values()],
         trialHsCode: request.trialHsCode === undefined ? data.trialHsCode : (request.trialHsCode ?? undefined),
         ...(request.trialHsCode !== undefined && request.trialHsCode !== data.trialHsCode ? { customs: [] } : {}),
@@ -359,6 +413,7 @@ export async function changeWatch(
 
 const key = (n: ProcurementClue) => n.country + '|' + n.url;
 const contacts = (n: ProcurementClue) =>
+  JSON.stringify(n.mailboxChecks?.map((r) => [r.email, r.check.status]).sort() ?? []) +
   (n.details ?? [])
     .filter((f) => f.kind !== 'NOTICE')
     .map((f) => JSON.stringify([f.kind, f.name, f.role, f.email, f.mx, f.sourceUrl, f.tenure, f.authority]))
@@ -380,10 +435,30 @@ export function watchDiff(before: ProcurementClue[], fresh: ProcurementClue[], t
         add('UPDATED', '截止日由 ' + (old.deadline || '未知') + ' 变为 ' + (n.deadline || '待核对'));
       else if (
         n.stage !== 'closed' &&
-        (n.stage !== old.stage || n.excerpt !== old.excerpt || n.buyer !== old.buyer || n.title !== old.title)
+        (n.stage !== old.stage ||
+          n.buyerWebsite !== old.buyerWebsite ||
+          n.deadlineKind !== old.deadlineKind ||
+          JSON.stringify(n.reviewReasons) !== JSON.stringify(old.reviewReasons) ||
+          n.excerpt !== old.excerpt ||
+          n.buyer !== old.buyer ||
+          n.title !== old.title)
       )
         add('UPDATED', '公告内容或进度有变，请核对原文。');
       if (n.stage !== 'closed' && contacts(old) !== contacts(n)) add('CONTACT', '公开岗位或联系方式有变化，请复核归属。');
+    }
+    if (
+      n.stage === 'context' &&
+      n.pendingReview &&
+      n.bidScope === 'DOMESTIC' &&
+      n.deadline > today &&
+      old?.pendingReview &&
+      old.deadline === n.deadline &&
+      lastCheck
+    ) {
+      const left = daysLeft(n.deadline, today);
+      const priorLeft = daysLeft(n.deadline, lastCheck.slice(0, 10));
+      if ([14, 7, 3].some((d) => left <= d && priorLeft > d))
+        add('UPDATED', '距国内投标截止还有 ' + left + ' 天，内部复核当地投标方、供货范围及品牌限制，不代表可直接投标。');
     }
     if (n.stage === 'deadline' && n.deadline) {
       const remaining = daysLeft(n.deadline, today);
@@ -448,6 +523,26 @@ async function scan(
 ) {
   const report = await repo.getMarketAnalysis(p, companyId, state.reportId);
   if (!report || !initial(report)) throw missing();
+  const blocked = await marketBlocks(repo, p, companyId);
+  const original = state;
+  const allowed = (entry: { country: string }) => !blocked.has(entry.country);
+  const excluded = (entry: { country: string }) => blocked.has(entry.country);
+  const countries = state.countries.filter((c) => !blocked.has(c));
+  if (!countries.length) throw new AppError(409, 'MARKET_BLOCKED', '本报告国家全部暂停或排除，请在恢复市场后重新开启监测');
+  // 旧监测保持原国家范围。仅在当轮剔除受限国家，保留其历史记录，恢复后重新核对。
+  state = {
+    ...state,
+    countries,
+    signals: state.signals.filter(allowed),
+    upstreamSources: state.upstreamSources?.filter(allowed),
+    buyerSites: state.buyerSites?.filter(allowed),
+    chainSources: state.chainSources?.filter(allowed),
+    purchaseSources: state.purchaseSources?.filter(allowed),
+    notices: state.notices.filter((n) => !blocked.has(n.countryCode)),
+    history: state.history?.filter(allowed),
+    supply: state.supply?.filter(allowed),
+    customs: state.customs?.filter(allowed),
+  };
   const sourceRows = marketPublicEvidence(await repo.listMarketEvidence(p, report.id)).filter(
     (e) => e.type === 'PURCHASE_SIGNAL' && e.countryCode && state.countries.includes(e.countryCode),
   );
@@ -471,6 +566,7 @@ async function scan(
   }
   const scope = {
     ...report.scope,
+    countries,
     ...(!scopeText(report.scope['cpvCode']) && aiSearchCtx?.cpvCodes[0] ? { cpvCode: aiSearchCtx.cpvCodes[0] } : {}),
     procurementKeywords: {
       ...(!report.scope['procurementKeyword'] ? terms : {}),
@@ -502,6 +598,7 @@ async function scan(
   const byUrl = new Map(previous.map((n) => [key(n), n]));
   const fresh: ProcurementClue[] = [];
   for (const n of publicData.procurementNotices) {
+    if (!countries.includes(n.countryCode)) continue;
     const clue = noticeClue(n, report.id, state.product, today);
     if (clue) {
       const prior = byUrl.get(key(clue));
@@ -547,7 +644,10 @@ async function scan(
   }
   // A missing search result cannot prove cancellation. Suppress stale deadline and contact alerts.
   const live = new Map(fresh.map((n) => [key(n), n]));
-  if (reader) gaps.push(...(await refreshPurchasingTeams(repo, p, companyId, [...live.values()], reader)));
+  const preferred = state.verifyEmails?.length
+    ? state.signals.filter((n) => noticeAddresses(n).some((f) => state.verifyEmails!.includes(f.email!.toLowerCase()))).map((n) => n.url)
+    : [];
+  if (reader) gaps.push(...(await refreshPurchasingTeams(repo, p, companyId, [...live.values()], reader, state.completed, preferred)));
   const keywords: Record<string, string> = {};
   for (const country of state.countries)
     keywords[country] =
@@ -573,8 +673,28 @@ async function scan(
     ),
   );
   await traceTransactions(traced.supply, trade, keywords, state.purchaseSources ?? [], state.completed, registrations, state.supply ?? []);
-  const history = (await pendingHistory).map((b) => groupBuyers(b, state, traced.supply, [...live.values()]));
-  await checkBuyerSites(repo, p, companyId, history, reader);
+  const history = (await pendingHistory).map((b) => groupBuyers(b, state, traced.supply, [...live.values()], !!reader));
+  if (state.upstreamSources?.length) {
+    const visible = await supplyView(repo, p, companyId, history);
+    gaps.push(...(await inspectUpstream(history, visible, state.upstreamSources, reader, keywords, state.history)));
+    const permitted = await supplyView(repo, p, companyId, history);
+    for (const t of history)
+      t.importLeads = permitted.find((o) => o.reportId === t.reportId && o.country === t.country && o.product === t.product)?.importLeads;
+  }
+  const siteQueue = { ...state.siteQueue };
+  await checkBuyerSites(repo, p, companyId, history, reader, {
+    queue: siteQueue,
+    hsCode: code,
+    preferred: state.verifyEmails,
+    sites: state.buyerSites ?? [],
+    previous: state.history,
+    traderHistory: trade?.inspectTraderHistory,
+    lookup: trade?.discoverSites,
+    deep: !!state.deepSearch,
+    keywords,
+    round: state.historyRound ?? 0,
+    live: [...live.values()],
+  });
   const all = [...traced.supply, ...history];
   const customs = await customsPending;
   const verified = new Map<string, import('@firefly/shared').MailboxCheck>();
@@ -616,11 +736,17 @@ async function scan(
         }),
       ),
     );
+  const previousTraces = [...(state.supply ?? []), ...(state.history ?? [])];
+  bindTeamChecks(all, previousTraces, new Map());
+  const liveNotices = [...live.values()];
+  attachNoticeChecks(liveNotices, state.signals, verified);
   if (state.verifyEmails?.length && trade?.verifyMailbox) {
     const latest = await current(repo, p, companyId, state.reportId);
     if (latest?.activation === state.activation && latest.status === 'ACTIVE') {
       await authority(repo, p);
-      const checks = await verifyAddresses(await supplyView(repo, p, companyId, all), state.verifyEmails, trade.verifyMailbox);
+      const signals = await noticeVerificationScope(repo, p, companyId, liveNotices);
+      const checks = await verifyAddresses(await supplyView(repo, p, companyId, all), state.verifyEmails, trade.verifyMailbox, signals);
+      attachNoticeChecks(liveNotices, state.signals, checks);
       for (const [address, check] of checks) verified.set(address, check);
       if (checks.size !== new Set(state.verifyEmails).size || [...checks.values()].some((c) => c.status === 'UNKNOWN'))
         gaps.push('部分邮箱已不符合核验条件，或第三方未返回明确结论');
@@ -636,7 +762,8 @@ async function scan(
           .find((o) => o.company === c.company && o.companyId === c.companyId && o.website === c.website)
           ?.directoryReviews?.find((o) => o.status === 'MATCH' && o.email === r.email)?.verification;
         const check = verified.get(r.email) ?? old;
-        if (check && Date.now() - Date.parse(check.checkedAt) <= 30 * 86400000) r.verification = check;
+        if (check && Date.parse(check.checkedAt) <= Date.now() && Date.now() - Date.parse(check.checkedAt) <= 30 * 86400000)
+          r.verification = check;
       }
   for (const t of all)
     for (const c of t.candidates)
@@ -649,8 +776,23 @@ async function scan(
           .flatMap((o) => o.assurance ?? [])
           .find((o) => o.email === a.email && o.name === a.name)?.verification;
         const check = verified.get(a.email.toLowerCase()) ?? old;
-        if (check && Date.now() - Date.parse(check.checkedAt) <= 30 * 86400000) a.verification = check;
+        if (check && Date.parse(check.checkedAt) <= Date.now() && Date.now() - Date.parse(check.checkedAt) <= 30 * 86400000)
+          a.verification = check;
       }
+  if (verified.size) bindTeamChecks(all, previousTraces, verified);
+  if (history.some((t) => t.candidates.some((c) => c.assurance?.length)) && live.size) {
+    connectNoticePeople(liveNotices, await supplyView(repo, p, companyId, history));
+    attachNoticeChecks(liveNotices, state.signals, verified);
+  }
+  const vietnam = history.find((t) => t.country === 'VN');
+  if (vietnam) {
+    try {
+      attachProjectHistory(vietnam, keywords['VN'] ?? '', await repo.listAwardDocuments(p, companyId));
+    } catch {
+      gaps.push('本次无法复核已归档的开标和授标原文。');
+    }
+  }
+  for (const t of history) t.channelWindows = channelWindows(t, liveNotices, today);
   for (const market of customs) if (market.gaps.length) gaps.push(market.country + ' · 月度海关统计有缺口，请展开查看数据月份和贸易方向');
   gaps.push(...traced.gaps, ...traced.supply.flatMap((t) => (t.stale ? [] : t.gaps.map((g) => t.country + ' · ' + g))));
   const delta = watchDiff([...byUrl.values()], [...live.values()], today, state.checkedAt);
@@ -672,7 +814,9 @@ async function scan(
         });
     }
   delta.push(...supplyDiff(state.supply ?? [], traced.supply));
-  delta.push(...historyDiff(state.history ?? [], history));
+  const seenHistory = new Set(state.seenHistory);
+  delta.push(...historyDiff(state.history ?? [], history, seenHistory));
+  if (state.upstreamSources?.length) delta.push(...upstreamChanges(await supplyView(repo, p, companyId, history), seenHistory));
   const stale = [...byUrl.values()]
     .filter((n) => !live.has(key(n)))
     .map((n) => ({
@@ -689,13 +833,19 @@ async function scan(
   const verifiedUrls = notices.filter((n) => live.has(n.countryCode + '|' + n.sourceUrl)).map((n) => n.sourceUrl);
   return {
     checkedAt,
-    gaps,
-    customs,
-    history,
+    gaps: countries.length === original.countries.length ? gaps : [...gaps, '已跳过暂停或排除的市场，旧记录仅供回看'],
+    customs: [...customs, ...(original.customs ?? []).filter(excluded)],
+    history: [...history, ...(original.history ?? []).filter(excluded).map((t) => ({ ...t, stale: true }))],
+    seenHistory: [...seenHistory].slice(-4096),
+    siteQueue: Object.fromEntries(
+      Object.entries(siteQueue)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 4096),
+    ),
     historyRound: (state.historyRound ?? 0) + 1,
-    supply: traced.supply,
-    signals,
-    notices,
+    supply: [...traced.supply, ...(original.supply ?? []).filter(excluded).map((t) => ({ ...t, stale: true }))],
+    signals: [...signals, ...original.signals.filter(excluded).map((n) => ({ ...n, pendingReview: true }))],
+    notices: [...notices.filter((n) => countries.includes(n.countryCode)), ...original.notices.filter((n) => blocked.has(n.countryCode))],
     verifiedUrls,
     delta,
     count: live.size,

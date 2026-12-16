@@ -17,6 +17,7 @@ export function requestsNoContact(text: string) {
     .join('\n')
     .trim();
   return (
+    /^(?:subject:\s*)?(?:(?:please\s+)?unsubscribe(?:\s+(?:me|us))?|(?:请)?退订)\s*[,，。;；.!！]/imu.test(own) ||
     /^(?:请)?[「"'“”«]?(?:退订|停止|unsubscribe(?: me)?|stop|cancelar|descadastrar|dar de baja|baja|abmelden|hủy đăng ký)[」"'“”».。!！\s]*$/iu.test(
       own,
     ) ||
@@ -100,19 +101,32 @@ export async function preparePreference(repo: Repository, p: Principal, companyI
 
 export async function savePreference(repo: Repository, p: Principal, companyId: string, input: Request) {
   if (input.revision === undefined || input.acknowledged === undefined) throw changed();
-  return repo.atomic(p, 'delivery:' + input.customerId, async () => {
-    const { args, userSummary } = await preparePreference(repo, p, companyId, input);
-    const saved = await repo.writeWorkspaceRevision(p, companyId, kind, input.customerId, args.revision, {
-      ...args,
-      until: args.until ?? null,
-    });
-    if (!saved) throw changed();
-    await repo.appendAudit(p, {
-      action: 'CONTACT_' + args.action.toUpperCase(),
-      entityType: 'workspace_record',
-      entityId: saved.id,
-      after: saved.data,
-    });
-    return { summary: userSummary, output: saved.data };
+  return repo.atomic(p, 'delivery:' + input.customerId, () => persistPreference(repo, p, companyId, input));
+}
+// 已在导入事务中。只接受停联，不允许通过覆盖备注解除既有客户限制。
+export async function stopImportedContact(repo: Repository, p: Principal, companyId: string, customerId: string) {
+  const { blocked, preferences, requests } = await contactPolicies(repo, p, companyId, customerId);
+  if (blocked.get(customerId)?.action === 'stop') return;
+  return persistPreference(repo, p, companyId, {
+    customerId,
+    action: 'stop',
+    reason: '导入的历史备注标明停止联系，恢复前请确认客户重新同意。',
+    revision: preferences.get(customerId)?.revision ?? 0,
+    acknowledged: requests.get(customerId) ?? null,
   });
+}
+async function persistPreference(repo: Repository, p: Principal, companyId: string, input: Request) {
+  const { args, userSummary } = await preparePreference(repo, p, companyId, input);
+  const saved = await repo.writeWorkspaceRevision(p, companyId, kind, input.customerId, args.revision, {
+    ...args,
+    until: args.until ?? null,
+  });
+  if (!saved) throw changed();
+  await repo.appendAudit(p, {
+    action: 'CONTACT_' + args.action.toUpperCase(),
+    entityType: 'workspace_record',
+    entityId: saved.id,
+    after: saved.data,
+  });
+  return { summary: userSummary, output: saved.data };
 }

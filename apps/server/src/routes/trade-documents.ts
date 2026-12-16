@@ -4,6 +4,7 @@
  * 单证是报价版本配套快照：内容经服务端必填校验后按 sha256 key 幂等写入；
  * 存储层同 key 重放返回原记录，不提供修改接口（版本不可变）。
  */
+import { zipSync } from 'fflate';
 import { createHash } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -43,6 +44,8 @@ export async function createTradeDocumentForQuote(
 ) {
   const quote = await requireQuote(repository, principal, companyId, quoteId);
   const data = documentBodySchema.parse(rawBody);
+  const service = (quote['input'] as { term?: string })?.term === 'SERVICE';
+  if (service && data.type === 'PACKING') throw new AppError(422, 'SERVICE_NO_PACKING', '服务交付无需装箱单，请选择其他单证');
   if (!data.orderId && data.orderRef && ['INVOICE', 'PACKING'].includes(data.type)) {
     const order = (await listTradeOrders(repository, principal, companyId)).find(
       (o) => o.orderRef.normalize('NFKC').toLowerCase() === data.orderRef.normalize('NFKC').toLowerCase(),
@@ -53,7 +56,8 @@ export async function createTradeDocumentForQuote(
     Object.assign(data, await orderDocumentReferences(repository, principal, companyId, quote, data.orderId, data.shipmentRef));
   if (['INVOICE', 'PACKING', 'CONTRACT'].includes(data.type) && !data.orderRef)
     throw new AppError(422, 'ORDER_REQUIRED', '请先填写真实订单或双方确认记录');
-  if (['INVOICE', 'PACKING'].includes(data.type) && !data.shipmentRef) throw new AppError(422, 'SHIPMENT_REQUIRED', '请填写本批出运依据');
+  if (['INVOICE', 'PACKING'].includes(data.type) && !data.shipmentRef)
+    throw new AppError(422, 'SHIPMENT_REQUIRED', service ? '请填写服务交付依据' : '请填写本批出运依据');
   if (
     data.type === 'PACKING' &&
     (!data.marks ||
@@ -137,6 +141,35 @@ export async function registerTradeDocumentRoutes(app: FastifyInstance, context:
     return reply.send(Buffer.from(pdfBytes));
   });
 
+  app.post(base + '/bundle', { preHandler: authenticate }, async (request, reply) => {
+    const { companyId, id } = quoteParams.parse(request.params);
+    const version = await requireQuote(repository, request.user, companyId, id);
+    const { ids } = z.object({ ids: z.array(z.string().uuid()).min(1).max(25) }).parse(request.body);
+    const docs = await repository.listTradeDocuments(request.user, companyId, id);
+    const picked = docs.filter((d) => ids.includes(d.id));
+    if (picked.length !== new Set(ids).size)
+      throw new AppError(404, 'TRADE_DOCUMENT_NOT_FOUND', '部分单证不属于当前报价版本，请重新选择。');
+    const files: Record<string, Uint8Array> = {};
+    for (const doc of picked) {
+      const type = String(doc.type).replace(/[^A-Z_]/g, '');
+      files[type + '-V' + version.revision + '-' + doc.id + '.pdf'] = await renderTradeDocumentPdf({
+        document: doc as unknown as Parameters<typeof renderTradeDocumentPdf>[0]['document'],
+        version: version as unknown as Parameters<typeof renderTradeDocumentPdf>[0]['version'],
+      });
+    }
+    const archive = zipSync(files, { level: 0 });
+    await repository.appendAudit(request.user, {
+      action: 'trade_document.bundle_exported',
+      entityType: 'quotation',
+      entityId: id,
+      after: { companyId, ids: [...new Set(ids)] },
+    });
+    return reply
+      .header('content-type', 'application/zip')
+      .header('cache-control', 'private, no-store')
+      .header('content-disposition', 'attachment; filename="documents-V' + version.revision + '.zip"')
+      .send(Buffer.from(archive));
+  });
   app.post(base, { preHandler: write }, async (request) => {
     const params = quoteParams.parse(request.params);
     const { document } = await createTradeDocumentForQuote(repository, request.user, params.companyId, params.id, request.body);

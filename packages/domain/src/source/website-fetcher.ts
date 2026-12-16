@@ -9,6 +9,7 @@ export interface WebsiteFetchResult {
   canonicalUrl: string;
   text: string;
   warnings: string[];
+  publishedMail?: { label: string; address: string }[];
   supplierHelp?: { email: string; excerpt: string }[];
   links?: Array<{ url: string; label: string }>;
 }
@@ -91,7 +92,14 @@ export class SafeWebsiteSourceFetcher {
   async fetch(
     rawUrl: string,
     signal = AbortSignal.timeout(30_000),
-    options: { allowPdf?: boolean; publicParent?: string; allowSitemap?: boolean; supplierHelp?: boolean; directoryLinks?: boolean } = {},
+    options: {
+      readStaffMail?: boolean;
+      allowPdf?: boolean;
+      publicParent?: string;
+      allowSitemap?: boolean;
+      supplierHelp?: boolean;
+      directoryLinks?: boolean;
+    } = {},
   ): Promise<WebsiteFetchResult> {
     let current = new URL(rawUrl);
     const parent = options.publicParent ? new URL(options.publicParent) : null;
@@ -164,6 +172,7 @@ export class SafeWebsiteSourceFetcher {
       return {
         title,
         canonicalUrl: current.toString(),
+        ...(options.readStaffMail && parent && html ? { publishedMail: publicMailLinks(raw) } : {}),
         ...(options.supplierHelp && parent && html ? { supplierHelp: supplierHelp(raw, current), links: researchLinks(raw, current) } : {}),
         ...(((options.allowPdf && !parent) || (options.directoryLinks && parent)) && html ? { links: researchLinks(raw, current) } : {}),
         text: text.slice(0, 500_000),
@@ -284,9 +293,25 @@ function visibleHtml(html: string) {
   return html.replace(/<!--([\s\S]*?)-->/g, ' ').replace(/<(script|style|noscript|template|svg|canvas)[^>]*>[\s\S]*?<\/\1>/gi, ' ');
 }
 
+// The visible name and exact mailto href must belong to the same link.
+export function publicMailLinks(html: string) {
+  const result: { label: string; address: string }[] = [];
+  for (const a of visibleHtml(html)
+    .slice(0, 1500000)
+    .matchAll(/<a\b([^>]{1,660})>([\s\S]{1,240}?)<\/a\s*>/gi)) {
+    const href = /\shref\s*=\s*["']mailto:([a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,63})(?:\?subject=[^&"'<>]{0,100})?["']/i.exec(a[1]!);
+    const label = normalizeText(decodeEntities(stripTags(a[2]!)));
+    if (!href || !label || label.includes('@') || label.length > 65 || /<a\b/i.test(a[2]!) || /\bhidden\b|display\s*:\s*none/i.test(a[0]))
+      continue;
+    result.push({ label, address: href[1]!.toLowerCase() });
+    if (result.length >= 160) break;
+  }
+  return result;
+}
 export function htmlToText(html: string): string {
   const cleaned = visibleHtml(html)
-    .replace(/<(br|\/p|\/div|\/li|\/h[1-6]|\/tr|\/section|\/article|\/header|\/footer)>/gi, '\n')
+    .replace(/<br\b[^>]*\/?>|<\/(?:td|th|dt|dd)>/gi, '\n')
+    .replace(/<(\/p|\/div|\/li|\/h[1-6]|\/tr|\/section|\/article|\/header|\/footer)>/gi, '\n')
     .replace(/<[^>]+>/g, ' ');
   return normalizeText(decodeEntities(cleaned));
 }

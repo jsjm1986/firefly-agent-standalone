@@ -1,3 +1,4 @@
+import { candidateConditions, purchaseCheck, type DatedCandidate } from './purchase-check.js';
 import { z } from 'zod';
 import {
   AppError,
@@ -6,6 +7,8 @@ import {
   type Development,
   type BuyerEvent,
   type BuyerFile,
+  type BuyerOpportunityFunnel,
+  type PurchaseCheck,
   type BuyerFilePage,
   type BuyerMemory,
   type BuyerReviewRequest,
@@ -18,6 +21,8 @@ import { domainKey } from '../db/customer-intake.js';
 import { businessDate, businessZone, listTradeOrders } from '../routes/trade-orders.js';
 import { customerDevelopment } from './customer-development.js';
 import { exampleCustomer } from './relationship-care.js';
+import { purchaseAgenda, trailKind, trailSchema, observationsForTrade } from './purchase-trails.js';
+import { candidatePurchases } from './supplier-opportunity.js';
 import { orderCycles } from './purchase-history.js';
 import { responseStrategy } from './response-strategy.js';
 import { buyerTimeline, digest, identity, mergeEvents, norm, publicLink } from './buyer-timeline.js';
@@ -52,6 +57,8 @@ type Review = { revision: number; action: BuyerReviewRequest['action']; basis: s
 type Option = { rank: number; deadline?: string; why: string; next: string; value: string; date?: string };
 type Group = BuyerMemory & {
   account?: AccountReview;
+  checks: PurchaseCheck[];
+  research: Map<string, DatedCandidate[]>;
   domains: Set<string>;
   pausedProducts: Map<string, string>;
   products: string[];
@@ -119,10 +126,40 @@ function candidate(g: Group, c: SupplyCandidate, product: string, today: string)
   )
     g.missing.push('可用的本人联系方式');
   g.suppliers.push(...(o?.suppliers ?? []));
+  const entry = c.commercialEntry;
+  if (entry) {
+    g.missing.push(...entry.blockers);
+    g.signals.push(
+      digest(
+        product,
+        entry.kind,
+        entry.projects,
+        entry.reviewAt,
+        entry.deadline,
+        entry.windows?.map((v) => [v.noticeId, v.deadline]),
+        entry.basis,
+        entry.blockers,
+      ),
+    );
+  }
   const direct = o?.stage === 'OPEN',
     cycle = o?.stage === 'RENEWAL',
     backup = o?.stage === 'ALTERNATE';
   const rank = direct ? 2 : cycle ? 3 : pages.length ? 4 : heads.length ? 5 : backup ? 6 : 7;
+  if (c.sourcingReview?.sellerReady === false || c.sourcingReview?.route === 'PAUSE') {
+    const gap = c.sourcingReview.route === 'PAUSE' ? c.sourcingReview.reason : '我方缺少针对该选品的产品或用途依据';
+    g.missing.push(product + ' · ' + gap);
+    g.options.push({
+      rank: 8,
+      deadline: entry?.deadline,
+      date: entry?.reviewAt ?? (rank < 4 || rank === 6 ? (o?.reviewAt ?? today) : rank <= 6 ? today : undefined),
+      why: gap,
+      next: entry?.blockers[0] || '仅作内部研究。先核对企业选品、供货依据和准入限制，不安排开发。',
+      value: product + ' · 研究样本' + (entry ? ' · ' + entry.title + '。' + entry.investigate + ' ' + entry.trigger : ''),
+    });
+    g.signals.push(digest(product, 'RESEARCH', gap));
+    return;
+  }
   const value = direct
     ? '对照采购原文逐项整理可满足的规格、交付条件和差距。'
     : pages.length
@@ -134,10 +171,11 @@ function candidate(g: Group, c: SupplyCandidate, product: string, today: string)
           : '先确认对方是采购方、项目参与方还是转售渠道。';
   g.options.push({
     rank,
-    why: o?.why || c.reason,
+    deadline: entry?.deadline,
+    why: o?.why || entry?.basis || c.reason,
     next: pages.length && rank === 4 ? '查看准入原文，核对资格和适用产品。' + (o?.next ?? '') : o?.next || c.next,
-    value: product + ' · ' + value,
-    date: rank < 4 || rank === 6 ? o?.reviewAt : undefined,
+    value: product + ' · ' + (entry ? [entry.title, entry.investigate, entry.trigger, entry.stop].join(' ') : value),
+    date: entry?.reviewAt ?? (rank < 4 || rank === 6 ? o?.reviewAt : undefined),
   });
   g.signals.push(
     digest(
@@ -184,6 +222,7 @@ function project(g: Group, id: string, today: string, review?: Review): BuyerFil
       (a.date ?? '').localeCompare(b.date ?? '') ||
       a.value.localeCompare(b.value),
   )[0];
+  const checks = held ? [] : g.checks.filter((r) => !g.pausedProducts.has(norm(r.product)));
   const facts = mergeEvents(g.events, 60);
   const visible = (event: BuyerEvent) =>
     !['ACCESS', 'CONTACT'].includes(event.kind) || (!held && !g.pausedProducts.has(norm(event.product ?? '')));
@@ -191,6 +230,7 @@ function project(g: Group, id: string, today: string, review?: Review): BuyerFil
     id,
     unique(facts.map((e) => e.id)),
     unique(g.signals),
+    checks.map(({ reviewAt: _, outreachStrategy: __, ...check }) => check),
     unique(g.blocks),
     unique(g.contacts),
     unique(g.products),
@@ -214,6 +254,7 @@ function project(g: Group, id: string, today: string, review?: Review): BuyerFil
   const deadline = g.options.flatMap((o) => (o.deadline ? [o.deadline] : [])).sort()[0];
   const reminders = g.options.flatMap((o) => (o.date ? [o.date.slice(0, 10)] : [])).filter((date) => date > today);
   if (deadline) reminders.push(later(deadline, -1) > today ? later(deadline, -1) : later(today, 1));
+  if (g.sources.includes('采购链研究') && best?.rank === 3 && deadline) reminders.push(later(today, 1));
   const suggestedReviewAt = [later(today), ...reminders].sort()[0]!;
   let status: BuyerFile['status'] = reviewAt <= today ? 'DUE' : 'WATCH';
   const incoming = a && (a.action === 'reply' || a.action === 'receipt' || a.last?.inbound);
@@ -253,6 +294,9 @@ function project(g: Group, id: string, today: string, review?: Review): BuyerFil
     sources: unique(g.sources),
     suppliers: unique(g.suppliers),
     contacts: held ? [] : unique(g.contacts),
+    ...(checks.length
+      ? { checks: checks.map((check) => ({ ...check, ...(status === 'DEFERRED' ? { next: '已推迟复核，到期后再核对。' } : {}) })) }
+      : {}),
     missing: unique(g.missing).slice(0, 8),
     events: events.filter(visible),
     evidence: [...evidence].map(([url, title]) => ({ url, title })).slice(0, 12),
@@ -267,7 +311,7 @@ export async function buyerFiles(
   snapshot?: Development,
 ): Promise<BuyerFilePage> {
   const today = businessDate(new Date(), await businessZone(repo, p, companyId));
-  const [dev, reports, watches, customers, orders, conversations, reviews, feedback] = await Promise.all([
+  const [dev, reports, watches, customers, orders, conversations, reviews, feedback, trailRows] = await Promise.all([
     snapshot ?? customerDevelopment(repo, p, companyId),
     repo.listMarketAnalyses(p, companyId),
     repo.listWorkspaceRecords(p, companyId, 'PROCUREMENT_WATCH'),
@@ -276,6 +320,7 @@ export async function buyerFiles(
     repo.listConversations(p, companyId),
     repo.listWorkspaceRecords(p, companyId, kind),
     repo.listWorkspaceRecords(p, companyId, 'BUYER_REVIEW'),
+    repo.listWorkspaceRecords(p, companyId, trailKind),
   ]);
   const messages = await repo.listRecentConversationMessages(
     p,
@@ -338,6 +383,8 @@ export async function buyerFiles(
         suppliers: [],
         missing: [],
         options: [],
+        checks: [],
+        research: new Map(),
         blocks: [],
         signals: [],
         live: false,
@@ -374,6 +421,8 @@ export async function buyerFiles(
       g.sources.push(t.basis === 'HISTORY' ? '历史买家' : '供应链');
       if (pausedProduct(g, t.product) || t.stale) continue;
       if (c.identityChecked && c.website) g.domains.add(domainKey(c.website));
+      const key = norm(t.product);
+      g.research.set(key, [...(g.research.get(key) ?? []), { c, checked: t.checkedAt }]);
       candidate(g, c, t.product, today);
     }
   }
@@ -398,11 +447,149 @@ export async function buyerFiles(
       rank: 2,
       deadline: n.deadline,
       why: n.deadline + ' 截止。' + n.note,
-      next: n.pendingReview ? '核实发布方、原文和本地参与资格，暂不列为可投标项目。' : '回到原文确认采购范围、截止时刻和更正公告。',
+      next: n.reviewReasons?.length
+        ? n.reviewReasons.join('。')
+        : n.pendingReview
+          ? '核实发布方、原文和本地参与资格，暂不列为可投标项目。'
+          : '回到原文确认采购范围、截止时刻和更正公告。',
       value: n.product + ' · 对照技术要求、资格证明和交付条件列出差距。',
     });
   }
 
+  const observations = (trailRows ?? []).flatMap((row) => {
+    const reportId = String(row.data['reportId'] ?? '');
+    if (!valid.has(reportId) || paused.has(reportId)) return [];
+    const observation = trailSchema.safeParse(row.data['observation']);
+    if (!observation.success) return [];
+    const r = reports.find((r) => r.id === reportId);
+    const countries = r?.scope['countries'];
+    return r &&
+      Array.isArray(countries) &&
+      countries.includes(observation.data.country) &&
+      norm(String(r.scope['product'] ?? '')) === norm(observation.data.product)
+      ? [observation.data]
+      : [];
+  });
+  const inTimeline = new Set<(typeof observations)[number]>();
+  for (const t of [...(dev.history ?? []), ...(dev.supply ?? [])]) {
+    if (t.stale || !active.has(t.reportId) || paused.has(t.reportId)) continue;
+    for (const row of observationsForTrade(t.product, t.buyerPurchases?.rows ?? [])) {
+      if (row.country === t.country && norm(row.buyer) === norm(t.buyer) && row.date <= today) {
+        inTimeline.add(row);
+        observations.push(row);
+      }
+    }
+    for (const c of t.candidates) {
+      if (c.priority === 'HOLD' || c.review?.fit === 'HOLD' || c.opportunity?.stage === 'HOLD') continue;
+      observations.push(...candidateConditions(c, c.country || t.country, t.product, today));
+      for (const row of observationsForTrade(t.product, candidatePurchases(c, today))) {
+        if (norm(c.company) === norm(row.buyer)) inTimeline.add(row);
+        observations.push(row);
+      }
+    }
+  }
+  // Use registered IDs within a country to resolve spelling variants without fuzzy name matching.
+  for (const row of observations) {
+    if (row.buyerId) row.buyer = groups.get(identity(row.country, row.buyer, row.buyerId))?.name ?? row.buyer;
+    if (row.supplier && row.supplierId)
+      row.supplier = groups.get(identity(row.country, row.supplier, row.supplierId))?.name ?? row.supplier;
+  }
+  for (const a of purchaseAgenda(observations, today)) {
+    const matches = [...groups.values()].filter((g) => g.country === a.country && norm(g.name) === norm(a.name));
+    const registrations = unique([...a.rows.map((r) => r.buyerId ?? ''), ...a.out.map((r) => r.supplierId ?? '')].filter(Boolean));
+    const reg = registrations[0];
+    if (matches.length > 1 || registrations.length > 1 || (reg && matches[0]?.registration && matches[0].registration !== reg)) continue;
+    // A supplier from a buyer's history alone does not establish a separate prospect in that country.
+    if (!matches.length && !a.rows.length && !a.deadline && a.out.every((row) => inTimeline.has(row))) continue;
+    const g = matches[0] ?? get(a.country, a.name, reg, a.evidence.at(-1)!.date + 'T00:00:00.000Z');
+    if (g.restricted || g.blocks.length) continue;
+    g.products.push(a.product);
+    if (pausedProduct(g, a.product)) continue;
+    g.live = true;
+    const check = purchaseCheck(a, g.research.get(norm(a.product)) ?? [], today);
+    g.checks.push(check);
+    g.sources.push('采购链研究');
+    g.suppliers.push(
+      ...a.rows.filter((t) => t.kind === 'SHIPMENT' || t.kind === 'CONTRACT').flatMap((t) => (t.supplier ? [t.supplier] : [])),
+    );
+    if (a.head?.department) g.contacts.push(a.head.department + ' · 目录列名，采购授权和个人邮箱待核');
+    if (a.desk) g.contacts.push(a.desk.detail);
+    for (const dm of check.decisionMakers ?? []) {
+      g.contacts.push([dm.name, dm.role, dm.contact, dm.authorityStatus].filter(Boolean).join(' · '));
+    }
+    for (const ch of check.verifiedChannels ?? []) {
+      if (ch.permittedForOutreach) g.contacts.push([ch.value, ch.mx === 'FOUND' ? 'MX正常' : '', ch.note].filter(Boolean).join(' · '));
+    }
+    if (check.status !== 'REVIEW')
+      g.missing.push('该系列当前外采和签约主体', a.head ? '本项目签批权限' : '在职采购负责人及决策权限', '可用的本人联系方式');
+    for (const r of a.evidence) {
+      const own = norm(r.buyer) === norm(a.name);
+      // The buyer timeline already tracks the original purchase, including its first-seen date.
+      if (
+        own &&
+        inTimeline.has(r) &&
+        g.events.some((e) => e.url === r.url && e.product === r.product && (e.kind === 'TRADE' || e.kind === 'AWARD'))
+      )
+        continue;
+      const kind: BuyerEvent['kind'] =
+        r.kind === 'DIRECTORY' || r.kind === 'PROJECT_ROLE'
+          ? 'CONTACT'
+          : r.kind === 'BID'
+            ? 'SOURCE'
+            : r.kind === 'ENTRY' || r.kind === 'CONDITION'
+              ? 'ACCESS'
+              : r.kind === 'AWARD'
+                ? 'AWARD'
+                : r.kind === 'NOTICE'
+                  ? 'DEMAND'
+                  : r.kind === 'PREVIEW'
+                    ? 'SOURCE'
+                    : 'TRADE';
+      const text =
+        (r.kind === 'CONDITION'
+          ? '采购条件'
+          : r.kind === 'BID'
+            ? '历史投标，采购待核'
+            : r.kind === 'PROJECT_ROLE'
+              ? '项目职责待核'
+              : r.kind === 'PREVIEW'
+                ? '交易摘要待核'
+                : r.kind === 'NOTICE'
+                  ? own
+                    ? '采购公告'
+                    : '历史业主的新公告，参与待核'
+                  : r.kind === 'AWARD'
+                    ? own
+                      ? '授标方'
+                      : '历史中标，外采待核'
+                    : !own
+                      ? '对外供货'
+                      : r.kind === 'CONTRACT'
+                        ? '签约'
+                        : r.kind === 'SHIPMENT'
+                          ? '出运'
+                          : '岗位与准入') +
+        ' · ' +
+        r.detail;
+      g.events.push({
+        id: digest(a.product, r.kind, r.ref, r.url, r.deadline, text),
+        kind,
+        text,
+        product: a.product,
+        url: r.url,
+        at: r.date + 'T00:00:00.000Z',
+      });
+    }
+    g.signals.push(digest(a.product, a.role, a.deadline, a.cycle?.dates, a.head?.ref, a.desk?.ref));
+    g.options.push({
+      rank: a.rank,
+      deadline: a.deadline,
+      date: a.at,
+      why: a.why,
+      next: check.next,
+      value: a.product + ' · 仅供内部复核，先确认采购主体、采购分工和替换条件。',
+    });
+  }
   const byName = new Map<string, Group[]>();
   for (const g of groups.values()) {
     const key = identity(g.country, g.name);
@@ -441,7 +628,7 @@ export async function buyerFiles(
     g.events.push({ id: digest('crm', c.id), at: c.createdAt, kind: 'FIRST', text: '建立客户记录' });
     for (const thread of conversations.filter((r) => r.customerId === c.id)) {
       for (const m of messages.get(thread.id)?.messages ?? []) {
-        if (m.direction !== 'INBOUND' || !['MANUAL_IMPORT', 'ZOHO_API_SYNC'].includes(m.origin)) continue;
+        if (m.direction !== 'INBOUND' || !['MANUAL_IMPORT', 'ZOHO_API_SYNC', 'IMAP_SYNC', 'WHATSAPP_CLOUD'].includes(m.origin)) continue;
         const advice = responseStrategy(m);
         g.events.push({ id: digest(m.id), at: m.occurredAt, kind: 'FEEDBACK', text: advice?.why ?? '收到来信，需对照原文核实' });
       }
@@ -511,10 +698,36 @@ export async function buyerFiles(
         a.id.localeCompare(b.id),
     );
   const { offset = 0, limit = 8 } = filters;
+  const stageRank = { QUALIFIED_REVIEW: 0, ACTIONABLE_OUTREACH: 1, ACTIVE_INVESTIGATION: 2, WATCH_ONLY: 3 } as const;
+  const tierRank = { A: 0, B: 1, C: 2 } as const;
+  const funnel: BuyerOpportunityFunnel = {
+    qualifiedReview: 0,
+    actionableOutreach: 0,
+    activeInvestigation: 0,
+    watchOnly: 0,
+    tierA: 0,
+    tierB: 0,
+    tierC: 0,
+  };
+  for (const f of files) {
+    if (f.status === 'HOLD' || !f.checks?.length) continue;
+    const bestStage = f.checks
+      .map((c) => c.opportunityStage ?? (c.status === 'REVIEW' ? 'QUALIFIED_REVIEW' : 'WATCH_ONLY'))
+      .sort((x, y) => stageRank[x] - stageRank[y])[0]!;
+    if (bestStage === 'QUALIFIED_REVIEW') funnel.qualifiedReview++;
+    else if (bestStage === 'ACTIONABLE_OUTREACH') funnel.actionableOutreach++;
+    else if (bestStage === 'ACTIVE_INVESTIGATION') funnel.activeInvestigation++;
+    else funnel.watchOnly++;
+    const bestTier = f.checks.map((c) => c.priorityTier ?? 'C').sort((x, y) => tierRank[x] - tierRank[y])[0]!;
+    if (bestTier === 'A') funnel.tierA++;
+    else if (bestTier === 'B') funnel.tierB++;
+    else funnel.tierC++;
+  }
   return {
     items: items.slice(offset, offset + limit),
     totalDue: filters.id ? undefined : totalDue,
     tomorrow: later(today, 1),
+    funnel,
     offset,
     nextOffset: offset + limit < items.length ? offset + limit : null,
     total: items.length,

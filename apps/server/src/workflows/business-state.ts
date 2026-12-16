@@ -1,9 +1,9 @@
 import type { Principal } from '@firefly/shared';
 import type { Claim, ProfileVersion, Repository, WorkspaceRecord } from '../db/types.js';
 import { applicableClaims, effectiveClaims, factsFingerprint, loadBusinessClaims, normalizedFactText } from '../db/profile-facts.js';
-import { profileProducts, profileReadiness } from './profile-readiness.js';
+import { productCapability, deliveryFact, publicValueFact, profileProducts, profileReadiness } from './profile-readiness.js';
 import { marketMatchBlocker, reportCountries, reportIsCurrent, scopeText } from './market-selection.js';
-import { getGlobalMarketPortfolio } from './global-market-portfolio.js';
+import { storedPortfolio } from './global-market-portfolio.js';
 import type { WorkflowRunner } from './runner.js';
 
 export async function researchState(repo: Repository, p: Principal, companyId: string) {
@@ -12,8 +12,9 @@ export async function researchState(repo: Repository, p: Principal, companyId: s
     repo.listCompanyClaims(p, companyId),
     repo.listMarketAnalyses(p, companyId),
     repo.listWorkspaceRecords(p, companyId, 'TARGET_MARKET'),
-    getGlobalMarketPortfolio(repo, p, companyId).catch(() => null),
+    storedPortfolio(repo, p, companyId),
   ]);
+  const blockedCountries = (globalPortfolio?.entries ?? []).filter((e) => e.status !== 'ACTIVE').map((e) => e.countryCode);
   const facts = effectiveClaims(history);
   const products = profileProducts(facts, profile ?? undefined).filter((name) => {
     const ready = profileReadiness(facts, name);
@@ -30,7 +31,11 @@ export async function researchState(repo: Repository, p: Principal, companyId: s
         reportIsCurrent(report, fingerprint);
       const countries = [...reportCountries(report)].map((code) => ({
         code,
-        reason: !current ? '产品或用途依据已变化，请更新研究' : marketMatchBlocker(report, code)?.message,
+        reason: blockedCountries.includes(code)
+          ? '国家已暂停或排除，请在全球市场中核对'
+          : !current
+            ? '产品或用途依据已变化，请更新研究'
+            : marketMatchBlocker(report, code)?.message,
       }));
       const eligible = countries.filter((row) => !row.reason).map((row) => row.code);
       const selected = targets.filter(
@@ -47,6 +52,7 @@ export async function researchState(repo: Repository, p: Principal, companyId: s
     .filter((entry) => entry.status === 'ACTIVE')
     .map((entry) => entry.countryCode);
   return {
+    blockedCountries,
     reports,
     targets,
     history,
@@ -81,11 +87,13 @@ export function unresolvedGaps(facts: Claim[], profile: ProfileVersion | null, r
     const name = scopeText(record.data['product']);
     return (name ? [name] : products).some((product) => {
       const state = profileReadiness(facts, product);
-      return field === 'application'
-        ? state.hasUse
-        : field === 'certificate'
-          ? state.hasScopedCertificate
-          : field === 'product' && state.hasProduct;
+      return field === 'delivery' || field === 'value'
+        ? productCapability(facts, product, field === 'delivery' ? deliveryFact : publicValueFact)
+        : field === 'application'
+          ? state.hasUse
+          : field === 'certificate'
+            ? state.hasScopedCertificate
+            : field === 'product' && state.hasProduct;
     });
   };
   const pending = records.filter((r) => ['OPEN', 'DEFERRED', 'REVIEW_REQUIRED'].includes(String(r.data['status'])));

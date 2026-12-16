@@ -276,7 +276,7 @@ export function BusinessGuideCard({
         open={Boolean(overlayKind && conversation)}
         onClose={closeOverlay}
         placement="right"
-        width="min(740px, 94vw)"
+        size="min(740px, 94vw)"
         className="bg-portal-drawer"
         title={
           <div className="bg-drawer-title-wrap">

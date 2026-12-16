@@ -25,6 +25,7 @@ import {
 import { FakeChatProvider, type ChatProvider } from '@firefly/harness';
 import type { Claim, Repository } from '../db/types.js';
 import { normalizedFactText } from '../db/profile-facts.js';
+import { inferOfferingMode, documentedSegments } from './profile-buyers.js';
 import { enterpriseBrief, enterpriseSource } from './enterprise-brief.js';
 import { factsForProduct, hasFactSource, useFactsForProduct } from './profile-readiness.js';
 import { researchState } from './business-state.js';
@@ -53,23 +54,6 @@ const uniqueStrings = (values: Array<string | undefined | null>, max = 20): stri
   }
   return out;
 };
-
-function inferOfferingMode(productName: string, industry: string, corpus: string): ProductOfferingMode {
-  const s = `${productName} ${industry} ${corpus}`.toLowerCase();
-  if (/saas|软件|平台|api|云服务|咨询|开发服务|运维服务|技术服务|外包服务|培训|solution service/.test(s)) {
-    return 'SOFTWARE_SERVICE';
-  }
-  if (/工程总包|epc成套|成套设备|整线|产线集成|系统集成|交钥匙|turnkey/.test(s)) {
-    return 'ENGINEERING_PROJECT';
-  }
-  if (/来图加工|来样定制|代工|oem|odm|cnc加工|模具定制|注塑加工|贴牌/.test(s)) {
-    return 'CUSTOM_OEM';
-  }
-  if (/服装|服饰|鞋帽|箱包|食品|饮料|美妆|护肤|日化|家具|玩具|母婴|消费品|零售/.test(s)) {
-    return 'CONSUMER_GOODS';
-  }
-  return 'STANDARD_GOODS';
-}
 
 function extractHsCodes(text: string): string[] {
   const matches = text.match(/(?:HS|税号|编码)[^0-9]{0,8}(\d{4,10}(?:\.\d{2})?)/gi) ?? [];
@@ -646,7 +630,7 @@ export async function listProductAiSpecs(
       authorizedTerms,
       memoryRedlines,
       memoryBuyerHints,
-      profileBuyerSegments: brief.hints.buyers,
+      profileBuyerSegments: documentedSegments(backed, prod.name, brief.hints.buyers),
       profileBoundaries: brief.hints.boundaries,
       sourceCount: sources.size,
     });
@@ -715,7 +699,7 @@ export async function compileProductAiSpec(
     authorizedTerms,
     memoryRedlines,
     memoryBuyerHints,
-    profileBuyerSegments: brief.hints.buyers,
+    profileBuyerSegments: documentedSegments(backed, trimmedName, brief.hints.buyers),
     profileBoundaries: brief.hints.boundaries,
     sourceCount: sources.size,
     prior,

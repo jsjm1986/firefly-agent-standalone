@@ -31,6 +31,7 @@ export function AutopilotBar({
   canWrite,
   isAdmin = true,
   onDataChange,
+  initialReview,
   onPrompt,
 }: {
   companyId?: string;
@@ -38,10 +39,11 @@ export function AutopilotBar({
   canWrite: boolean;
   isAdmin?: boolean;
   onDataChange: (next: AutopilotDashboard) => void;
+  initialReview?: string;
   onPrompt?: (text: string, autoSend?: boolean) => void;
 }) {
-  const { message } = App.useApp();
-  const [activeOverlay, setActiveOverlay] = useState<'readiness' | 'approvals' | null>(null);
+  const { message, modal } = App.useApp();
+  const [activeOverlay, setActiveOverlay] = useState<'readiness' | 'approvals' | null>(initialReview ? 'approvals' : null);
   const [busy, setBusy] = useState<'run' | 'decide' | 'mode' | null>(null);
   const [rejectingId, setRejectingId] = useState<string | null>(null);
   const [rejectReason, setRejectReason] = useState('');
@@ -113,6 +115,34 @@ export function AutopilotBar({
 
   const decide = async (ids: string[], decision: 'APPROVE' | 'REJECT', reason?: string) => {
     if (!ids.length || busy) return;
+    if (decision === 'APPROVE') {
+      const items = pending.filter((a) => ids.includes(a.id));
+      if (!items.length || items.length !== ids.length) return;
+      const confirmed = await new Promise<boolean>((resolve) =>
+        modal.confirm({
+          title: '确认批准以下 ' + items.length + ' 项？',
+          content: (
+            <div style={{ maxHeight: '45vh', overflow: 'auto' }}>
+              <p>批准后可能立即对外发送。请核对收件人与内容。</p>
+              {items.map((a) => (
+                <div key={a.id}>
+                  <b>
+                    {a.customerName} · {a.toEmail}
+                  </b>
+                  <p>{a.subject}</p>
+                  <p>{a.previewText}</p>
+                </div>
+              ))}
+            </div>
+          ),
+          okText: '确认批准',
+          cancelText: '取消',
+          onOk: () => resolve(true),
+          onCancel: () => resolve(false),
+        }),
+      );
+      if (!confirmed) return;
+    }
     setBusy('decide');
     try {
       const res = await apiRequest<{
@@ -276,7 +306,7 @@ export function AutopilotBar({
         open={Boolean(readinessOpen && readiness)}
         onClose={closeOverlays}
         placement="right"
-        width="min(820px, 94vw)"
+        size="min(820px, 94vw)"
         className="ap-portal-drawer"
         title={
           readiness ? (
@@ -398,7 +428,7 @@ export function AutopilotBar({
         open={Boolean(expanded && pending.length > 0)}
         onClose={closeOverlays}
         placement="right"
-        width="min(780px, 94vw)"
+        size="min(780px, 94vw)"
         className="ap-portal-drawer"
         title={`今日批示包（${pending.length} 项待您拍板）`}
         extra={
@@ -426,95 +456,97 @@ export function AutopilotBar({
       >
         <div className="ap-drawer-content">
           <ul className="ap-batch-list">
-            {pending.map((item) => (
-              <li key={item.id} className="ap-batch-item">
-                <div>
-                  <div className="ap-batch-meta">
-                    <strong>{item.customerName}</strong>
-                    <span className={item.riskTier === 'L3_REDLINE' ? 'ap-tag ap-tag-redline' : 'ap-tag'}>
-                      {KIND_ZH[item.kind]}
-                      {item.sequenceStep ? ` · 第 ${item.sequenceStep} 封` : ''}
-                    </span>
-                    <span className="ap-tag">{item.toEmail}</span>
-                  </div>
-                  <p className="ap-batch-summary">
-                    主题：{item.subject} · {item.chineseSummary}
-                  </p>
-                  {item.prefillQuote ? (
-                    <p className="ap-batch-quote">
-                      自动报价试算：{item.prefillQuote.product} × {item.prefillQuote.quantity} {item.prefillQuote.unit} ·{' '}
-                      {item.prefillQuote.term} {item.prefillQuote.currency} {item.prefillQuote.estimatedTotal ?? '待补全'}
+            {[...pending]
+              .sort((a, b) => Number(b.id === initialReview) - Number(a.id === initialReview))
+              .map((item) => (
+                <li key={item.id} className="ap-batch-item">
+                  <div>
+                    <div className="ap-batch-meta">
+                      <strong>{item.customerName}</strong>
+                      <span className={item.riskTier === 'L3_REDLINE' ? 'ap-tag ap-tag-redline' : 'ap-tag'}>
+                        {KIND_ZH[item.kind]}
+                        {item.sequenceStep ? ` · 第 ${item.sequenceStep} 封` : ''}
+                      </span>
+                      <span className="ap-tag">{item.toEmail}</span>
+                    </div>
+                    <p className="ap-batch-summary">
+                      主题：{item.subject} · {item.chineseSummary}
                     </p>
-                  ) : null}
-                </div>
-                <div className="ap-batch-btns">
-                  {item.prefillQuote ? (
+                    {item.prefillQuote ? (
+                      <p className="ap-batch-quote">
+                        自动报价试算：{item.prefillQuote.product} × {item.prefillQuote.quantity} {item.prefillQuote.unit} ·{' '}
+                        {item.prefillQuote.term} {item.prefillQuote.currency} {item.prefillQuote.estimatedTotal ?? '待补全'}
+                      </p>
+                    ) : null}
+                  </div>
+                  <div className="ap-batch-btns">
+                    {item.prefillQuote ? (
+                      <Link
+                        className="rg-btn rg-btn-sm"
+                        to={`/quotation?company=${encodeURIComponent(companyId)}&customerId=${encodeURIComponent(item.customerId)}&approvalId=${encodeURIComponent(item.id)}`}
+                        onClick={closeOverlays}
+                      >
+                        去确认报价
+                      </Link>
+                    ) : null}
                     <Link
                       className="rg-btn rg-btn-sm"
-                      to={`/quotation?company=${encodeURIComponent(companyId)}&customerId=${encodeURIComponent(item.customerId)}&approvalId=${encodeURIComponent(item.id)}`}
+                      to={`/inbox?company=${encodeURIComponent(companyId)}&customerId=${encodeURIComponent(item.customerId)}`}
                       onClick={closeOverlays}
                     >
-                      去确认报价
+                      查看来往
                     </Link>
-                  ) : null}
-                  <Link
-                    className="rg-btn rg-btn-sm"
-                    to={`/inbox?company=${encodeURIComponent(companyId)}&customerId=${encodeURIComponent(item.customerId)}`}
-                    onClick={closeOverlays}
-                  >
-                    查看来往
-                  </Link>
-                  {canWrite ? (
-                    <>
-                      <button
-                        type="button"
-                        className="ap-seal-btn"
-                        disabled={busy !== null}
-                        onClick={() => void decide([item.id], 'APPROVE')}
-                      >
-                        批准发出
-                      </button>
-                      <button
-                        type="button"
-                        className="rg-btn rg-btn-sm"
-                        disabled={busy !== null}
-                        onClick={() => {
-                          if (rejectingId === item.id) {
-                            setRejectingId(null);
-                            setRejectReason('');
-                          } else {
-                            setRejectingId(item.id);
-                            setRejectReason('');
-                          }
-                        }}
-                      >
-                        {rejectingId === item.id ? '取消' : '驳回'}
-                      </button>
-                    </>
-                  ) : null}
-                </div>
-                {rejectingId === item.id ? (
-                  <div className="ap-reject-row">
-                    <input
-                      type="text"
-                      className="ap-reject-input"
-                      value={rejectReason}
-                      maxLength={200}
-                      placeholder="可选填写驳回原因（如：该客户不报 FOB / 语气太生硬），AI 会自动记入红线避免再犯"
-                      onChange={(e) => setRejectReason(e.target.value)}
-                    />
-                    <button
-                      type="button"
-                      className="rg-btn rg-btn-sm rg-btn-primary"
-                      disabled={busy !== null}
-                      onClick={() => void decide([item.id], 'REJECT', rejectReason)}
-                    >
-                      确认驳回
-                    </button>
+                    {canWrite ? (
+                      <>
+                        <button
+                          type="button"
+                          className="ap-seal-btn"
+                          disabled={busy !== null}
+                          onClick={() => void decide([item.id], 'APPROVE')}
+                        >
+                          批准发出
+                        </button>
+                        <button
+                          type="button"
+                          className="rg-btn rg-btn-sm"
+                          disabled={busy !== null}
+                          onClick={() => {
+                            if (rejectingId === item.id) {
+                              setRejectingId(null);
+                              setRejectReason('');
+                            } else {
+                              setRejectingId(item.id);
+                              setRejectReason('');
+                            }
+                          }}
+                        >
+                          {rejectingId === item.id ? '取消' : '驳回'}
+                        </button>
+                      </>
+                    ) : null}
                   </div>
-                ) : null}
-              </li>
-            ))}
+                  {rejectingId === item.id ? (
+                    <div className="ap-reject-row">
+                      <input
+                        type="text"
+                        className="ap-reject-input"
+                        value={rejectReason}
+                        maxLength={200}
+                        placeholder="可选填写驳回原因（如：该客户不报 FOB / 语气太生硬），AI 会自动记入红线避免再犯"
+                        onChange={(e) => setRejectReason(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="rg-btn rg-btn-sm rg-btn-primary"
+                        disabled={busy !== null}
+                        onClick={() => void decide([item.id], 'REJECT', rejectReason)}
+                      >
+                        确认驳回
+                      </button>
+                    </div>
+                  ) : null}
+                </li>
+              ))}
           </ul>
         </div>
       </Drawer>

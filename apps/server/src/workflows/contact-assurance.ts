@@ -2,6 +2,7 @@ import {
   directoryPage,
   gradeRole,
   historicalPage,
+  linkedContactFindings,
   publicSubpage,
   type SafeWebsiteSourceFetcher,
   type WebsiteFetchResult,
@@ -10,7 +11,7 @@ import { currentPurchasingHead, type ContactAssurance, type ProcurementFinding, 
 import type { CustomerChannel, ConversationMessage } from '../db/types.js';
 import { confirmedOutreachChannel } from '../db/customer-verification.js';
 import type { WebsiteSourceFetcherLike } from '../routes/sources.js';
-import { inboundText } from './response-strategy.js';
+import { isMailboxBounce, isSyncedMail, hasCustomerReply } from './response-strategy.js';
 
 const day = 86400000;
 const fold = (s: string) =>
@@ -115,9 +116,10 @@ function assessPage(page: WebsiteFetchResult, name: string, role: string) {
     .filter(Boolean);
   const directory = directoryPage(page) || team.test(fold(new URL(page.canonicalUrl).pathname + ' ' + page.title));
   const archive = historicalPage(page) || /\b(?:news|blog|press|archive|events?|20\d\d)\b/.test(fold(page.canonicalUrl + ' ' + page.title));
-  let listed = false;
-  let conflict = false;
   const person = fold(name);
+  const cards = linkedContactFindings(page, page.canonicalUrl, '', true).filter((f) => f.name && fold(f.name) === person);
+  let listed = cards.some((f) => currentPurchasingHead(f) && fold(f.role ?? '') === fold(role));
+  let conflict = cards.some((f) => f.tenure === 'HISTORICAL');
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
     if (!(' ' + line + ' ').includes(' ' + person + ' ') || line.length > 240) continue;
@@ -214,9 +216,6 @@ type MailContext = {
   channels: CustomerChannel[];
   messages: ConversationMessage[];
 };
-const bounced =
-  /\b(?:undeliverable|delivery (?:failed|failure|status notification)|mail delivery (?:failed|subsystem)|recipient address rejected|address not found|unknown user|user unknown|mailbox unavailable|no such (?:user|mailbox)|5[.]1[.]1|550[ -]5\.)\b|退信|投递失败|收件人不存在|邮件无法送达/iu;
-
 // CRM evidence is evaluated afresh, never carried into the next review as permission.
 export function assessContactMail(c: SupplyCandidate, ctx: MailContext, now: number): ContactAssurance[] {
   const root = rootOf(c);
@@ -265,25 +264,18 @@ export function assessContactMail(c: SupplyCandidate, ctx: MailContext, now: num
         )
         .sort((a, b) => Date.parse(b.occurredAt) - Date.parse(a.occurredAt));
       const latest = inbound[0];
-      const sync = (m: ConversationMessage) => m.origin === 'ZOHO_API_SYNC' && /^zoho:\S+$/.test(m.externalReference ?? '');
+
       const stamp = Date.parse(latest?.occurredAt ?? '');
       const bounce = inbound.find(
-        (m) =>
-          (sync(m) || m.origin === 'MANUAL_IMPORT') &&
-          Date.parse(m.occurredAt) <= now &&
-          bounced.test(m.originalText.split(/^\s*(?:>|On .+wrote:|From:|发件人[:：])/im, 1)[0]!),
+        (m) => (isSyncedMail(m) || m.origin === 'MANUAL_IMPORT') && Date.parse(m.occurredAt) <= now && isMailboxBounce(m.originalText),
       );
-      if (
-        bounce &&
-        (!latest || stamp > now || Date.parse(bounce.occurredAt) >= stamp || !sync(latest) || !inboundText(latest.originalText))
-      )
+      if (bounce && (!latest || stamp > now || Date.parse(bounce.occurredAt) >= stamp || !hasCustomerReply(latest, channel.address)))
         mail = 'BOUNCED';
       else if (
         latest &&
         stamp <= now &&
         stamp >= now - 90 * day &&
-        sync(latest) &&
-        inboundText(latest.originalText) &&
+        hasCustomerReply(latest, channel.address) &&
         (job === 'CORROBORATED' || job === 'LISTED') &&
         !inbound.slice(1).some((m) => Date.parse(m.occurredAt) === stamp)
       )

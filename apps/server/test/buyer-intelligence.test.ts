@@ -202,8 +202,37 @@ describe('潜在客户多源权威情报与定期/即时保鲜闭环', () => {
       channels.some((c) => c.type === 'WEBSITE' && c.address === 'https://nordgrid.example.de' && c.verificationStatus === 'VERIFIED'),
     ).toBe(true);
     expect(
-      channels.some((c) => c.type === 'EMAIL' && c.address === 'procurement@nordgrid.example.de' && c.verificationStatus === 'VERIFIED'),
+      channels.some((c) => c.type === 'EMAIL' && c.address === 'procurement@nordgrid.example.de' && c.verificationStatus === 'UNVERIFIED'),
     ).toBe(true);
+
+    // 同一公开地址后来获得商业库核验时保留原始渠道 ID。
+    const before = channels.find((c) => c.address === 'procurement@nordgrid.example.de')!;
+    await refreshBuyerIntelligence(
+      {
+        ...healthyDeps,
+        enrichmentClient: {
+          async enrichDomain() {
+            return [
+              {
+                email: before.address,
+                verified: true,
+                source: 'HUNTER' as const,
+                fullName: 'Procurement',
+                jobTitle: 'Purchasing',
+                isRoleEmail: true,
+              },
+            ];
+          },
+        },
+      },
+      principal,
+      company.id,
+      customerId,
+      { trigger: 'manual' },
+    );
+    expect(
+      (await fixture.repository.listCustomerChannels(principal, customerId)).filter((c) => c.address === before.address),
+    ).toMatchObject([{ id: before.id, verificationStatus: 'VERIFIED' }]);
 
     // 校验已自动反哺 BUYER_AI_BRIEF.hookPoints 与 buildOutreachReplyAiContext
     const aiCtx1 = await buildOutreachReplyAiContext(fixture.repository, principal, company.id, customerId);

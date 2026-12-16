@@ -243,7 +243,7 @@ export function MailCenterBar({
         confirmLoading={claiming}
         onOk={() => void submitClaim()}
         onCancel={() => setClaimEmail('')}
-        destroyOnClose
+        destroyOnHidden
       >
         <div className="mc-claim-modal">
           <p className="mc-claim-desc">

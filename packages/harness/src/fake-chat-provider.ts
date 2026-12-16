@@ -74,6 +74,11 @@ export class FakeChatProvider implements ChatProvider {
 
     const [instruction, pageJson] = text.split('\n[本次页面引用] ');
     text = instruction ?? text;
+    if (/潜在客户方向|客户类型|谁会买|谁可能采购|潜在买家类型|客户泛化/.test(text)) {
+      const product = /产品「([^」]+)」/u.exec(text)?.[1];
+      const c = call('profile_buyer_routes', product ? { product } : {});
+      if (c) return { content: '我先按产品查看可能的买方和合作方式。', toolCalls: [c] };
+    }
     if (specs.has('buyer_files')) {
       const last = request.messages.findLast((m) => m.role === 'tool');
       const previous = asRecord(last && tryParseToolContent(last.content)?.['output']);
@@ -271,6 +276,14 @@ export class FakeChatProvider implements ChatProvider {
       return { content: emptyCompanyGuidance(), toolCalls: [] };
     }
 
+    // 查阅、否定和说明性问题不会转成批量写操作。
+    if (
+      /审批|放行|批准|批示|待拍板/.test(text) &&
+      /不要|别|取消|不许|暂不|先不|不准|不放行|不批准|查看|查询|看看|如何|怎么|能否|是否|[?？]/.test(text)
+    ) {
+      const status = call('autopilot_get_status', await companyArg());
+      return { content: '仅查看待处理事项，未变更审批或发送状态。', toolCalls: status ? [status] : [] };
+    }
     // 零基础全自动托管主链路（优先于泛化的「画像」「报价」「市场」关键词）
     if (/一键确认.*(?:企业资料|画像|档案)|批量确认.*(?:企业资料|事实|档案)/.test(text) && specs.has('profile_quick_confirm')) {
       const c = call('profile_quick_confirm', { ...(await companyArg()), approveAllBacked: true });
@@ -323,7 +336,8 @@ export class FakeChatProvider implements ChatProvider {
       const parsed = parsePriceCatalogText(text);
       if (!parsed) {
         return {
-          content: '请直接告诉我产品名称和工厂出厂单价，例如：「录入底价：玻璃绝缘子 U120B 出厂价 12.5 美元，起订量 500 件，毛利 20%」。',
+          content:
+            '请告诉我产品名称、出厂单价和币种、起订数量及单位，例如：「录入底价：玻璃绝缘子 U120B 出厂价 12.5 美元，起订量 500 件，毛利 20%」。',
           toolCalls: [],
         };
       }
@@ -1089,12 +1103,21 @@ function parsePriceCatalogText(text: string): {
     /(\d+(?:\.\d{1,4})?)\s*(?:美元|美金|USD|人民币|元|CNY|欧元|EUR)/i.exec(text);
   if (!priceMatch?.[1]) return null;
   const exwUnitPrice = priceMatch[1];
-  const currency = /人民币|CNY|RMB|￥|元(?!件)/i.test(text) ? 'CNY' : /欧元|EUR/i.test(text) ? 'EUR' : 'USD';
-  const moqMatch = /(?:起订量|最少订|MOQ)\s*(?:为|是|:|：)?\s*(\d+)/i.exec(text);
+  const currency = /美元|美金|USD|US\$/i.test(text)
+    ? 'USD'
+    : /欧元|EUR/i.test(text)
+      ? 'EUR'
+      : /人民币|CNY|RMB|￥|\d\s*元(?!件)/i.test(text)
+        ? 'CNY'
+        : null;
+  if (!currency) return null;
+  const moqMatch = /(?:起订量?|最少订|MOQ)\s*(?:为|是|:|：)?\s*(\d+)\s*(件|个|片|套|台|箱|吨|公斤|千克|pcs?|sets?|kg|tons?)/i.exec(text);
+  const unit = moqMatch?.[2];
+  if (!unit || !moqMatch?.[1] || Number(moqMatch[1]) < 1) return null;
   const marginMatch = /(?:毛利(?:率)?|利润(?:率)?)\s*(?:为|是|:|：)?\s*(\d+(?:\.\d{1,2})?)\s*%?/i.exec(text);
   const cleanedName =
     /[「“"]([^」”"]{2,80})[」”"]/.exec(text)?.[1]?.trim() ??
-    /(?:底价|价目|报价参数|产品)[:：]\s*([^，,。；;\n]+?)(?:\s*(?:出厂|底价|单价|EXW|\d))/i.exec(text)?.[1]?.trim() ??
+    /(?:底价|价目|报价参数|产品)[:：]\s*([^，,。；;\n]+?)(?:\s*(?:出厂|底价|单价|EXW))/i.exec(text)?.[1]?.trim() ??
     /(?:录入|添加|新增|更新|设置)\s*(?:一下)?\s*([^，,。；;\n]+?)(?:\s*(?:的)?(?:出厂|底价|单价|EXW))/i.exec(text)?.[1]?.trim() ??
     '主营产品';
   const productName = cleanedName.replace(/^(?:产品|型号|底价|价目)[:：\s]*/, '').trim() || '主营产品';
@@ -1102,7 +1125,8 @@ function parsePriceCatalogText(text: string): {
     productName,
     exwUnitPrice,
     currency,
-    ...(moqMatch?.[1] ? { moq: Math.max(1, Number(moqMatch[1])) } : {}),
+    moq: Number(moqMatch[1]),
+    unit: /^(件|个|pcs?)$/i.test(unit) ? 'pcs' : unit,
     ...(marginMatch?.[1] ? { defaultMarginPct: marginMatch[1] } : {}),
   };
 }

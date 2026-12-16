@@ -4,6 +4,7 @@
  * 2. 在线修订与按字段锁改：人工修订后重跑企业画像不会覆盖，支持单字段解锁；
  * 3. 单条事实在线修订：可改文字、切换「可对外引用 / 仅内部参考」、切换「锁定防覆盖」与核准/驳回。
  */
+import { ProfileBuyerRoutes } from './ProfileBuyerRoutes';
 import { useCallback, useEffect, useState } from 'react';
 import { App } from 'antd';
 import type { CompanyAiProfile } from '@firefly/shared';
@@ -23,6 +24,7 @@ type ClaimRow = {
 };
 
 type ApiPayload = {
+  buyerGroups?: import('@firefly/shared').BuyerRouteGroup[];
   contract: CompanyAiProfile;
   claims: ClaimRow[];
   sourceTitles: Record<string, string>;
@@ -153,7 +155,7 @@ export function CompanyAiProfilePanel({ companyId, canWrite }: { companyId: stri
         `/companies/${encodeURIComponent(companyId)}/profile/ai-contract`,
         { method: 'PUT', body: patch },
       );
-      setData((prev) => (prev ? { ...prev, contract: res.contract } : prev));
+      await load();
       setEditing(false);
       message.success(res.message || '已保存并锁定企业画像 AI 契约');
     } catch (cause) {
@@ -166,11 +168,11 @@ export function CompanyAiProfilePanel({ companyId, canWrite }: { companyId: stri
   const handleUnlock = async (field: string) => {
     if (!canWrite) return;
     try {
-      const res = await apiRequest<{ contract: CompanyAiProfile }>(`/companies/${encodeURIComponent(companyId)}/profile/ai-contract`, {
+      await apiRequest<{ contract: CompanyAiProfile }>(`/companies/${encodeURIComponent(companyId)}/profile/ai-contract`, {
         method: 'PUT',
         body: { unlockFields: [field] },
       });
-      setData((prev) => (prev ? { ...prev, contract: res.contract } : prev));
+      await load();
       message.success(`已解锁「${FIELD_LABELS[field] ?? field}」，恢复随资料事实自动同步`);
     } catch (cause) {
       message.error(cause instanceof Error ? cause.message : '解锁失败');
@@ -398,6 +400,7 @@ export function CompanyAiProfilePanel({ companyId, canWrite }: { companyId: stri
           </div>
         )}
       </section>
+      <ProfileBuyerRoutes companyId={companyId} groups={data.buyerGroups ?? []} />
 
       <section className="aid-panel">
         <div className="aid-head">

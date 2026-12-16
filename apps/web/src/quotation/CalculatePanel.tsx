@@ -85,13 +85,13 @@ export function CalculatePanel({
             <dl className="quote-breakdown">
               {calculation.goodsSubtotal !== null && calculation.goodsSubtotal !== undefined ? (
                 <div>
-                  <dt>货物小计</dt>
+                  <dt>{calculation.term === 'SERVICE' ? '服务小计' : '货物小计'}</dt>
                   <dd>
                     {currency} {calculation.goodsSubtotal}
                   </dd>
                 </div>
               ) : null}
-              {calculation.logisticsSubtotal !== null && calculation.logisticsSubtotal !== undefined ? (
+              {calculation.term !== 'SERVICE' && calculation.logisticsSubtotal !== null && calculation.logisticsSubtotal !== undefined ? (
                 <div>
                   <dt>物流费用小计</dt>
                   <dd>
@@ -144,7 +144,7 @@ export function CalculatePanel({
 
             {calculation.risk ? (
               <details className="quote-term-detail">
-                <summary>术语责任与风险转移</summary>
+                <summary>{calculation.term === 'SERVICE' ? '交付与验收' : '术语责任与风险转移'}</summary>
                 <p>
                   <b>风险：</b>
                   {calculation.risk}

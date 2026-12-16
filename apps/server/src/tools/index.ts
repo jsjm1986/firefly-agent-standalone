@@ -1,3 +1,8 @@
+import { customerSalesPlan, salesContext } from '../workflows/sales-decision.js';
+import { digitalAssetInput } from '@firefly/shared';
+import { listDigitalAssets, saveDigitalAsset } from '../workflows/digital-assets.js';
+import { buyerStage, buyerStages, buyerNext } from '@firefly/shared';
+import { customerImportSchema, runCustomerImport } from '../workflows/customer-import.js';
 import { createTradeDocumentForQuote, tradeDocumentInputSchema } from '../routes/trade-documents.js';
 import { sendQuoteEmailInputSchema, sendQuoteEmailWithPdf } from '../routes/autopilot.js';
 import { licensedFor } from '../env.js';
@@ -239,6 +244,7 @@ function historyOverview<T extends { history?: SupplyTrace[] }>(data: T) {
   return {
     ...rest,
     historySummary: {
+      siteProgress: history.filter((t) => !t.stale && t.siteProgress).map((t) => ({ country: t.country, ...t.siteProgress })),
       total: history.reduce((n, t) => n + (t.stale ? 0 : t.candidates.length), 0),
       stale: history.filter((t) => t.stale).length,
       tool: 'procurement_buyer_history',
@@ -246,6 +252,12 @@ function historyOverview<T extends { history?: SupplyTrace[] }>(data: T) {
   };
 }
 const buyerHistoryInput = companyInput.extend({
+  stage: z
+    .enum(Object.keys(buyerStages) as [keyof typeof buyerStages, ...(keyof typeof buyerStages)[]])
+    .optional()
+    .describe(
+      '按跟进阶段筛选。FIRST 已有在期需求且负责人邮箱通过技术检查，仍需审批。REPLIED 已匹配负责人来信。DEMAND 在期需求待核，HISTORY 历史采购，NURTURE 培育，TARGET 潜在，HOLD 暂停。',
+    ),
   reportId: z.uuid().optional().describe('指定真实市场报告 UUID，留空查询本企业可见报告。'),
   country: z.string().trim().min(2).max(80).optional().describe('采购方所在国家的两位代码或中英文国家名。'),
   buyer: z.string().trim().min(2).max(350).optional().describe('历史采购方名称、名称片段或登记号，不是本企业名称。'),
@@ -258,7 +270,13 @@ const historyKey = (s: string) =>
     .replace(/\p{M}/gu, '')
     .toLowerCase()
     .replace(/[^\p{L}\d]/gu, '');
-const historyLabels = { TRADE: '历史合同或货运', AWARD: '历史授标', CATEGORY: '同类或较早记录', SUPPLEMENT: '补充材料待核实' };
+const historyLabels = {
+  WEBSITE: '企业官网采购线索',
+  TRADE: '历史合同或货运',
+  AWARD: '历史授标',
+  CATEGORY: '同类或较早记录',
+  SUPPLEMENT: '补充材料待核实',
+};
 const uploadHistory =
   '可上传「采购历史.csv」，每行一份已签合同或货运记录，列出类型、国家、买方、卖方、产品、日期、单据编号和公开 HTTPS 来源链接。金额和币种一起填，建议补充双方登记号和 HS 编码。';
 
@@ -277,6 +295,7 @@ async function readBuyerHistory(input: z.output<typeof buyerHistoryInput>, ctx: 
     ...(input.reportId ? { reportId: input.reportId } : {}),
     ...(country ? { country } : {}),
     ...(input.buyer ? { buyer: input.buyer } : {}),
+    ...(input.stage ? { stage: input.stage } : {}),
   };
   const traces = watches.flatMap((w) => (w.history ?? []).filter((t) => t.reportId === w.reportId && (!country || country === t.country)));
   const gaps = new Set<string>();
@@ -291,6 +310,7 @@ async function readBuyerHistory(input: z.output<typeof buyerHistoryInput>, ctx: 
       .filter(
         (c) =>
           (!country || country === (c.country ?? t.country)) &&
+          (!input.stage || buyerStage(c) === input.stage) &&
           (!key || historyKey(c.company).includes(key) || historyKey(c.companyId ?? '') === key),
       )
       .map((c) => ({ t, c }));
@@ -314,11 +334,18 @@ async function readBuyerHistory(input: z.output<typeof buyerHistoryInput>, ctx: 
       historyStatus: c.historyStatus ?? 'SUPPLEMENT',
       knownVia: c.knownVia,
       reason: c.reason,
-      next: c.next,
+      stage: buyerStage(c),
+      stageLabel: buyerStages[buyerStage(c)],
+      next: buyerNext(c),
       priority: c.priority,
       identityChecked: c.identityChecked,
+      ...(c.identityChecked && c.priority !== 'HOLD' && c.website ? { website: c.website, siteSource: c.siteSource } : {}),
+      ...(c.priority !== 'HOLD' && c.buyerLink ? { buyerLink: c.buyerLink, sourcing: c.sourcing?.signals.slice(0, 5) } : {}),
+      ...(c.priority !== 'HOLD' && c.identityChecked && c.decisionChain ? { decisionChain: c.decisionChain } : {}),
       ...(c.priority !== 'HOLD' && c.supplierPages?.length ? { supplierPages: c.supplierPages } : {}),
       opportunity: c.opportunity,
+      commercialEntry: c.commercialEntry,
+      sourcingReview: c.sourcingReview,
       ...(c.directory?.length
         ? {
             directory: c.directory.slice(0, 3),
@@ -363,11 +390,13 @@ async function readBuyerHistory(input: z.output<typeof buyerHistoryInput>, ctx: 
             columns: [
               { key: 'buyer', title: '买家' },
               { key: 'product', title: '产品' },
+              { key: 'stageLabel', title: '推进阶段' },
               { key: 'basis', title: '历史依据' },
               { key: 'next', title: '下一步' },
             ],
             rows: items.map((i) => ({
               buyer: i.buyer + ' · ' + i.country,
+              stageLabel: i.stageLabel,
               product: i.product,
               basis: [historyLabels[i.historyStatus], i.purchases.rows[0]?.date].filter(Boolean).join(' · '),
               next: i.next,
@@ -444,6 +473,9 @@ function fileSummary(file: BuyerFile, detail = false) {
     next: status === 'HOLD' ? '暂停推进，不复核或联系。' : next,
     products: products.slice(0, n),
     missing: missing.slice(0, n),
+    ...(status !== 'HOLD' && file.checks?.length
+      ? { checks: file.checks.slice(0, n).map((check) => ({ ...check, sources: detail ? check.sources : [] })) }
+      : {}),
     eventCount: events.length,
     evidenceCount: evidence.length,
     events: [...events].sort((a, b) => b.at.localeCompare(a.at)).slice(0, detail ? 12 : 1),
@@ -463,6 +495,10 @@ async function readBuyerFiles(input: z.output<typeof buyerFilesInput>, ctx: Serv
   const page = await buyerFiles(ctx.repository, ctx.principal, await companyIdOf(ctx, input), { ...filters, limit, offset });
   const items = page.items.map((f) => fileSummary(f, !!input.id || page.total === 1));
   const caveat = '复核日期是内部安排。历史活动不能证明当前需求，档案不授予联系许可。';
+  const funnelNote =
+    page.funnel && page.funnel.tierA + page.funnel.tierB + page.funnel.tierC > 0
+      ? `商机漏斗：可提交评审 ${page.funnel.qualifiedReview} 家、可审批首联 ${page.funnel.actionableOutreach} 家、深度调查 ${page.funnel.activeInvestigation} 家（A级 ${page.funnel.tierA} 家 / B级 ${page.funnel.tierB} 家 / C级 ${page.funnel.tierC} 家）。`
+      : '';
   const summary =
     (!page.total
       ? input.dueOnly
@@ -473,10 +509,17 @@ async function readBuyerFiles(input: z.output<typeof buyerFilesInput>, ctx: Serv
         : (input.dueOnly
             ? '共 ' + page.total + ' 份档案待复核。'
             : '共 ' + page.total + ' 份买家档案，到期 ' + page.due + ' 份，暂停 ' + page.held + ' 份。') +
+          funnelNote +
           (items.length === 1
             ? '「' + items[0]!.name + '」' + fileStatus[items[0]!.status] + '。' + items[0]!.next + ' '
             : '本页 ' + items.length + ' 份，可按序号选择查看。') +
           (page.nextOffset !== null ? '可继续查看下一页。' : '')) + caveat;
+  const stageText: Record<string, string> = {
+    QUALIFIED_REVIEW: '可评审',
+    ACTIONABLE_OUTREACH: '可审批首联',
+    ACTIVE_INVESTIGATION: '深度调查',
+    WATCH_ONLY: '观察',
+  };
   const ui = items.length
     ? [
         uiBlock(
@@ -486,19 +529,26 @@ async function readBuyerFiles(input: z.output<typeof buyerFilesInput>, ctx: Serv
             columns: [
               { key: 'index', title: '本页序号' },
               { key: 'buyer', title: '买家' },
+              { key: 'priority', title: '分级与阶段' },
               { key: 'state', title: '状态' },
               { key: 'reviewAt', title: '复核日期' },
               { key: 'why', title: '依据' },
               { key: 'next', title: '下一步' },
             ],
-            rows: items.map((f, i) => ({
-              index: i + 1,
-              buyer: f.name + ' · ' + f.country,
-              state: fileStatus[f.status],
-              reviewAt: f.reviewAt?.slice(0, 10) ?? '待定',
-              why: f.why,
-              next: f.next,
-            })),
+            rows: items.map((f, i) => {
+              const top = f.checks?.[0];
+              return {
+                index: i + 1,
+                buyer: f.name + ' · ' + f.country,
+                priority: top?.priorityTier
+                  ? top.priorityTier + '级 · ' + (top.opportunityStage ? (stageText[top.opportunityStage] ?? '') : '')
+                  : '待分级',
+                state: fileStatus[f.status],
+                reviewAt: f.reviewAt?.slice(0, 10) ?? '待定',
+                why: f.why,
+                next: f.next,
+              };
+            }),
           },
           '查看买家档案和复核安排',
         ),
@@ -976,6 +1026,25 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
     ),
 
     readTool(
+      'customer_sales_plan',
+      '按客户和产品核对 commercialEntry 切入条件、复核触发事件、停止条件、采购依据、角色线索、联系限制、历史反馈及复查窗口。不会发送消息。',
+      companyInput.extend({ customerId: id }),
+      async (input, ctx) => {
+        const companyId = await companyIdOf(ctx, input);
+        const customer = await ctx.repository.getCustomer(ctx.principal, input.customerId);
+        if (!customer || customer.companyId !== companyId) throw new AppError(404, 'CUSTOMER_NOT_FOUND', '客户不存在');
+        const [sales, policies, conv] = await Promise.all([
+          salesContext(ctx.repository, ctx.principal, companyId),
+          contactPolicies(ctx.repository, ctx.principal, companyId, customer.id),
+          ctx.repository.getCustomerConversation(ctx.principal, customer.id),
+        ]);
+        const plan = customerSalesPlan(sales, customer);
+        const restriction = policies.blocked.get(customer.id);
+        const next = restriction?.reason || (conv?.lastMessageAt ? '已有往来，核对最新来信和承诺后继续原会话' : plan.decision.reason);
+        return { output: { ...plan, next, restriction, followUpAt: conv?.followUpAt }, summary: customer.legalName + ' · ' + next };
+      },
+    ),
+    readTool(
       'customer_get_detail',
       '读取单个客户详情、联系限制、渠道、任务、会话、已有首封和回复草稿及依据风险。拟稿前必查。',
       z.object({ customerId: id }),
@@ -1028,6 +1097,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
           }),
         );
         const output = {
+          salesPlan: customerSalesPlan(await salesContext(ctx.repository, ctx.principal, customer.companyId), customer),
           restriction,
           pendingDrafts,
           customer,
@@ -1632,7 +1702,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
     {
       ...companyWriteTool(
         'procurement_watch_change',
-        '开启、暂停、恢复或结束公开采购复查。先查询 procurement_watch_list 选择 reportId。默认每天一次，共 7 轮。自动追查供应链与采购交易，trialHsCode 可单独试查海关月度进口。purchaseSources 只接受用户提供或已核原文的历史记录。仅在用户明确要求时传 directoryDomains，最多 3 个已核官网域名，本次提交 Hunter 查询采购岗候选，可能消耗额度。deepSearch 开启联网模型补查，另计模型用量。chainSources 仅在用户提供公开依据后使用，整组替换。仅研究，绝不触达。',
+        '开启、暂停、恢复或结束公开采购复查。先查询 procurement_watch_list 选择 reportId。默认每天一次，共 7 轮，可选最长 365 天，合同到期前分阶段内部复核。自动追查供应链与采购交易，trialHsCode 可单独试查海关月度进口。buyerSites 可指定最多四家企业采购官网，整组替换。仅使用用户提供或已核实的公开网站、HMRC 贸易编号 ukTraderId 和英国 Companies House 公司注册号 ukCompanyNumber。两类编号不可互换，登记董事不等于采购授权人。purchaseSources 只接受用户提供或已核原文的历史记录。仅在用户明确要求时传 directoryDomains，最多 3 个已核官网域名，本次提交 Hunter 查询采购岗候选，可能消耗额度。deepSearch 开启联网模型补查，另计模型用量。chainSources 仅在用户提供公开依据后使用，整组替换。仅研究，绝不触达。',
         companyInput.merge(watchRequest),
         async (input, ctx) => {
           const plan = await changeWatch(
@@ -1672,6 +1742,8 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
                   ...(input.trialHsCode !== undefined ? { trialHsCode: input.trialHsCode } : {}),
                   ...(input.licensedMarkets?.length ? { licensedMarkets: input.licensedMarkets } : {}),
                   ...(input.directoryDomains?.length ? { directoryDomains: input.directoryDomains } : {}),
+                  ...(input.upstreamSources ? { upstreamSources: input.upstreamSources } : {}),
+                  ...(input.buyerSites ? { buyerSites: input.buyerSites } : {}),
                   ...(input.purchaseSources ? { purchaseSources: input.purchaseSources } : {}),
                   ...(input.chainSources ? { chainSources: input.chainSources } : {}),
                 }
@@ -1694,6 +1766,28 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
               : '') +
             (input.directoryDomains?.length
               ? '仅本次将域名 ' + input.directoryDomains.join('、') + ' 提交给 Hunter 查询采购岗位，可能消耗额度。返回人员仅作待核候选。'
+              : '') +
+            (input.action === 'start' && (input.upstreamSources || plan.upstreamSources?.length)
+              ? '每轮核对上游页面 ' +
+                (plan.upstreamSources?.map((s) => s.supplier + ' → ' + s.subject + ' ' + s.url).join('、') || '清空') +
+                '。'
+              : '') +
+            (input.buyerSites
+              ? '定向复查名单改为 ' +
+                (input.buyerSites
+                  .map(
+                    (s) =>
+                      s.company +
+                      ' ' +
+                      s.website +
+                      (s.ukTraderId ? '，向英国海关查询公开编号 ' + s.ukTraderId : '') +
+                      (s.ukCompanyNumber ? '，查英国公司登记 ' + s.ukCompanyNumber : '') +
+                      (s.tradePreview ? '，附待核公开样本 ' + s.tradePreview.source : '') +
+                      (s.receiptSamples?.length ? '，附收货样本 ' + s.receiptSamples.length + ' 条' : '') +
+                      (s.proofPages?.length ? '，核对买方原文 ' + s.proofPages.join('、') : ''),
+                  )
+                  .join('、') || '空') +
+                '。'
               : '') +
             (input.purchaseSources ? '补充 ' + input.purchaseSources.length + ' 条待核交易。' : '') +
             (input.chainSources ? '替换为 ' + input.chainSources.length + ' 条外部依据。' : '') +
@@ -1778,6 +1872,9 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
                 .map((m) => m.product + ' · ' + m.country + (m.mode === 'simulated' ? '（模拟）' : ''))
                 .join('，')
             : '尚无有效的已选市场',
+          ...brief.products
+            .slice(0, 4)
+            .map((p) => p.name + ' · ' + (p.readiness?.outreach ? '已具备营销资料' : '待完善') + ' · 下一步' + p.readiness?.next),
           '进行中和暂缓商机 ' + brief.counts.opportunities + ' 项，待回复客户 ' + brief.counts.replies + ' 家',
         ].join('。');
         return {
@@ -1820,6 +1917,63 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
       },
     ),
 
+    readTool(
+      'profile_buyer_routes',
+      '按产品查看潜在客户类型、可能合作方式和研究优先级，提供所有产品索引。省略 companyId 使用工作区默认企业，省略 product 查看首个可研究产品。仅为假设，不能计为商机。',
+      companyInput.extend({ product: z.string().trim().min(1).max(200).optional(), offset: z.number().int().min(0).optional() }),
+      async (input, ctx) => {
+        const companyId = await companyIdOf(ctx, input);
+        const { buyerGroups } = await getCompanyAiProfile(ctx.repository, ctx.principal, companyId);
+        const group = input.product
+          ? buyerGroups.find((g) => normalizedFactText(g.product) === normalizedFactText(input.product!))
+          : buyerGroups[0];
+        const offset = input.offset ?? 0,
+          items = group?.rows.slice(offset, offset + 12) ?? [],
+          total = group?.rows.length ?? 0;
+        const caveat = '仅供内部研究。优先级表示核查顺序，角色与合作方式待验证。';
+        return {
+          output: {
+            view: 'profile_buyer_routes',
+            series: group?.series,
+            products: buyerGroups.map((g) => ({ product: g.product, ready: g.ready, total: g.rows.length, series: g.series })),
+            product: group?.product,
+            question: group?.question,
+            ready: group?.ready,
+            items,
+            total,
+            offset,
+            nextOffset: offset + items.length < total ? offset + items.length : null,
+            caveat,
+          },
+          summary: group
+            ? group.product + ' · ' + total + ' 条潜在客户方向。' + (group.question ?? '') + caveat
+            : '请先核对画像中的产品或服务名称。',
+          ui: items.length
+            ? [
+                uiBlock(
+                  'DataTable',
+                  {
+                    title: group!.product + ' · 潜在客户方向（待核实）',
+                    columns: [
+                      { key: 'channel', title: '渠道与角色' },
+                      { key: 'target', title: '重点对象' },
+                      { key: 'way', title: '可能合作方式' },
+                      { key: 'priority', title: '研究优先级' },
+                    ],
+                    rows: items.map((r) => ({
+                      channel: r.channel + ' · ' + { BUYER: '买方', PARTNER: '伙伴', INFLUENCER: '影响者' }[r.relationship],
+                      target: r.targets.join('、'),
+                      way: r.cooperation,
+                      priority: r.priority,
+                    })),
+                  },
+                  'detail',
+                ),
+              ]
+            : [],
+        };
+      },
+    ),
     readTool('profile_get', '读取最新企业画像。', companyInput, async (input, ctx) => {
       const companyId = await companyIdOf(ctx, input);
       const [profile, company] = await Promise.all([
@@ -2016,6 +2170,24 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
       };
     }),
 
+    readTool(
+      'digital_asset_list',
+      '查询当前企业归档的官网、平台店铺、社媒主页、业务号和域名邮箱。归档不代表通道授权。',
+      companyInput,
+      async (input, ctx) => {
+        const items = await listDigitalAssets(ctx.repository, ctx.principal, await companyIdOf(ctx, input));
+        return { output: { items }, summary: '已读取 ' + items.length + ' 份海外数字资产档案。登记不代表账号已授权。' };
+      },
+    ),
+    companyWriteTool(
+      'digital_asset_save',
+      '用户明确要求时归档本企业公开主页、平台、业务号或域名邮箱。不得记录密码与密钥。更新或停用先查版本，不授权任何收发。',
+      companyInput.merge(digitalAssetInput),
+      async (input, ctx) => {
+        const item = await saveDigitalAsset(ctx.repository, ctx.principal, await companyIdOf(ctx, input), input);
+        return { output: { item }, summary: (item.inactive ? '已停用档案 · ' : '已归档 · ') + item.name + '。未改变实际通道授权。' };
+      },
+    ),
     readTool('integration_list', '读取集成状态列表。', companyInput, async (input, ctx) => {
       const companyId = await companyIdOf(ctx, input);
       const records = await ctx.repository.listWorkspaceRecords(ctx.principal, companyId, 'INTEGRATION');
@@ -2924,7 +3096,12 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
         opportunityId: id.optional(),
         customerId: z.string().uuid().optional().describe('报价客户 UUID；可改传 customerName 自动匹配工作台客户'),
         customerName: z.string().trim().min(1).max(200).optional().describe('客户名称（自动匹配本企业客户档案）'),
-        term: z.enum(['EXW', 'FCA', 'FOB', 'CFR', 'CIF', 'CPT', 'CIP']).optional().describe('贸易条款，默认 EXW'),
+        term: z
+          .enum(['EXW', 'FCA', 'FOB', 'CFR', 'CIF', 'CPT', 'CIP', 'SERVICE'])
+          .optional()
+          .describe('请明确货物贸易术语，服务用 SERVICE，需确认范围、币种、单位、成本、毛利、付款和交期'),
+        packingIncluded: z.boolean().optional().describe('手填货物成本时须确认已含约定出口包装'),
+        serviceScope: z.string().trim().min(1).max(300).optional().describe('服务交付范围或方式'),
         currency: z.enum(['USD', 'EUR', 'CNY', 'GBP', 'JPY', 'AUD', 'SGD', 'MYR', 'AED']).optional().describe('报价币种，默认 USD'),
         goods: z
           .array(
@@ -2985,10 +3162,13 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
           if (!resolvedCustomerId && input.customerName) {
             const customers = await ctx.repository.listCustomers(ctx.principal, companyId);
             const needle = input.customerName.trim().toLowerCase();
-            const matched = customers.find(
+            const candidates = customers.filter(
               (c) => c.legalName.toLowerCase().includes(needle) || (c.domain ?? '').toLowerCase().includes(needle),
             );
-            if (matched) resolvedCustomerId = matched.id;
+            const exact = candidates.filter((c) => c.legalName.toLowerCase() === needle || c.domain?.toLowerCase() === needle);
+            const matches = exact.length ? exact : candidates;
+            if (matches.length > 1) throw new AppError(422, 'QUOTE_CUSTOMER_AMBIGUOUS', '匹配到多位客户，请先确认客户全名或编号');
+            resolvedCustomerId = matches[0]?.id;
           }
           if (!resolvedCustomerId) {
             throw new AppError(422, 'QUOTE_CUSTOMER_REQUIRED', '请先指定要报价的客户（请提供工作台中的客户名称或先将买家导入客户工作台）');
@@ -2998,23 +3178,76 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
           const validUntil = new Date(Date.parse(today + 'T00:00:00Z') + (input.validDays ?? 30) * 86_400_000).toISOString().slice(0, 10);
           const q = tradeCore.makeQuote({ today });
           const term = input.term ?? 'EXW';
-          const currency = input.currency ?? catalog[0]?.currency ?? 'USD';
+          const service = term === 'SERVICE';
+          if (
+            service &&
+            (!input.serviceScope ||
+              !input.currency ||
+              !input.payment ||
+              !input.leadTime ||
+              input.marginPct === undefined ||
+              input.goods.some((g) => !g.unit || g.unitCost === undefined))
+          )
+            throw new AppError(422, 'SERVICE_TERMS_REQUIRED', '请明确服务范围、币种、计价单位、成本、毛利、付款及交期');
+          if (
+            service &&
+            [
+              input.freight,
+              input.originCharges,
+              input.insuranceRate,
+              input.insurancePremium,
+              input.loadingPort,
+              input.destinationPort,
+            ].some((x) => x !== undefined)
+          )
+            throw new AppError(422, 'SERVICE_LOGISTICS', '请将实体货运与服务交付分别报价');
+          // 正式报价只沿用同一产品的条款。多行存在分歧或缺项时，由用户明确本单条件。
+          const key = (s: string) => s.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
+          const matches = input.goods.map((row) => {
+            if (service) return undefined;
+            const same = catalog.filter((c) => key(c.productName) === key(row.description));
+            if (same.length > 1) throw new AppError(422, 'QUOTE_PRODUCT_AMBIGUOUS', '底价表中有同名产品，请核对型号并合并重复记录');
+            return same[0];
+          });
+          const common = <K extends 'currency' | 'defaultMarginPct' | 'paymentTerms' | 'leadTime' | 'loadingPort'>(prop: K) => {
+            const value = matches[0]?.[prop];
+            return value && matches.every((c) => c?.[prop] === value) ? value : undefined;
+          };
+          const currency = input.currency ?? common('currency');
+          const loadingPort = input.loadingPort || common('loadingPort') || '';
+          const rate = input.marginPct ?? common('defaultMarginPct');
+          const payment = input.payment || common('paymentTerms');
+          const leadTime = input.leadTime || common('leadTime');
+          const gaps = [
+            !service && !input.term && '贸易术语',
+            !service && !matches.every(Boolean) && !input.packingIncluded && '是否含出口包装',
+            !currency && '报价币种',
+            !loadingPort && !service && '交货地点或装运港',
+            rate === undefined && '目标毛利率',
+            !payment && '付款条件',
+            !leadTime && '交期及起算条件',
+          ];
+          input.goods.forEach((row, i) => {
+            const item = matches[i];
+            if (!item && !row.unit) gaps.push(row.description + '的单位');
+            if (!item && row.unitCost === undefined) gaps.push(row.description + '的单位成本');
+            if (item && row.unit && key(row.unit) !== key(item.unit) && row.unitCost === undefined)
+              gaps.push(row.description + '换算后的单位成本');
+            if (item && Number(row.quantity) < item.moq) gaps.push(row.description + '低于起订量，请核对底价表或调整数量');
+          });
+          if (!currency || !payment || !leadTime || rate === undefined || gaps.some(Boolean))
+            throw new AppError(
+              422,
+              'QUOTE_TERMS_REQUIRED',
+              '生成正式报价前请补充或核对' + gaps.filter(Boolean).join('、') + '。可先在报价构建器试算。',
+            );
           q.customerId = resolvedCustomerId;
           q.term = term;
           q.currency = currency;
           q.validUntil = validUntil;
-          q.conditions.packingIncluded = true;
-
-          let matchedCatalogItem = catalog[0];
+          q.conditions.packingIncluded = !service && (input.packingIncluded ?? matches.every(Boolean));
           q.goods = input.goods.map((row, idx) => {
-            const needle = row.description.toLowerCase();
-            const catItem = catalog.find(
-              (item) =>
-                item.productName.toLowerCase().includes(needle) ||
-                needle.includes(item.productName.toLowerCase()) ||
-                (item.hsCode && needle.includes(item.hsCode.toLowerCase())),
-            );
-            if (catItem && idx === 0) matchedCatalogItem = catItem;
+            const catItem = matches[idx];
             const resolvedUnitCost = row.unitCost !== undefined ? String(row.unitCost) : (catItem?.exwUnitPrice ?? '');
             if (!resolvedUnitCost) {
               throw new AppError(
@@ -3027,27 +3260,41 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
               id: `item-${idx + 1}`,
               description: row.description,
               quantity: String(row.quantity),
-              unit: row.unit ?? catItem?.unit ?? 'pcs',
+              unit: row.unit ?? catItem?.unit ?? '',
               unitCost: resolvedUnitCost,
-              currency: catItem?.currency ?? currency,
-              source: row.source || (catItem ? `企业基础底价表（${catItem.productName}）` : '对话确认出厂成本'),
+              currency: row.unitCost !== undefined ? currency : (catItem?.currency ?? currency),
+              source:
+                row.source ||
+                (catItem && row.unitCost === undefined
+                  ? `企业基础底价表（${catItem.productName}）`
+                  : service
+                    ? '对话确认服务成本'
+                    : '对话确认出厂成本'),
               validUntil,
               status: 'quoted',
             };
           });
 
-          const loadingPort = input.loadingPort || matchedCatalogItem?.loadingPort || 'Shanghai';
           const destinationPort = input.destinationPort || '';
-          q.route.origin = loadingPort || 'Seller Factory';
+          q.route.origin = loadingPort;
           q.route.loadingPort = loadingPort;
           q.route.destinationPort = destinationPort;
           q.route.handover = loadingPort;
           q.route.destinationPlace = destinationPort;
           q.route.destinationCharges = 'buyer';
-          q.pricing.rate = String(input.marginPct ?? matchedCatalogItem?.defaultMarginPct ?? '18');
-          q.conditions.payment = input.payment || matchedCatalogItem?.paymentTerms || '30% T/T deposit, 70% before shipment';
-          q.conditions.leadTime = input.leadTime || matchedCatalogItem?.leadTime || '25-30 days after deposit';
+          q.pricing.rate = String(rate);
+          q.conditions.payment = payment;
+          q.conditions.leadTime = leadTime;
           q.notes = input.notes ?? '';
+          if (service) {
+            q.route.origin = input.serviceScope!;
+            q.route.loadingPort = '';
+            q.route.destinationPort = '';
+            q.route.handover = '';
+            q.route.destinationPlace = '';
+            q.conditions.packingIncluded = false;
+            q.conditions.exclusions = '';
+          }
 
           // 费用映射（绝不编造海运费或保险费，用户提供了才标记 quoted）
           const hasOriginLump = input.originCharges !== undefined && String(input.originCharges).trim() !== '';
@@ -3987,50 +4234,11 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
     companyWriteTool(
       'customer_import',
       '批量导入用户提供的自有客户名单。每行只必填名称和国家，负责人可省略并自动使用当前操作者。preview=true 只预览，确认导入时传 false。',
-      companyInput.extend({
-        preview: z.boolean().default(true),
-        rows: z
-          .array(
-            z.object({
-              legalName: z.string().min(1).max(240),
-              countryCode: z.string().length(2),
-              marketScope: z.string().max(200).optional(),
-              domain: z.string().max(200).optional(),
-              buyerType: z.string().max(100).optional(),
-              contact: z.string().max(200).optional(),
-              role: z.string().max(100).optional(),
-              email: z.string().max(320).optional(),
-              source: z.string().max(200).optional(),
-              note: z.string().max(500).optional(),
-              ownerUserId: id.optional().describe('可省略，系统会将新客户分配给当前操作者；无需向用户追问。'),
-            }),
-          )
-          .min(1)
-          .max(500),
-      }),
+      companyInput.extend(customerImportSchema.shape),
       async (input, ctx) => {
         const companyId = await companyIdOf(ctx, input);
-        for (const row of input.rows) {
-          if (row.countryCode !== 'ZZ' && !directory.some((place) => place.code === row.countryCode)) {
-            throw new AppError(422, 'COUNTRY_UNKNOWN', '请选择国家或登记市场范围');
-          }
-        }
-        const memberIds = new Set(
-          (await ctx.repository.listTenantMembers(ctx.principal)).filter((member) => member.status === 'ACTIVE').map((member) => member.id),
-        );
-        if (input.rows.some((row) => row.ownerUserId && !memberIds.has(row.ownerUserId))) {
-          throw new AppError(422, 'OWNER_UNKNOWN', '负责人不在当前企业团队');
-        }
-        const items = await ctx.repository.createCustomerIntake(ctx.principal, companyId, input.rows as never, input.preview);
-        if (!input.preview) {
-          await ctx.repository.appendAudit(ctx.principal, {
-            action: 'CUSTOMER_INTAKE_IMPORTED',
-            entityType: 'company',
-            entityId: companyId,
-            after: { rows: input.rows.length },
-          });
-        }
-        const created = items.filter((item) => obj(item)['action'] === 'create').length;
+        const items = await runCustomerImport(ctx.repository, ctx.principal, companyId, input);
+        const created = items.filter((item) => item.action === 'CREATE').length;
         return {
           output: { items, preview: input.preview },
           summary: input.preview ? `预览完成：${items.length} 行待确认` : `已导入 ${items.length} 行客户`,
@@ -4357,10 +4565,10 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
     {
       ...companyWriteTool(
         'autopilot_decide_approvals',
-        '在对话中一键放行或驳回今日批示包里的待发外贸邮件。默认只处理常规开发与跟进批次（L2_BATCH），正式询盘回复（L3_REDLINE）仅在用户明确指定 scope=ALL 或具体 ids 时处理。',
+        '在对话中一键放行或驳回今日批示包里的待发外贸邮件。默认只处理常规开发与跟进批次（L2_BATCH），询盘及待核实邮件（L3_REDLINE）只可明确指定单个 ID 放行。',
         companyInput.extend({
           decision: z.enum(['APPROVE', 'REJECT']).default('APPROVE'),
-          scope: z.enum(['L2_BATCH', 'ALL']).default('L2_BATCH').describe('L2_BATCH 常规开发与跟进；ALL 全部待批示含询盘'),
+          scope: z.enum(['L2_BATCH', 'ALL']).default('L2_BATCH').describe('L2_BATCH 常规开发与跟进；ALL 仅驳回时包含需逐封审核的邮件'),
           ids: z.array(z.string().min(1)).max(100).optional().describe('可选：指定要处理的批示条目 ID 列表'),
           reason: z.string().trim().max(400).optional().describe('可选：审批备注或驳回原因'),
         }),
@@ -4371,7 +4579,9 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
           const targetIds =
             input.ids && input.ids.length > 0
               ? input.ids
-              : dashboard.pendingApprovals.filter((item) => input.scope === 'ALL' || item.riskTier === 'L2_BATCH').map((item) => item.id);
+              : dashboard.pendingApprovals
+                  .filter((item) => (input.decision === 'REJECT' && input.scope === 'ALL') || item.riskTier === 'L2_BATCH')
+                  .map((item) => item.id);
           if (targetIds.length === 0) {
             return {
               output: { processed: 0, executed: 0, approved: 0, rejected: 0, failed: [] },
@@ -4427,7 +4637,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
         const explicitIds = Array.isArray(input['ids']) ? input['ids'].filter((v: unknown): v is string => typeof v === 'string') : [];
         const targets = explicitIds.length
           ? dashboard.pendingApprovals.filter((i) => explicitIds.includes(i.id))
-          : dashboard.pendingApprovals.filter((i) => scope === 'ALL' || i.riskTier === 'L2_BATCH');
+          : dashboard.pendingApprovals.filter((i) => (decision === 'REJECT' && scope === 'ALL') || i.riskTier === 'L2_BATCH');
         const names = targets
           .slice(0, 3)
           .map((t) => t.customerName)
@@ -4606,7 +4816,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
                     rows: items.map((item) => ({
                       product: item.productName,
                       price: `${item.currency} ${item.exwUnitPrice} / ${item.unit}`,
-                      margin: `${item.defaultMarginPct}%`,
+                      margin: item.defaultMarginPct ? item.defaultMarginPct + '%' : '待补充',
                       moq: `${item.moq} ${item.unit}`,
                       leadTime: `${item.leadTime} · ${item.loadingPort}`,
                     })),
@@ -4635,14 +4845,14 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
             .transform((v) => String(v).trim())
             .refine((v) => /^\d+(\.\d{1,6})?$/.test(v), '出厂单价须为正数')
             .describe('工厂出厂单价（EXW）'),
-          currency: z.enum(['USD', 'CNY', 'EUR', 'GBP', 'AUD', 'SGD', 'MYR', 'AED', 'JPY']).default('USD'),
-          unit: z.string().trim().min(1).max(32).default('pcs').describe('计量单位，如 pcs / set / ton'),
+          currency: z.enum(['USD', 'CNY', 'EUR', 'GBP', 'AUD', 'SGD', 'MYR', 'AED', 'JPY']).optional(),
+          unit: z.string().trim().min(1).max(32).optional().describe('计量单位，如 pcs / set / ton'),
           defaultMarginPct: z
             .union([z.string(), z.number()])
             .transform((v) => String(v).trim())
-            .default('18')
+            .optional()
             .describe('建议毛利率百分比，如 18'),
-          moq: z.coerce.number().int().min(1).default(100).describe('最小起订量'),
+          moq: z.coerce.number().int().min(1).optional().describe('最小起订量'),
           hsCode: z.string().trim().max(32).optional(),
           leadTime: z.string().trim().max(120).optional(),
           loadingPort: z.string().trim().max(80).optional(),
@@ -4673,6 +4883,8 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
           const existing = await getPriceCatalog(ctx.repository, ctx.principal, companyId);
           const matchIndex = existing.findIndex((item) => item.productName.trim().toLowerCase() === input.productName.trim().toLowerCase());
           const prev = matchIndex >= 0 ? existing[matchIndex] : undefined;
+          if (!prev && (!input.currency || !input.unit || !input.moq))
+            throw new AppError(422, 'CATALOG_BASIS_REQUIRED', '请确认底价币种、计价单位和起订量，避免误用其他产品的价格。');
           const userSuppliedPackaging =
             input.unitsPerPackage !== undefined ||
             input.packageGrossKg !== undefined ||
@@ -4691,16 +4903,16 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
             currency: input.currency ?? prev?.currency ?? 'USD',
             unit: input.unit ?? prev?.unit ?? 'pcs',
             exwUnitPrice: input.exwUnitPrice,
-            defaultMarginPct: input.defaultMarginPct ?? prev?.defaultMarginPct ?? '18',
-            moq: input.moq ?? prev?.moq ?? 100,
-            leadTime: input.leadTime ?? prev?.leadTime ?? '25-30 days after deposit',
-            paymentTerms: input.paymentTerms ?? prev?.paymentTerms ?? '30% T/T deposit, 70% before shipment',
+            defaultMarginPct: input.defaultMarginPct ?? prev?.defaultMarginPct ?? '',
+            moq: input.moq ?? prev?.moq ?? 1,
+            leadTime: input.leadTime ?? prev?.leadTime ?? '',
+            paymentTerms: input.paymentTerms ?? prev?.paymentTerms ?? '',
             unitsPerPackage: input.unitsPerPackage ?? (prevConfirmedPackaging ? prev?.unitsPerPackage : undefined) ?? 1,
             packageGrossKg: input.packageGrossKg ?? (prevConfirmedPackaging ? prev?.packageGrossKg : undefined) ?? '',
             packageNetKg: input.packageNetKg ?? (prevConfirmedPackaging ? prev?.packageNetKg : undefined) ?? '',
             packageCbm: input.packageCbm ?? (prevConfirmedPackaging ? prev?.packageCbm : undefined) ?? '',
             packagingConfirmed,
-            loadingPort: input.loadingPort ?? prev?.loadingPort ?? 'Shanghai',
+            loadingPort: input.loadingPort ?? prev?.loadingPort ?? '',
             attachmentSourceIds: prev?.attachmentSourceIds ?? [],
           });
           const next = matchIndex >= 0 ? existing.map((item, idx) => (idx === matchIndex ? candidate : item)) : [...existing, candidate];
@@ -4710,7 +4922,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
             : '包装毛重与体积待补充（不影响 EXW/FOB 算价，测算海运/空运费前补一句单件毛重和体积即可）';
           return {
             output: { item: candidate, items: saved },
-            summary: `已保存「${candidate.productName}」出厂底价 ${candidate.currency} ${candidate.exwUnitPrice}/${candidate.unit}（毛利 ${candidate.defaultMarginPct}%，起订量 ${candidate.moq}；${packHint}）`,
+            summary: `已保存「${candidate.productName}」出厂底价 ${candidate.currency} ${candidate.exwUnitPrice}/${candidate.unit}（毛利 ${candidate.defaultMarginPct ? candidate.defaultMarginPct + '%' : '待补充'}，起订量 ${candidate.moq}；${packHint}）`,
             ui: [
               uiBlock(
                 'DataTable',
@@ -4726,7 +4938,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
                   rows: saved.map((item) => ({
                     product: item.productName,
                     price: `${item.currency} ${item.exwUnitPrice} / ${item.unit}`,
-                    margin: `${item.defaultMarginPct}%`,
+                    margin: item.defaultMarginPct ? item.defaultMarginPct + '%' : '待补充',
                     moq: `${item.moq} ${item.unit}`,
                     pack: `${item.leadTime} · ${item.packageGrossKg && item.packageCbm ? `${item.packageGrossKg}kg/${item.packageCbm}m³` : '箱规待补'}`,
                   })),

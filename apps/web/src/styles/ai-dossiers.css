@@ -618,3 +618,102 @@
     grid-template-columns: 1fr;
   }
 }
+
+.buyer-routes {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text, #203b3a);
+}
+.buyer-routes .aid-head {
+  flex-wrap: wrap;
+}
+.buyer-routes h3,
+.buyer-routes p {
+  margin: 0 0 8px;
+}
+.buyer-routes select {
+  max-width: 100%;
+  padding: 6px;
+  border: 1px solid #bbd2cb;
+  border-radius: 6px;
+  background: #fff;
+  color: #15504b;
+}
+.buyer-routes-question {
+  padding: 9px 12px;
+  background: #fff6e3;
+  color: #704306;
+  border-radius: 6px;
+}
+.buyer-routes table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+.buyer-routes :is(td, th) {
+  border: 1px solid #d5e5e0;
+  text-align: left;
+  padding: 10px 12px;
+  overflow-wrap: anywhere;
+}
+.buyer-routes th {
+  background: #123a38;
+  color: white;
+}
+.buyer-routes th:first-child {
+  width: 24%;
+}
+.buyer-routes th:last-child {
+  width: 17%;
+}
+.buyer-routes tbody tr:nth-child(even) {
+  background: #f2f8f6;
+}
+.buyer-routes summary,
+.buyer-routes [data-priority='A'] {
+  color: #026d60;
+  font-weight: 650;
+}
+.buyer-routes summary {
+  cursor: pointer;
+}
+.buyer-routes small {
+  display: block;
+  color: #546762;
+  font-weight: 400;
+  padding-left: 14px;
+}
+.buyer-routes details div {
+  margin-top: 8px;
+  font-size: 12px;
+}
+.buyer-routes a {
+  color: #00685e;
+  text-decoration: underline;
+}
+@media (max-width: 740px) {
+  .buyer-routes thead {
+    position: absolute;
+    clip-path: inset(100%);
+  }
+  .buyer-routes :is(table, tbody, tr, td) {
+    display: block;
+    width: 100%;
+  }
+  .buyer-routes tr {
+    padding: 8px 0;
+    border-top: 1px solid #d5e5e0;
+  }
+  .buyer-routes td {
+    border: 0;
+    padding: 3px 8px;
+  }
+  .buyer-routes td:nth-child(2)::before {
+    content: '对接对象　';
+    color: #546762;
+  }
+  .buyer-routes td:nth-child(3)::before {
+    content: '合作方式　';
+    color: #546762;
+  }
+}

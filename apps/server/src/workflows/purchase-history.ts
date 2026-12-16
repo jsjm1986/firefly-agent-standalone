@@ -1,3 +1,4 @@
+import { tradeConflicts } from './procurement-audit.js';
 import { z } from 'zod';
 import type { CustomsMarket, PurchaseCycle, PurchaseHistory, PurchaseRecord, SupplyTrace } from '@firefly/shared';
 import type { TradeOrder } from '../routes/trade-orders.js';
@@ -41,6 +42,11 @@ const record = z.object({
     .string()
     .regex(/^\d{6,12}$/)
     .optional(),
+  quantity: z.number().positive().max(Number.MAX_SAFE_INTEGER).optional(),
+  unit: z
+    .string()
+    .regex(/^[\p{L}][\p{L}\d ./·²³-]{0,29}$/u)
+    .optional(),
   amount: z.number().finite().positive().optional(),
   currency: z
     .string()
@@ -61,6 +67,7 @@ export const purchaseSource = record
     (r) =>
       r.date <= iso(Date.now()) &&
       !!r.currency === (r.amount !== undefined) &&
+      !!r.unit === (r.quantity !== undefined) &&
       (!r.sourceName || !!r.identityUrl) &&
       (!r.supplier || norm(r.supplier) !== norm(r.buyer)),
     '请核对交易日期、金额币种、企业别名依据和买卖方向',
@@ -68,6 +75,33 @@ export const purchaseSource = record
 export type PurchaseSource = z.infer<typeof purchaseSource>;
 
 // Never mix orders with shipment dates. Collapse same-day batches and do not extrapolate multiple missed periods.
+/** Review dates are internal research reminders, never new RFQs or consent. */
+export function contractWindows(rows: PurchaseRecord[], today: string) {
+  return rows
+    .flatMap((r) => {
+      if (
+        r.kind !== 'CONTRACT' ||
+        r.origin === 'DOCUMENT' ||
+        r.period ||
+        r.scope !== 'PRODUCT' ||
+        !r.supplier ||
+        !r.contractEnd ||
+        !z.iso.date().safeParse(r.contractEnd).success ||
+        !z.iso.date().safeParse(r.date).success ||
+        r.contractEnd <= r.date ||
+        r.date > today ||
+        r.contractEnd < today
+      )
+        return [];
+      const end = r.contractEnd;
+      const steps = [90, 30, 7].map((days) => ({ days, at: iso(Date.parse(end) - days * day) })).filter((s) => s.at >= r.date);
+      const step = steps.findLast((s) => s.at <= today) ?? steps[0];
+      if (!step) return [];
+      return [{ row: r, end, ...step, due: step.at <= today }];
+    })
+    .sort((a, b) => a.end.localeCompare(b.end));
+}
+
 export function purchaseCycle(kind: PurchaseCycle['kind'], dates: string[], now = Date.now()): PurchaseCycle | undefined {
   const distinct = [
     ...new Set(dates.filter((d) => z.iso.date().safeParse(d).success && Date.parse(d) <= now && Date.parse(d) >= now - 5 * 366 * day)),
@@ -106,6 +140,36 @@ export function purchaseCycle(kind: PurchaseCycle['kind'], dates: string[], now 
   };
 }
 
+// Interleaved lots, framework agreements and unrelated service lines must not
+// produce a synthetic renewal date. Keep the two event types independent.
+export function comparableCycle(rows: PurchaseRecord[], now: number) {
+  const groups = new Map<string, { kind: PurchaseCycle['kind']; dates: Set<string> }>();
+  for (const r of rows) {
+    if (
+      r.kind === 'AWARD' ||
+      r.contractBasis ||
+      r.laterDisclosure ||
+      r.period ||
+      r.origin === 'DOCUMENT' ||
+      r.scope !== 'PRODUCT' ||
+      !r.supplier ||
+      !r.product
+    )
+      continue;
+    const exact = (v: string) => v.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase();
+    const id = JSON.stringify([r.country, r.buyerId, exact(r.buyer), r.kind, r.supplierId, exact(r.supplier), exact(r.product), r.hsCode]);
+    const g = groups.get(id) ?? { kind: r.kind, dates: new Set<string>() };
+    g.dates.add(r.date);
+    groups.set(id, g);
+  }
+  return [...groups.values()]
+    .flatMap((g) => {
+      const cycle = purchaseCycle(g.kind, [...g.dates], now);
+      return cycle && cycle.state !== 'EXPIRED' ? [cycle] : [];
+    })
+    .sort((a, b) => a.reviewAt.localeCompare(b.reviewAt))[0];
+}
+
 export function orderCycles(orders: TradeOrder[], now = Date.now()) {
   const groups = new Map<string, { customerId: string; product: string; dates: string[] }>();
   for (const order of orders) {
@@ -128,6 +192,7 @@ export function orderCycles(orders: TradeOrder[], now = Date.now()) {
 }
 
 export function historyOf(rows: PurchaseRecord[], buyer: string, country: string, gaps: string[], now = Date.now()): PurchaseHistory {
+  const eligible: PurchaseRecord[] = [];
   const unique = new Map<string, PurchaseRecord>(),
     conflicts = new Set<string>();
   for (const row of rows) {
@@ -138,36 +203,65 @@ export function historyOf(rows: PurchaseRecord[], buyer: string, country: string
       row.scope === 'CATEGORY' &&
       /^\d{4}-\d{2}$/.test(row.date) &&
       row.date < iso(now).slice(0, 7);
+    const annual =
+      row.period === 'YEAR' &&
+      row.kind === 'SHIPMENT' &&
+      row.origin === 'PUBLIC' &&
+      row.scope === 'CATEGORY' &&
+      row.country === 'CA' &&
+      /^20\d\d$/.test(row.date) &&
+      row.date < iso(now).slice(0, 4) &&
+      !row.supplier &&
+      !row.supplierId &&
+      row.amount === undefined &&
+      !row.currency &&
+      /^\d{6}$/.test(row.hsCode ?? '') &&
+      row.url === 'https://ised-isde.canada.ca/app/ixb/cid-bdic/productReport.html?hsCode=' + row.hsCode;
     if (
-      (row.period && !monthly) ||
-      !record.safeParse(monthly ? { ...row, date: row.date + '-01' } : row).success ||
+      (row.period && !monthly && !annual) ||
+      !record.safeParse(annual ? { ...row, date: row.date + '-01-01' } : monthly ? { ...row, date: row.date + '-01' } : row).success ||
       row.country !== country ||
       !norm(row.buyer) ||
       norm(row.buyer) !== norm(buyer) ||
       norm(row.supplier) === norm(buyer) ||
       row.date > iso(now) ||
+      !!row.unit !== (row.quantity !== undefined) ||
+      (!!row.period && row.quantity !== undefined) ||
       !!row.currency !== (row.amount !== undefined)
     )
       continue;
+    eligible.push(row);
+  }
+  const rejected = tradeConflicts(eligible);
+  if (rejected.size) gaps = [...gaps, '同一单据存在冲突，已排除'];
+  for (const row of eligible) {
+    if (rejected.has(row)) continue;
     const id = [row.kind, row.origin, norm(row.ref), norm(row.supplier), norm(row.product)].join('|');
     const prior = unique.get(id);
-    if (prior && (prior.date !== row.date || prior.amount !== row.amount || prior.currency !== row.currency)) conflicts.add(id);
+    if (
+      prior &&
+      (prior.date !== row.date ||
+        prior.contractEnd !== row.contractEnd ||
+        prior.quantity !== row.quantity ||
+        prior.unit !== row.unit ||
+        prior.amount !== row.amount ||
+        prior.currency !== row.currency)
+    )
+      conflicts.add(id);
     else unique.set(id, row);
   }
   for (const conflict of conflicts) unique.delete(conflict);
-  const clean = [...unique.values()].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 40);
-  const verified = clean.filter((r) => r.origin !== 'DOCUMENT' && r.scope === 'PRODUCT' && r.supplier);
-  const cycles = (['CONTRACT', 'SHIPMENT'] as const).flatMap((kind) => {
-    const rows = verified.filter((r) => r.kind === kind);
-    const dates = new Map<string, string>();
-    for (const row of rows) dates.set(row.ref, row.date);
-    const cycle = purchaseCycle(kind, [...dates.values()], now);
-    return cycle && cycle.state !== 'EXPIRED' ? [cycle] : [];
-  });
+  // Do not let high-frequency monthly directory rows displace contracts or truncate a trader's published year.
+  const sorted = [...unique.values()].sort((a, b) => b.date.localeCompare(a.date));
+  let monthly = 0,
+    orderLines = 0,
+    other = 0;
+  const clean = sorted.filter((r) => (r.period === 'MONTH' ? ++monthly <= 120 : r.orderLine ? ++orderLines <= 120 : ++other <= 40));
+  if (clean.length < sorted.length) gaps = [...gaps, '仅保留最近 120 条月度名录、120 条采购单行及 40 条其他记录，历史覆盖可能不完整'];
   return {
     rows: clean,
     checkedAt: new Date(now).toISOString(),
-    cycle: cycles.sort((a, b) => a.reviewAt.localeCompare(b.reviewAt))[0],
+    cycle: comparableCycle(clean, now),
     gaps: [...new Set([...gaps, ...(conflicts.size ? ['同一单据存在冲突，已排除'] : [])])],
   };
 }
@@ -230,6 +324,30 @@ export async function traceTransactions(
   const cache = new Map<string, Promise<{ rows: PurchaseRecord[]; gaps: string[] }>>();
   const inspect = async (t: SupplyTrace, company: string, companyId?: string) => {
     if (!reader?.inspectBuyerTransactions) return { rows: [], gaps: [] };
+    // Backfill a separate publication window following a real award on each monitor round.
+    const today = iso(Date.now());
+    const dates = [
+      ...new Set(
+        t.candidates.flatMap((c) =>
+          c.evidence
+            .filter(
+              (e) =>
+                e.origin === 'PUBLIC' &&
+                e.role === 'WINNER' &&
+                norm(e.buyer) === norm(company) &&
+                z.iso.date().safeParse(e.date).success &&
+                e.date <= iso(Date.now() - 14 * day),
+            )
+            .map((e) => e.date),
+        ),
+      ),
+    ]
+      .sort()
+      .reverse();
+    const turn = Math.max(0, Math.floor(round) - 1);
+    const anchor = dates[turn % dates.length];
+    const end = anchor ? iso(Date.parse(anchor) + (13 + 14 * (Math.floor(turn / dates.length) % 6)) * day) : undefined;
+    const historyEnd = end && end < today ? (end > iso(Date.now() - 14 * day) ? iso(Date.now() - 14 * day) : end) : undefined;
     const key = [t.country, t.product, norm(company), companyId].join('|');
     if (!cache.has(key))
       cache.set(
@@ -241,6 +359,7 @@ export async function traceTransactions(
             company,
             companyId,
             keyword: keywords[t.country] ?? '',
+            ...(historyEnd && t.country === 'BR' ? { historyEnd } : {}),
             signal: AbortSignal.timeout(20000),
           })
           .catch(() => ({ rows: [], gaps: ['采购交易来源暂不可用'] })),

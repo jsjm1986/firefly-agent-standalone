@@ -258,6 +258,15 @@ export interface TermMeta {
 }
 
 export const TERM_META: Record<string, TermMeta> = {
+  SERVICE: {
+    label: '服务交付',
+    name: 'Service delivery',
+    place: 'origin',
+    placeLabel: '服务交付范围或方式',
+    sea: false,
+    main: false,
+    insurance: false,
+  },
   EXW: { label: '工厂交货', name: 'Ex Works', place: 'origin', placeLabel: '指定交货地点', sea: false, main: false, insurance: false },
   FCA: {
     label: '货交承运人',

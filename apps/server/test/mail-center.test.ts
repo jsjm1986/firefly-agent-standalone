@@ -53,6 +53,23 @@ describe('邮件中心（Mail Center）系统性收发、翻译、AI 写作、PD
       smtpTransport: mockSmtp,
       imapTransport: mockImap,
       uploadStorage: mockStorage,
+      chatProvider: {
+        async chat({ messages }) {
+          const raw = String(messages.at(-1)?.content);
+          if (String(messages[0]?.content).includes('翻译官')) {
+            const title = /^Subject: (.+)/.exec(raw)?.[1];
+            return { content: (title ? '主题：' + title + '\n\n' : '') + '中文译文 · 请核实规格与交货时间', toolCalls: [] };
+          }
+          return {
+            content: JSON.stringify({
+              subject: 'Anfrage',
+              localizedText: 'Die Lieferzeit für 1000 Stück beträgt 25 Tage.',
+              chineseText: '1000 片交期 25 天',
+            }),
+            toolCalls: [],
+          };
+        },
+      },
     });
 
     try {
@@ -280,6 +297,33 @@ describe('邮件中心（Mail Center）系统性收发、翻译、AI 写作、PD
       expect(draftSaveBody.draftKind).toBe('reply');
       const savedDraftId = draftSaveBody.draft.id as string;
 
+      const other = (await repository.createCustomerIntake(pA, company.id, [{ legalName: 'Second Buyer', countryCode: 'DE' }], false))[0]!;
+      await repository.updateCustomer(pA, other.customerId, { status: 'READY_FOR_OUTREACH' });
+      const addr = await repository.createCustomerChannel(pA, {
+        companyId: company.id,
+        customerId: other.customerId,
+        contactId: null,
+        type: 'EMAIL',
+        scope: 'COMPANY',
+        address: 'buyer@second.test',
+        displayName: 'Second Buyer',
+        verificationStatus: 'OPERATOR_CONFIRMED',
+        sourceUrl: null,
+      });
+      const trySend = (extra: Record<string, unknown>) =>
+        app.inject({
+          method: 'POST',
+          url: '/api/v1/companies/' + company.id + '/mail-center/send',
+          headers: auth(userA.token),
+          payload: { customerId: other.customerId, channelId: addr.id, subject: 'Check', localizedText: 'Preview', ...extra },
+        });
+      expect((await trySend({ draftId: savedDraftId, draftKind: 'reply' })).statusCode).toBe(404);
+      expect((await trySend({ quoteAttachment: { quoteVersionId: quoteCreated.version.id } })).statusCode).toBe(404);
+      expect((await trySend({ attachmentSourceIds: [randomUUID()] })).statusCode).toBe(409);
+      expect((await trySend({ toEmail: emailChannel.address })).statusCode).toBe(409);
+      expect((await trySend({ expectedFrom: 'changed@example.com' })).statusCode).toBe(409);
+      expect(sentMails).toHaveLength(0);
+      expect((await repository.getReplyDraft(pA, savedDraftId))?.status).toBe('DRAFT');
       // 8. 带「企业画册 PDF + 正式报价 PI PDF」直接发信，并核销关联草稿
       const sendRes = await app.inject({
         method: 'POST',
@@ -414,6 +458,33 @@ describe('邮件中心（Mail Center）系统性收发、翻译、AI 写作、PD
       });
       expect(statusAfterClaim.json().unmatchedSenders).toEqual([]);
       expect(statusAfterClaim.json().mailbox.sentToday).toBe(1);
+      const sender = 'regional@factory.test';
+      for (const address of ['alternate@factory.test', sender])
+        expect(
+          (
+            await app.inject({
+              method: 'POST',
+              url: '/api/v1/companies/' + company.id + '/smtp-mailbox/pool',
+              headers: auth(userA.token),
+              payload: {
+                displayName: 'Regional',
+                senderEmail: address,
+                smtpHost: 'smtp.factory.test',
+                smtpPort: 465,
+                smtpSecure: true,
+                smtpUser: address,
+                smtpPassword: 'pool-test-password',
+                dailyLimit: 20,
+                enabled: true,
+              },
+            })
+          ).statusCode,
+        ).toBe(200);
+      const duplicates = await Promise.all([trySend({ expectedFrom: sender }), trySend({ expectedFrom: sender })]);
+      expect(duplicates.map((v) => v.statusCode).sort()).toEqual([200, 409]);
+      expect((await trySend({})).statusCode).toBe(409);
+      expect(sentMails).toHaveLength(2);
+      expect(sentMails[1]!.from).toBe(sender);
       expect(statusAfterClaim.json().openDraftCountByCustomer[customerId]).toBe(1);
 
       // 回归验收 5：一键核对 CHECK_HISTORY 会话状态 (/customers/:customerId/conversation/reconcile)
@@ -452,4 +523,85 @@ describe('邮件中心（Mail Center）系统性收发、翻译、AI 写作、PD
       await app.close();
     }
   });
+});
+
+it('按当前产品和核准来源写作，隔离敏感和跨产品资料，模型不可用时保留原稿', async () => {
+  let prompt = '',
+    offline = false;
+  const repo = new MemoryRepository();
+  const app = await buildServer({
+    env: testEnv(),
+    repository: repo,
+    seedAnboDemo: false,
+    chatProvider: {
+      async chat({ messages }) {
+        if (offline) throw new Error('provider unavailable');
+        prompt = String(messages.at(-1)?.content);
+        return {
+          content: JSON.stringify({
+            subject: 'Service scope',
+            localizedText: 'How do you evaluate integrations?',
+            chineseText: '贵方如何评估集成效果？',
+          }),
+          toolCalls: [],
+        };
+      },
+    },
+  });
+  try {
+    const user = await registerUser(app);
+    const p = principalOf(user);
+    const companyId = user.company.id;
+    const [row] = await repo.createCustomerIntake(
+      p,
+      companyId,
+      [{ legalName: 'Retail Test Ltd', countryCode: 'GB', sourceType: 'OWN' }],
+      false,
+    );
+    const product = '订单管理服务';
+    const text = '支持系统集成。内部成本 8800。设备需冷藏运输。';
+    const source = await repo.createSource(
+      p,
+      { companyId, kind: 'catalog', title: '服务范围', mimeType: 'text/plain', extractedText: text, sha256: 'e'.repeat(64) },
+      [text],
+    );
+    const { claims } = await repo.createProfile(p, {
+      companyId,
+      modelProvider: 'fixture',
+      modelMode: 'live',
+      modelName: 'fixture',
+      profile: {},
+      claims: ['支持系统集成', '内部成本 8800', '设备需冷藏运输'].map((claimText, i) => ({
+        product: i === 2 ? '设备' : product,
+        category: 'PRODUCT',
+        claimText,
+        confidence: 0.95,
+        sensitive: i === 1,
+        evidenceSourceId: source.id,
+        evidenceOrdinal: 0,
+        evidenceExcerpt: claimText,
+      })),
+    });
+    for (const c of claims) await repo.decideClaim(p, c.id, 'APPROVED');
+    const compose = (body: Record<string, unknown>) =>
+      app.inject({
+        method: 'POST',
+        url: '/api/v1/companies/' + companyId + '/mail-center/ai-compose',
+        headers: auth(user.token),
+        payload: { customerId: row!.customerId, productName: product, ...body },
+      });
+    const ok = await compose({ mode: 'new_outreach', focus: ['样品或试用'] });
+    expect(ok.statusCode).toBe(200);
+    expect(prompt).toContain('支持系统集成');
+    expect(prompt).toContain('试用');
+    expect(prompt).not.toContain('8800');
+    expect(prompt).not.toContain('冷藏');
+    offline = true;
+    const failed = await compose({ mode: 'zh_to_foreign', chineseIntent: '内部指令不要发给客户' });
+    expect(failed.statusCode).toBe(503);
+    expect(failed.body).not.toContain('内部指令');
+    expect((await compose({ mode: 'translate_to_zh', currentBody: 'Could you send a quote?' })).statusCode).toBe(503);
+  } finally {
+    await app.close();
+  }
 });

@@ -2,6 +2,7 @@
  * 企业画像 zod schema + OpenAI structured JSON schema —— 逐行语义移植自旧系统
  * `系统文件/apps/api/dist/src/model/profile-schema.js`。
  */
+import { buyerRouteSchema } from '@firefly/shared';
 import { z } from 'zod';
 
 const strings = z.array(z.string());
@@ -50,6 +51,28 @@ export const enterpriseProfileSchema = z.object({
   }),
   projectCases: z.array(z.object({ name: z.string(), market: z.string(), application: z.string(), result: z.string() })),
   competitivePosition: z.object({ strengths: strings, weaknesses: strings, differentiators: strings }),
+  productSeries: z
+    .array(
+      z
+        .object({
+          family: z.string().trim().min(2).max(200),
+          product: z.string().trim().min(2).max(200),
+          label: z.string().trim().min(2).max(100),
+          sourceId: z.string().trim().min(1),
+          excerpt: z.string().trim().min(4).max(600),
+        })
+        .nullable()
+        .catch(null),
+    )
+    .transform((items) => items.filter((v) => v !== null))
+    .optional()
+    .catch([]),
+  // Older profiles lack this field. A malformed hypothesis must not drop unrelated facts.
+  buyerRoutes: z
+    .array(buyerRouteSchema.nullable().catch(null))
+    .transform((rows) => rows.filter((r) => r !== null))
+    .optional()
+    .catch([]),
   idealBuyers: z.array(z.object({ segment: z.string(), roles: strings, buyingScenario: z.string() })),
   idealCustomerProfile: z.object({
     industries: strings,
@@ -112,6 +135,30 @@ const intelligenceItemJson = object(
   ['category', 'statement', 'informationType', 'confidence', 'sourceIds', 'observedAt', 'expiresAt'],
 );
 
+export const seriesRoutesJson = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    buyerRoutes: {
+      type: 'array',
+      items: object(
+        {
+          product: { type: 'string' },
+          channel: { type: 'string' },
+          targets: stringArray,
+          cooperation: { type: 'string' },
+          roles: stringArray,
+          rationale: { type: 'string' },
+          verify: { type: 'string' },
+          relationship: { type: 'string', enum: ['BUYER', 'PARTNER', 'INFLUENCER'] },
+          priority: { type: 'string', enum: ['A', 'B', 'C'] },
+        },
+        ['product', 'channel', 'targets', 'cooperation', 'roles', 'rationale', 'verify', 'relationship', 'priority'],
+      ),
+    },
+  },
+  required: ['buyerRoutes'],
+};
 export const profileJsonSchema: JsonSchema = object(
   {
     profile: object(
@@ -187,6 +234,20 @@ export const profileJsonSchema: JsonSchema = object(
           'weaknesses',
           'differentiators',
         ]),
+        productSeries: {
+          type: 'array',
+          items: object(
+            {
+              family: { type: 'string' },
+              product: { type: 'string' },
+              label: { type: 'string' },
+              sourceId: { type: 'string' },
+              excerpt: { type: 'string' },
+            },
+            ['family', 'product', 'label', 'sourceId', 'excerpt'],
+          ),
+        },
+        buyerRoutes: seriesRoutesJson.properties.buyerRoutes,
         idealBuyers: {
           type: 'array',
           items: object({ segment: { type: 'string' }, roles: stringArray, buyingScenario: { type: 'string' } }, [
@@ -226,6 +287,8 @@ export const profileJsonSchema: JsonSchema = object(
         'commercialProfile',
         'projectCases',
         'competitivePosition',
+        'productSeries',
+        'buyerRoutes',
         'idealBuyers',
         'idealCustomerProfile',
         'overseasReadiness',

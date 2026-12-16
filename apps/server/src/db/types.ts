@@ -447,6 +447,9 @@ export type LeadCompany = {
 };
 
 export type DiscoveryLeadSearch = {
+  offset?: number;
+  activeWithTotal?: boolean;
+  perProduct?: boolean;
   query?: string | undefined;
   countryCode?: string | undefined;
   product?: string | undefined;
@@ -455,6 +458,7 @@ export type DiscoveryLeadSearch = {
 };
 
 export type DiscoveryLeadMatch = {
+  total?: number;
   lead: LeadCompany;
   reportId: string;
   product: string;
@@ -570,6 +574,7 @@ export type CollectLeadsResult = {
 
 /** 手工录入客户行（workspace-desk 路由 zod 形状）。 */
 export type IntakeRowInput = {
+  importStage?: string;
   legalName: string;
   countryCode: string;
   marketScope?: string;
@@ -693,6 +698,7 @@ export type CreateOutreachDraftInput = {
 };
 
 export type DraftTransitionPatch = {
+  reviewedContent?: { subject: string; localizedText: string; chineseText: string };
   externalReference?: string | null;
   executionNote?: string | null;
   executionMode?: string;
