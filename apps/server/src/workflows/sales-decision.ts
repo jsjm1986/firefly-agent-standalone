@@ -62,6 +62,7 @@ export type SalesEvidence = { basis: string[]; tenders: SalesTender[] };
 export type SalesBlock =
   | 'MARKET_BLOCKED'
   | 'CUSTOMER_EXCLUDED'
+  | 'CUSTOMER_VERIFYING'
   | 'PRODUCT_UNCLEAR'
   | 'MARKET_NOT_CONFIRMED'
   | 'OPPORTUNITY_ON_HOLD'
@@ -292,6 +293,7 @@ export function decideSales(ctx: SalesContext, customer: Customer, now: Date = n
       return hold('该国家的市场研究已失效或未覆盖本产品，请先更新研究', 'MARKET_RESEARCH_OUTDATED', product);
     return hold('目标市场未启用或依据已变化，请重新确认', 'MARKET_NOT_CONFIRMED', product);
   }
+  if (customer.status === 'VERIFYING') return review('客户核验未完成，完成核验后采购证据即可生效', 'CUSTOMER_VERIFYING', product);
   const outcome = latestOutcome(ctx, customer, product);
   if (outcome?.status === 'ON_HOLD') return hold('商机已暂停，核对客户约定后再继续', 'OPPORTUNITY_ON_HOLD', product);
   if (outcome?.status === 'LOST' || outcome?.status === 'WON') {

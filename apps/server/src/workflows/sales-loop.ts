@@ -22,6 +22,7 @@ export type SalesLoop = { unlocks: SalesUnlock[]; outcomes: OutreachOutcome[] };
 const BLOCK_ORDER: SalesUnlock['block'][] = [
   'MARKET_BLOCKED',
   'CUSTOMER_EXCLUDED',
+  'CUSTOMER_VERIFYING',
   'PRODUCT_UNCLEAR',
   'MARKET_NOT_CONFIRMED',
   'MARKET_RESEARCH_OUTDATED',
@@ -138,17 +139,19 @@ export function salesUnlocks(ctx: SalesContext, customers: Customer[], now = new
               ? [`${g.reason}（${product}）` + suffix, '/library?tab=profile']
               : g.block === 'SELLER_EVIDENCE_GAP'
                 ? [`补齐 ${product} 的产品与用途依据` + suffix, '/library?tab=profile']
-                : g.block === 'PRODUCT_UNCLEAR'
-                  ? ['为客户指定本次开发的产品', '/crm']
-                  : g.block === 'OPPORTUNITY_ON_HOLD'
-                    ? ['核对客户约定后恢复暂停的商机', '/crm']
-                    : g.block === 'IDENTITY_CONFLICT'
-                      ? ['核对买方主体与官网', '/discovery?tab=procurement']
-                      : g.block === 'DEMAND_CONFLICT'
-                        ? ['复核“暂不采购”的范围和时效', '/discovery?tab=procurement']
-                        : g.block === 'RESEARCH_HOLD'
-                          ? ['复查研究暂停原因', '/discovery?tab=procurement']
-                          : ['核对在期项目的负责人和联系方式', '/discovery?tab=procurement'];
+                : g.block === 'CUSTOMER_VERIFYING'
+                  ? ['完成客户核验（核对身份与联系方式），核验后证据即可生效', '/crm']
+                  : g.block === 'PRODUCT_UNCLEAR'
+                    ? ['为客户指定本次开发的产品', '/crm']
+                    : g.block === 'OPPORTUNITY_ON_HOLD'
+                      ? ['核对客户约定后恢复暂停的商机', '/crm']
+                      : g.block === 'IDENTITY_CONFLICT'
+                        ? ['核对买方主体与官网', '/discovery?tab=procurement']
+                        : g.block === 'DEMAND_CONFLICT'
+                          ? ['复核“暂不采购”的范围和时效', '/discovery?tab=procurement']
+                          : g.block === 'RESEARCH_HOLD'
+                            ? ['复查研究暂停原因', '/discovery?tab=procurement']
+                            : ['核对在期项目的负责人和联系方式', '/discovery?tab=procurement'];
     return {
       block: g.block,
       action,

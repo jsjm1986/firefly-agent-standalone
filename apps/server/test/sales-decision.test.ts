@@ -195,6 +195,15 @@ describe('从企业原文到客户动作', () => {
       reason: '该客户在排除、暂缓或限制联系名单中，请核对后再联系',
     });
   });
+  it('核验中的客户先完成核验，证据保留待生效', () => {
+    const verifying = { ...customer, status: 'VERIFYING' } as Customer;
+    const d = decideSales({ ...ctx, traces: [trace()] }, verifying);
+    expect(d).toMatchObject({ route: 'REVIEW', block: 'CUSTOMER_VERIFYING', product });
+    expect(d.reason).toContain('核验');
+    const active = decideSales({ ...ctx, traces: [trace()] }, { ...customer, status: 'ACTIVE' } as Customer);
+    expect(active.block).not.toBe('CUSTOMER_VERIFYING');
+  });
+
   it('同产品同国家的采购证据跨报告版本沿用', () => {
     const t = { ...trace(), reportId: 'OLD' };
     const decision = decideSales({ ...ctx, traces: [t] }, customer);
