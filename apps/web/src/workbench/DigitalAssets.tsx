@@ -94,7 +94,7 @@ export function DigitalAssets() {
                     <td>{a.name}</td>
                     <td>
                       {/^https?:\/\//i.test(a.address) ? (
-                        <a href={a.address} className="text-blue-700" target="_blank" rel="noopener noreferrer">
+                        <a href={a.address} className="text-[var(--accent)]" target="_blank" rel="noopener noreferrer">
                           {a.address}
                         </a>
                       ) : (

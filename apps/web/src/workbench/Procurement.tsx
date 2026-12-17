@@ -172,7 +172,7 @@ export function Procurement({ back }: { back: () => void }) {
                   </p>
                   <NoticeContext item={n} />
                   <details>
-                    <summary className="cursor-pointer text-blue-700">查看原文摘录 · {n.checked} 核对</summary>
+                    <summary className="cursor-pointer text-[var(--accent)]">查看原文摘录 · {n.checked} 核对</summary>
                     <blockquote>{n.excerpt}</blockquote>
                   </details>
                   <ProcurementDetails findings={n.details} />

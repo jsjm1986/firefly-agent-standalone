@@ -180,19 +180,8 @@ export function Buyers({ crm }: { crm: boolean }) {
   return (
     <main className="wb-page space-y-4">
       {crm ? (
-        <div className="wb-ui flex flex-wrap justify-between items-center gap-2 border-b border-slate-200">
-          <div className="flex gap-2 overflow-x-auto">
-            <button onClick={() => showTab('pool')} className={'sub-tab ' + (!approvals ? 'active' : '')}>
-              私海客户池 ({all.length})
-            </button>
-            <button onClick={() => showTab('approvals')} className={'sub-tab ' + (approvals ? 'active' : '')}>
-              待拍板触达审批 ({dashboard?.pendingApprovals.length ?? '—'})
-            </button>
-          </div>
+        <div className="wb-ui flex flex-wrap justify-end items-center gap-2">
           <div className="flex gap-2 pb-2">
-            <button className="btn-outline" onClick={() => go('/portfolio')}>
-              经营看板
-            </button>
             <button className="btn-outline" disabled={!write} onClick={() => showImport(true)}>
               <Upload size={14} />
               导入外部客户
@@ -331,7 +320,7 @@ export function Buyers({ crm }: { crm: boolean }) {
                     className={
                       'px-3 py-1.5 rounded-md text-[12px] border ' +
                       (step === s
-                        ? 'bg-[#EFF4FF] text-[#165DFF] font-semibold border-blue-200'
+                        ? 'bg-[var(--accent-faint)] text-[var(--accent)] font-semibold border-[var(--accent-soft)]'
                         : 'bg-white border-slate-200 text-slate-600')
                     }
                   >
@@ -438,7 +427,7 @@ export function Buyers({ crm }: { crm: boolean }) {
                         />
                       </td>
                       <td className="max-w-[265px]">
-                        <button className="font-bold text-left buyer-link text-[#165DFF]" onClick={() => open(c)}>
+                        <button className="font-bold text-left buyer-link text-[var(--accent)]" onClick={() => open(c)}>
                           {c.legalName}
                         </button>
                         <div className="wb-muted">

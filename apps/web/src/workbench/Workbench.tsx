@@ -6,6 +6,7 @@ import { apiRequest } from '../api/client';
 import { loadSessionUser } from '../auth/session';
 import { useWorkspace } from '../WorkspaceScope';
 import { Context, candidates, buyerCount, type Snapshot, type Buyer } from './state';
+import { activeTab, channelOf } from './channels';
 import { Studio } from './Studio';
 const pages = [
   ['/', Cpu, 'AI 外贸大脑', '自然语言指挥中枢 · 统一编排找客、多维画像分析、全渠道话术与审批'],
@@ -141,7 +142,7 @@ export function Workbench({ children }: { children: ReactNode }) {
     <>
       <div className="h-14 px-4 flex items-center justify-between border-b border-slate-200/80">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-7 h-7 rounded-md bg-[#165DFF] text-white flex items-center justify-center font-bold text-[14px] shrink-0">
+          <div className="w-7 h-7 rounded-md bg-[var(--accent)] text-white flex items-center justify-center font-bold text-[14px] shrink-0">
             萤
           </div>
           <div className="min-w-0">
@@ -175,7 +176,9 @@ export function Workbench({ children }: { children: ReactNode }) {
                   <Icon className="w-4 h-4 shrink-0" />
                   <span className="flex-1">{label}</span>
                   {route === '/' ? (
-                    <span className="text-[10.5px] font-semibold px-1.5 py-0.5 rounded bg-blue-100 text-[#165DFF]">中枢</span>
+                    <span className="text-[10.5px] font-semibold px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)]">
+                      中枢
+                    </span>
                   ) : route === '/inbox' && inbox ? (
                     <span className="tag tag-red">{inbox}</span>
                   ) : (
@@ -196,10 +199,10 @@ export function Workbench({ children }: { children: ReactNode }) {
         ))}
       </nav>
       <button
-        className="p-3 border-t border-slate-200 bg-slate-50/70 hover:bg-blue-50/60 flex items-center gap-2.5 text-left"
+        className="p-3 border-t border-slate-200 bg-slate-50/70 hover:bg-[var(--accent-faint)]/60 flex items-center gap-2.5 text-left"
         onClick={() => go('/knowledge')}
       >
-        <span className="w-7 h-7 rounded-full bg-blue-100 text-[#165DFF] flex items-center justify-center text-xs font-bold shrink-0">
+        <span className="w-7 h-7 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] flex items-center justify-center text-xs font-bold shrink-0">
           {company?.name.slice(0, 1) || '企'}
         </span>
         <span className="min-w-0 flex-1">
@@ -272,7 +275,7 @@ export function Workbench({ children }: { children: ReactNode }) {
                 aria-label="精准获客"
                 onClick={() => go('/discovery')}
               >
-                <Radar size={14} color="#165DFF" />
+                <Radar size={14} color="var(--accent)" />
                 精准获客
               </button>
               {!!dashboard?.pendingApprovals.length && (
@@ -286,6 +289,25 @@ export function Workbench({ children }: { children: ReactNode }) {
               </button>
             </div>
           </header>
+          {(() => {
+            const channel = channelOf(pathname);
+            if (!channel) return null;
+            const current = activeTab(channel, pathname, search);
+            return (
+              <nav aria-label="频道子导航" className="wb-ui wb-channel-tabs">
+                {channel.tabs.map((tab) => (
+                  <button
+                    key={tab.to}
+                    className={'sub-tab ' + (current === tab ? 'active' : '')}
+                    aria-current={current === tab ? 'page' : undefined}
+                    onClick={() => go(tab.to)}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </nav>
+            );
+          })()}
           <div className="flex-1 overflow-y-auto min-h-0" key={pathname + '|' + id}>
             {children}
           </div>

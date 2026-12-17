@@ -93,24 +93,7 @@ function Profile() {
     scores.map((v, i) => [100 + Math.sin((i * Math.PI) / 3) * v * 0.82, 100 - Math.cos((i * Math.PI) / 3) * v * 0.82].join(',')).join(' ');
   return (
     <main className="wb-page wb-ui space-y-4">
-      <div className="flex items-center justify-between flex-wrap gap-2 border-b border-slate-200">
-        <div className="flex gap-2 overflow-x-auto">
-          <button className="sub-tab active" onClick={() => go('/library?tab=profile')}>
-            {service ? '企业' : '工厂'}全景画像
-          </button>
-          <button className="sub-tab" onClick={() => go('/knowledge?tab=assets')}>
-            海外数字资产
-          </button>
-          <button className="sub-tab" onClick={() => go('/library?tab=specs')}>
-            产品库与 HS 归类 ({specs.length})
-          </button>
-          <button className="sub-tab" onClick={() => go('/library?tab=sources')}>
-            企业资料库与事实核准 ({data.sources.length})
-          </button>
-          <button className="sub-tab" onClick={() => go('/assessment')}>
-            出海18项细分诊断
-          </button>
-        </div>
+      <div className="flex items-center justify-end flex-wrap gap-2">
         <button className="btn-primary mb-2" disabled={!write} onClick={() => showUpload(true)}>
           <CloudUpload size={15} />
           导入企业资料 / 官网
@@ -120,7 +103,7 @@ function Profile() {
       <div className="panel p-5 space-y-4">
         <div className="flex flex-wrap justify-between gap-2 items-start">
           <div className="flex gap-3 min-w-0 items-center">
-            <div className="p-3 rounded-lg text-blue-600 bg-blue-50">
+            <div className="p-3 rounded-lg text-[var(--accent)] bg-[var(--accent-faint)]">
               <Building2 size={24} />
             </div>
             <div>
@@ -172,7 +155,7 @@ function Profile() {
                 </span>
               ))}
               <button
-                className="text-blue-700"
+                className="text-[var(--accent)]"
                 onClick={() =>
                   go('/', '请帮我核对「' + stageRow?.name + '」的下一步，' + readiness.next + '。先查看已有资料，缺少的请逐项询问。')
                 }
@@ -188,12 +171,12 @@ function Profile() {
                 <>
                   <div className="font-semibold mt-1 text-sm line-clamp-3">{items[0]!.claimText}</div>
                   <details>
-                    <summary className="text-blue-700 cursor-pointer mt-2">核对依据（{items.length}）</summary>
+                    <summary className="text-[var(--accent)] cursor-pointer mt-2">核对依据（{items.length}）</summary>
                     {items.map((f, i) => (
                       <p key={i}>
                         {f.claimText}{' '}
                         <button
-                          className="text-blue-700"
+                          className="text-[var(--accent)]"
                           onClick={() => go('/library?tab=sources&source=' + encodeURIComponent(f.source.id))}
                         >
                           {f.source.title}
@@ -207,7 +190,7 @@ function Profile() {
                   <p className="text-sm mt-1">缺少已核准依据</p>
                   {write && (
                     <button
-                      className="text-blue-700 mt-2"
+                      className="text-[var(--accent)] mt-2"
                       onClick={() =>
                         go(
                           '/',
@@ -230,7 +213,7 @@ function Profile() {
         </div>
         {capabilities.length > 0 && (
           <details>
-            <summary className="cursor-pointer text-blue-700 font-medium">查看已核准能力与原始资料 ({capabilities.length})</summary>
+            <summary className="cursor-pointer text-[var(--accent)] font-medium">查看已核准能力与原始资料 ({capabilities.length})</summary>
             <dl className="grid lg:grid-cols-2 gap-3 mt-3">
               {capabilities.map(({ name, fact, source }) => (
                 <div key={name} className="border p-3 rounded-md">
@@ -238,7 +221,7 @@ function Profile() {
                   <dd className="my-1 break-words">{fact.claimText}</dd>
                   <dd>
                     <button
-                      className="text-blue-700 text-left break-all"
+                      className="text-[var(--accent)] text-left break-all"
                       onClick={() => go('/library?tab=sources&source=' + encodeURIComponent(source.id))}
                     >
                       查阅依据 · {source.title}
@@ -254,7 +237,7 @@ function Profile() {
         <section className="panel xl:col-span-8">
           <div className="flex justify-between p-4 border-b items-center">
             <h3 className="font-bold">全球重点出口市场分布</h3>
-            <button className="text-[#165DFF]" onClick={() => go('/market')}>
+            <button className="text-[var(--accent)]" onClick={() => go('/market')}>
               选择目标市场 →
             </button>
           </div>
@@ -354,7 +337,7 @@ function Profile() {
         <section className="panel xl:col-span-4">
           <div className="flex justify-between p-4 border-b">
             <h3 className="font-bold">{service ? '企业' : '制造业'}出海成熟度评估</h3>
-            <button className="text-[#165DFF]" onClick={() => go('/assessment')}>
+            <button className="text-[var(--accent)]" onClick={() => go('/assessment')}>
               细分诊断
             </button>
           </div>
@@ -364,7 +347,12 @@ function Profile() {
                 <polygon key={v} points={points(Array(6).fill(v))} fill="none" stroke="#CBD5E1" />
               ))}
               {assessment && (
-                <polygon points={points(assessment.dimensions.map((d) => d.score))} fill="#165dff33" stroke="#165dff" strokeWidth={2} />
+                <polygon
+                  points={points(assessment.dimensions.map((d) => d.score))}
+                  fill="var(--accent-soft)"
+                  stroke="var(--accent)"
+                  strokeWidth={2}
+                />
               )}
             </svg>
             {assessment ? (
@@ -545,17 +533,6 @@ export default function Desk() {
   if (pathname === '/hosting') return <Hosting />;
   return (
     <div className="wb-trade">
-      <div className="wb-ui wb-page flex overflow-x-auto gap-2 items-center">
-        <button className="sub-tab active" onClick={() => go('/quotation')}>
-          智能在线制单（报价 / PI / CI / 装箱单 / 合同）
-        </button>
-        <button className="sub-tab" onClick={() => go('/quotation?view=orders')}>
-          订单与收款出运 ({data.orders.length})
-        </button>
-        <button className="sub-tab" onClick={() => go('/quotation?view=catalog')}>
-          基础价目表
-        </button>
-      </div>
       <QuotationPage />
     </div>
   );

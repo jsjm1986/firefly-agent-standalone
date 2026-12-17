@@ -205,16 +205,6 @@ export function LibraryPage() {
       : requestedSource
         ? 'sources'
         : 'specs';
-  const switchTab = (nextTab: LibraryTab) => {
-    const next = new URLSearchParams(params);
-    next.set('tab', nextTab);
-    if (nextTab !== 'sources') {
-      next.delete('source');
-      next.delete('part');
-    }
-    setParams(next, { replace: true });
-  };
-
   const [companyId, setCompanyId] = useState('');
   const [companyName, setCompanyName] = useState('');
   const [boot, setBoot] = useState<'loading' | 'ready' | 'error'>('loading');
@@ -421,46 +411,6 @@ export function LibraryPage() {
               </ul>
             </details>
           ) : null}
-
-          <div className="lib-view-tabs" role="tablist" aria-label="企业知识库视图">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'specs'}
-              className={`lib-view-tab${activeTab === 'specs' ? ' active' : ''}`}
-              onClick={() => switchTab('specs')}
-            >
-              AI 产品说明书
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'profile'}
-              className={`lib-view-tab${activeTab === 'profile' ? ' active' : ''}`}
-              onClick={() => switchTab('profile')}
-            >
-              企业画像契约
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'memory'}
-              className={`lib-view-tab${activeTab === 'memory' ? ' active' : ''}`}
-              onClick={() => switchTab('memory')}
-            >
-              AI 经营记忆
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'sources'}
-              className={`lib-view-tab${activeTab === 'sources' ? ' active' : ''}`}
-              onClick={() => switchTab('sources')}
-            >
-              原始资料库
-              <span className="lib-view-tab-count">({items.length})</span>
-            </button>
-          </div>
 
           {activeTab === 'specs' ? (
             <ProductSpecWorkspace

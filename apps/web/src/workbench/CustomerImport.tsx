@@ -132,7 +132,7 @@ export function CustomerImport({ close }: { close: () => void }) {
                 <br />
                 {rows[v.row - 1]?.note}
                 {v.evidence && (
-                  <span style={{ display: 'block', color: '#165dff' }}>
+                  <span style={{ display: 'block', color: 'var(--accent)' }}>
                     AI 建议 {v.stage} · 依据「{v.evidence}」
                   </span>
                 )}

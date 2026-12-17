@@ -10,7 +10,7 @@ import { Workbench } from './workbench/Workbench';
 import { App as AntdApp, ConfigProvider } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import { Component, Suspense, lazy, type ComponentType, type ErrorInfo, type ReactNode } from 'react';
-import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom';
 import { WorkspaceScope } from './WorkspaceScope';
 import { ConversationPage } from './conversation/ConversationPage';
 
@@ -58,7 +58,6 @@ const IntegrationsPage = lazyWithRecovery(() =>
   import('./pages/IntegrationsPage').then((module) => ({ default: module.IntegrationsPage })),
 );
 const SettingsPage = lazyWithRecovery(() => import('./pages/SettingsPage').then((module) => ({ default: module.SettingsPage })));
-const QuotationPage = lazyWithRecovery(() => import('./pages/QuotationPage').then((module) => ({ default: module.QuotationPage })));
 const LibraryPage = lazyWithRecovery(() => import('./pages/LibraryPage').then((module) => ({ default: module.LibraryPage })));
 const EmailSettingsPage = lazyWithRecovery(() =>
   import('./pages/EmailSettingsPage').then((module) => ({ default: module.EmailSettingsPage })),
@@ -178,6 +177,43 @@ function RouteLoading() {
   );
 }
 
+function QuotationRedirect() {
+  const { id } = useParams();
+  const { search } = useLocation();
+  return <Navigate to={'/trade' + (id ? '/' + id : '') + search} replace />;
+}
+
+function NotFoundPage() {
+  const { search } = useLocation();
+  const company = new URLSearchParams(search).get('company');
+  const suffix = company ? '?company=' + encodeURIComponent(company) : '';
+  return (
+    <div className="wb-ui wb-page">
+      <div className="panel p-5 space-y-3" style={{ maxWidth: 560, margin: '48px auto' }}>
+        <h2 style={{ margin: 0 }}>页面不存在或已搬迁</h2>
+        <p className="wb-muted" style={{ margin: 0 }}>
+          你打开的链接没有对应的页面。外贸工作台已按频道收敛，可从下面入口继续：
+        </p>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+          {[
+            ['AI 外贸大脑', '/'],
+            ['精准获客', '/discovery'],
+            ['客户池 CRM', '/crm'],
+            ['全渠道沟通', '/inbox'],
+            ['报价与单证', '/trade'],
+            ['企业画像', '/knowledge'],
+            ['托管与通道', '/hosting'],
+          ].map(([label, to]) => (
+            <Link key={to} className="btn-outline" to={to + suffix}>
+              {label}
+            </Link>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function App({ onLogout }: { onLogout: () => void }) {
   return (
     <ConfigProvider locale={zhCN} theme={theme}>
@@ -191,6 +227,7 @@ export default function App({ onLogout }: { onLogout: () => void }) {
                     {['discovery', 'crm', 'trade', 'knowledge', 'hosting'].map((path) => (
                       <Route key={path} path={path} element={<Desk />} />
                     ))}
+                    <Route path="trade/:id" element={<Desk />} />
                     <Route index element={<ConversationPage onLogout={onLogout} />} />
                     <Route path="integrations" element={<IntegrationsPage />} />
                     {/* /email-settings 是 Zoho OAuth 回调的固定落地地址（服务端写死），必须是命名路由。 */}
@@ -205,12 +242,12 @@ export default function App({ onLogout }: { onLogout: () => void }) {
                     <Route path="content" element={<ContentPage />} />
                     <Route path="assessment" element={<TradeAssessmentPage />} />
                     <Route path="settings" element={<SettingsPage />} />
-                    {/* /quotation 为报价构建器（含版本列表），/quotation/:id 为版本详情与单证。 */}
-                    <Route path="quotation" element={<QuotationPage />} />
-                    <Route path="quotation/:id" element={<QuotationPage />} />
+                    {/* /quotation 已并入 /trade 频道：构建器与版本详情统一在单证频道内打开。 */}
+                    <Route path="quotation" element={<QuotationRedirect />} />
+                    <Route path="quotation/:id" element={<QuotationRedirect />} />
                     {/* /login 在已认证状态下无意义，回到对话主界面。 */}
                     <Route path="login" element={<Navigate to="/" replace />} />
-                    <Route path="*" element={<Navigate to="/" replace />} />
+                    <Route path="*" element={<NotFoundPage />} />
                   </Routes>
                 </Workbench>
               </WorkspaceScope>

@@ -23,7 +23,7 @@ export function Pulse({ pilot }: { pilot?: AutopilotDashboard | null }) {
           : prospects.filter((c) => c.contacts.some((x) => x.email || x.whatsapp)).length + ' 条含邮箱或 WhatsApp'
         : '待载入',
       Radar,
-      '#165DFF',
+      'var(--accent)',
       '/discovery',
     ],
     ['高意向询盘金额', money, rfq.length + ' 笔待核价', Flame, '#f59e0b', '/inbox'],
@@ -50,7 +50,7 @@ export function Pulse({ pilot }: { pilot?: AutopilotDashboard | null }) {
         <button
           key={title}
           onClick={() => go(path)}
-          className="panel px-4 py-3 text-left hover:border-[#165DFF] transition-colors flex items-center justify-between min-w-0"
+          className="panel px-4 py-3 text-left hover:border-[var(--accent)] transition-colors flex items-center justify-between min-w-0"
         >
           <div className="min-w-0">
             <div className="text-[11.5px] text-slate-500">{title}</div>
@@ -135,7 +135,7 @@ export function Monitor({ pilot, controls }: { pilot: AutopilotDashboard | null;
       <div className="panel p-4 space-y-3">
         <div className="flex items-center justify-between">
           <h3 className="text-[13.5px] font-bold text-slate-900">待我拍板 ({pilot?.pendingApprovals.length ?? '—'})</h3>
-          <button className="text-[12px] font-medium text-[#165DFF]" onClick={() => go('/crm?tab=approvals')}>
+          <button className="text-[12px] font-medium text-[var(--accent)]" onClick={() => go('/crm?tab=approvals')}>
             查看审批
           </button>
         </div>
@@ -170,7 +170,10 @@ export function Monitor({ pilot, controls }: { pilot: AutopilotDashboard | null;
                       ]
                     }
                   </span>
-                  <button className="text-[12px] font-semibold text-[#165DFF]" onClick={() => go('/crm?tab=approvals&review=' + a.id)}>
+                  <button
+                    className="text-[12px] font-semibold text-[var(--accent)]"
+                    onClick={() => go('/crm?tab=approvals&review=' + a.id)}
+                  >
                     复核发送
                   </button>
                 </div>
@@ -223,7 +226,7 @@ export function Monitor({ pilot, controls }: { pilot: AutopilotDashboard | null;
             >
               <span className="flex justify-between font-semibold text-slate-800">
                 <span>{name}</span>
-                <span className="text-[#165DFF]">{state}</span>
+                <span className="text-[var(--accent)]">{state}</span>
               </span>
               <span className="block text-[11.5px] text-slate-500 mt-0.5">{desc}</span>
             </button>

@@ -27,12 +27,12 @@
   --ink-soft: #334155;
   --line: #e5e7eb;
   --line-soft: #f1f5f9;
-  --accent: #165dff;
-  --accent-strong: #0e42d2;
-  --accent-soft: #dbeafe;
-  --accent-faint: #eff4ff;
+  --accent: #2f3e8f;
+  --accent-strong: #25327a;
+  --accent-soft: #e4e7f4;
+  --accent-faint: #f0f1f9;
   --muted: #64748b;
-  --info: #165dff;
+  --info: #2f3e8f;
   --firefly-font: Inter, 'PingFang SC', sans-serif;
   font-size: 13.5px;
   --bg-canvas: #f6f8fb;
@@ -42,8 +42,8 @@
   --ink-1: #0f172a;
   --ink-2: #334155;
   --ink-3: #64748b;
-  --brand: #165dff;
-  --brand-hover: #0e42d2;
+  --brand: #2f3e8f;
+  --brand-hover: #25327a;
   --brand-soft: #eff4ff;
   --wa-green: #16a34a;
   --wa-soft: #f0fdf4;
@@ -336,6 +336,21 @@
   color: var(--brand);
   border-bottom-color: var(--brand);
   font-weight: 600;
+}
+
+.workbench .wb-channel-tabs {
+  display: flex;
+  gap: 2px;
+  overflow-x: auto;
+  padding: 0 16px;
+  background: var(--surface, #fff);
+  border-bottom: 1px solid var(--line, #e5e7eb);
+  flex-shrink: 0;
+  z-index: 10;
+}
+.workbench .wb-channel-tabs .sub-tab {
+  padding: 8px 13px;
+  font-size: 12.5px;
 }
 
 .workbench .buyer-link {

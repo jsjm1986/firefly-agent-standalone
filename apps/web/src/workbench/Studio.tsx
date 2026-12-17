@@ -68,7 +68,7 @@ export function useCollect() {
 }
 export function WebLink({ url, title }: { url?: string; title?: string }) {
   return url && /^https?:\/\//i.test(url) ? (
-    <a className="inline-flex gap-1 items-center text-[#165DFF]" href={url} rel="noopener noreferrer" target="_blank">
+    <a className="inline-flex gap-1 items-center text-[var(--accent)]" href={url} rel="noopener noreferrer" target="_blank">
       {title || '查看来源'}
       <ExternalLink size={12} />
     </a>
@@ -307,7 +307,7 @@ export function Studio({ buyer, close }: { buyer: Buyer; close: () => void }) {
                 )}
                 {evidence?.length ? (
                   <details className="border-b pb-3">
-                    <summary className="cursor-pointer font-bold text-blue-700">采购依据与联系人身份 ({evidence.length})</summary>
+                    <summary className="cursor-pointer font-bold text-[var(--accent)]">采购依据与联系人身份 ({evidence.length})</summary>
                     <p className="wb-muted">先核对公告状态与联络用途。项目邮箱仅供本项目咨询，不能作为营销授权。</p>
                     {evidence.map((f, i) => (
                       <div className="border-t py-2 break-words" key={i}>
@@ -340,7 +340,7 @@ export function Studio({ buyer, close }: { buyer: Buyer; close: () => void }) {
                       {customer && eligible && !v.confirmed && v.type !== 'WEBSITE' && (
                         <button
                           aria-label={'核实归属 ' + v.address}
-                          className="text-blue-700 underline ml-2"
+                          className="text-[var(--accent)] underline ml-2"
                           onClick={() => confirmIdentity(v)}
                         >
                           核实归属
