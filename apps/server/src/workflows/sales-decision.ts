@@ -53,9 +53,23 @@ export async function salesContext(repo: Repository, p: Principal, companyId: st
 
 export type SalesTender = { noticeId: string; title: string; url: string; deadline: string; owner: string };
 export type SalesEvidence = { basis: string[]; tenders: SalesTender[] };
+export type SalesBlock =
+  | 'MARKET_BLOCKED'
+  | 'CUSTOMER_EXCLUDED'
+  | 'PRODUCT_UNCLEAR'
+  | 'MARKET_NOT_CONFIRMED'
+  | 'OPPORTUNITY_ON_HOLD'
+  | 'IDENTITY_CONFLICT'
+  | 'DEMAND_CONFLICT'
+  | 'SELLER_EVIDENCE_GAP'
+  | 'RESEARCH_HOLD'
+  | 'RFQ_INCOMPLETE'
+  | 'PROFILE_NOT_READY'
+  | 'OUTCOME_NURTURE';
 export type SalesDecision = {
   route: 'HOLD' | 'REVIEW' | 'PROSPECT' | 'RFQ' | 'NURTURE';
   reason: string;
+  block?: SalesBlock;
   address?: string;
   product?: string;
   evidence?: SalesEvidence;
@@ -204,6 +218,7 @@ function evidenceBasis(c: SupplyCandidate): string[] {
     else if (row.period) basis.push('品类进口名录');
     else if ((row.kind === 'CONTRACT' || row.kind === 'SHIPMENT') && row.scope === 'PRODUCT') basis.push('历史交易');
   }
+  for (const e of c.evidence ?? []) if (e.origin === 'PUBLIC' || e.origin === 'REFERENCE') basis.push('历史投标/授标');
   if (!basis.length && c.review?.demand === 'HISTORY') basis.push('历史采购记录');
   return basis;
 }
@@ -242,24 +257,27 @@ export function decideSales(ctx: SalesContext, customer: Customer, now: Date = n
   const products = new Set(
     linked.length ? linked : candidates.length ? candidates.map(({ t }) => norm(t.product)) : profileProducts(ctx.facts).map(norm),
   );
-  const review = (reason: string): SalesDecision => ({ route: 'REVIEW', reason });
-  const hold = (reason: string): SalesDecision => ({ route: 'HOLD', reason });
-  if (ctx.blockedCountries?.includes(country)) return hold('该国家已暂停或排除，请先在全球市场核对授权');
-  if (customer.status === 'DISQUALIFIED') return hold('客户已排除');
-  if (candidates.some(({ c }) => c.excludedByRule)) return hold('该客户在排除、暂缓或限制联系名单中，请核对后再联系');
-  if (products.size !== 1) return candidates.length ? hold('请核对本次采购对应的产品和项目') : review('先明确本次开发的产品或服务');
+  const review = (reason: string, block: SalesBlock, product?: string): SalesDecision => ({ route: 'REVIEW', reason, block, product });
+  const hold = (reason: string, block: SalesBlock, product?: string): SalesDecision => ({ route: 'HOLD', reason, block, product });
+  if (ctx.blockedCountries?.includes(country)) return hold('该国家已暂停或排除，请先在全球市场核对授权', 'MARKET_BLOCKED');
+  if (customer.status === 'DISQUALIFIED') return hold('客户已排除', 'CUSTOMER_EXCLUDED');
+  if (candidates.some(({ c }) => c.excludedByRule)) return hold('该客户在排除、暂缓或限制联系名单中，请核对后再联系', 'CUSTOMER_EXCLUDED');
+  if (products.size !== 1)
+    return candidates.length
+      ? hold('请核对本次采购对应的产品和项目', 'PRODUCT_UNCLEAR')
+      : review('先明确本次开发的产品或服务', 'PRODUCT_UNCLEAR');
   const product = [...products][0]!;
   const targets = ctx.targets.filter((m) => norm(m.product) === product && m.country === country);
   const matches = candidates.filter(({ t }) => targets.some((m) => m.reportId === t.reportId));
   if ((ctx.registered?.some((m) => norm(m.product) === product && m.country === country) || candidates.length) && !targets.length)
-    return hold('目标市场未启用或依据已变化，请重新确认');
+    return hold('目标市场未启用或依据已变化，请重新确认', 'MARKET_NOT_CONFIRMED', product);
   const outcome = latestOutcome(ctx, customer, product);
-  if (outcome?.status === 'ON_HOLD') return hold('商机已暂停，核对客户约定后再继续');
+  if (outcome?.status === 'ON_HOLD') return hold('商机已暂停，核对客户约定后再继续', 'OPPORTUNITY_ON_HOLD', product);
   if (outcome?.status === 'LOST' || outcome?.status === 'WON') {
     const newRequest = matches.some(
       ({ t, c }) => !t.stale && buyerStage(c) === 'FIRST' && t.demands?.some((d) => d.url === c.buyerLink?.evidenceUrl),
     );
-    if (!newRequest) return { route: 'NURTURE', product, reason: outcomeAction(outcome) };
+    if (!newRequest) return { route: 'NURTURE', product, reason: outcomeAction(outcome), block: 'OUTCOME_NURTURE' };
   }
   const readiness = commercialReadiness(ctx.facts, product, !!targets.length, false);
   const active = matches.filter(({ t }) => !t.stale);
@@ -267,30 +285,37 @@ export function decideSales(ctx: SalesContext, customer: Customer, now: Date = n
     sameName(c.company, customer.legalName) && !(c.website && customer.domain && domainKey(c.website) !== domainKey(customer.domain));
   const valid = active.filter(consistent);
   if (active.some((m) => !consistent(m) && ['FIRST', 'DEMAND', 'REPLIED'].includes(buyerStage(m.c))))
-    return hold('名称或官网不一致，请核对买方主体及分支机构');
+    return hold('名称或官网不一致，请核对买方主体及分支机构', 'IDENTITY_CONFLICT', product);
   const explicitConflict = valid.find(({ c }) => c.review?.demand === 'CONFLICT');
-  if (explicitConflict) return hold('发现暂不采购或相互冲突的证据，请复核范围');
+  if (explicitConflict) return hold('发现暂不采购或相互冲突的证据，请复核范围', 'DEMAND_CONFLICT', product);
   const blocked = valid.find(({ c }) => buyerStage(c) === 'HOLD');
-  if (blocked) return hold(buyerNext(blocked.c) || '采购证据存在冲突');
+  if (blocked)
+    return hold(
+      buyerNext(blocked.c) || '采购证据存在冲突',
+      blocked.c.sourcingReview?.sellerReady === false ? 'SELLER_EVIDENCE_GAP' : 'RESEARCH_HOLD',
+      product,
+    );
   const demand = valid.filter(({ c }) => ['FIRST', 'DEMAND', 'REPLIED'].includes(buyerStage(c)));
   if (demand.length) {
     const checked = demand.filter(({ c }) => buyerStage(c) === 'FIRST');
-    if (!checked.length) return hold(buyerNext(demand[0]!.c) || '核对项目和负责人');
-    if (demand.length !== 1) return hold('存在多个采购项目，请按项目分别核对负责人和联系方式');
+    if (!checked.length) return hold(buyerNext(demand[0]!.c) || '核对项目和负责人', 'RFQ_INCOMPLETE', product);
+    if (demand.length !== 1) return hold('存在多个采购项目，请按项目分别核对负责人和联系方式', 'RFQ_INCOMPLETE', product);
     const host = domainKey(customer.domain);
-    if (!host || checked.some(({ c }) => domainKey(c.website) !== host)) return hold('买方官网与客户域名不一致，请核对主体');
+    if (!host || checked.some(({ c }) => domainKey(c.website) !== host))
+      return hold('买方官网与客户域名不一致，请核对主体', 'RFQ_INCOMPLETE', product);
     const emails = new Set(
       checked.flatMap(({ c }) =>
         c.buyerLink!.people.filter((p) => p.mail === 'CHECKED' && p.email).map((p) => p.email!.trim().toLowerCase()),
       ),
     );
     const address = [...emails][0];
-    if (emails.size !== 1 || !address || address.split('@')[1] !== host) return hold('请确认本次项目的唯一采购负责人和工作邮箱');
-    if (!readiness.outreach) return hold(readiness.next);
+    if (emails.size !== 1 || !address || address.split('@')[1] !== host)
+      return hold('请确认本次项目的唯一采购负责人和工作邮箱', 'RFQ_INCOMPLETE', product);
+    if (!readiness.outreach) return hold(readiness.next, 'PROFILE_NOT_READY', product);
     return { route: 'RFQ', address, product, reason: '在期需求与负责人邮箱已关联，请复核项目授权并审批首封' };
   }
   if (valid.length) {
-    if (!readiness.outreach) return review(readiness.next);
+    if (!readiness.outreach) return review(readiness.next, 'PROFILE_NOT_READY', product);
     const basis = EVIDENCE_BASIS_ORDER.filter((b) => valid.some(({ c }) => evidenceBasis(c).includes(b)));
     if (basis.length)
       return {
@@ -300,7 +325,7 @@ export function decideSales(ctx: SalesContext, customer: Customer, now: Date = n
         reason: '有' + basis.join('、') + '的公开记录，可主动联系。只询问采购意向，不得声称客户正在采购',
       };
   }
-  if (!readiness.outreach) return review(readiness.next);
+  if (!readiness.outreach) return review(readiness.next, 'PROFILE_NOT_READY', product);
   return { route: 'PROSPECT', product, reason: '主动开发。只询问采购意向，不得声称客户正在采购' };
 }
 export function chooseSalesChannel(decision: SalesDecision, channels: CustomerChannel[], priorId?: string) {

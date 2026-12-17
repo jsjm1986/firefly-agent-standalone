@@ -1,4 +1,5 @@
 import { customerSalesPlan, salesContext } from '../workflows/sales-decision.js';
+import { salesLoop } from '../workflows/sales-loop.js';
 import { digitalAssetInput } from '@firefly/shared';
 import { listDigitalAssets, saveDigitalAsset } from '../workflows/digital-assets.js';
 import { buyerStage, buyerStages, buyerNext } from '@firefly/shared';
@@ -1042,6 +1043,16 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
         const restriction = policies.blocked.get(customer.id);
         const next = restriction?.reason || (conv?.lastMessageAt ? '已有往来，核对最新来信和承诺后继续原会话' : plan.decision.reason);
         return { output: { ...plan, next, restriction, followUpAt: conv?.followUpAt }, summary: customer.legalName + ' · ' + next };
+      },
+    ),
+    readTool(
+      'sales_loop_status',
+      '查看本企业销售闭环卡点（每个卡点影响几家、去哪里处理）和首联效果（按证据类型统计已发、回复、退信、商机、成交）。只读。',
+      companyInput,
+      async (input, ctx) => {
+        const companyId = await companyIdOf(ctx, input);
+        const loop = await salesLoop(ctx.repository, ctx.principal, companyId);
+        return { output: loop, summary: `共 ${loop.unlocks.length} 个闭环卡点，${loop.outcomes.length} 类首联依据` };
       },
     ),
     readTool(

@@ -987,6 +987,8 @@ describe('全自动 B2B 外贸托管闭环（SMTP/IMAP、批示包、序列、�
     });
     expect(sendRes.statusCode).toBe(200);
     expect(sendRes.json().provider).toBe('SMTP');
+    const dispatch = (await repository.listWorkspaceRecords(p, company.id, 'DISPATCH', betaNewItem.draftId))[0]?.data;
+    expect((dispatch?.['sales'] as { route?: string } | undefined)?.route).toBeTruthy();
 
     // 2e. mailer-daemon 退信通过 IMAP 精准匹配 Beta，且连跑 3 轮巡检退信仅记 1 次（修复 #2 & #3）
     inboxQueue = [

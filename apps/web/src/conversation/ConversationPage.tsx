@@ -1,4 +1,4 @@
-import { Pulse, Monitor } from '../workbench/Brain';
+import { Pulse, LoopGaps, Monitor } from '../workbench/Brain';
 import { useBench } from '../workbench/state';
 /**
  * 对话主界面（/）：萤火 AI 的系统主界面。
@@ -995,6 +995,7 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
       />
 
       <Pulse pilot={autopilot} />
+      <LoopGaps />
       <div className="wb-body">
         <main className="conv-main panel">
           <header className="conv-header">

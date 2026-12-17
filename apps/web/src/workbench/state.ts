@@ -88,6 +88,20 @@ export type Snapshot = {
     simulation?: boolean;
   }[];
   orders: { shipped?: boolean; customerId: string; orderNumber: string; total: string; currency: string }[];
+  salesLoop?: {
+    unlocks: {
+      block: string;
+      action: string;
+      link: string;
+      count: number;
+      customers: number;
+      candidates: number;
+      sample: string[];
+      product?: string;
+      country?: string;
+    }[];
+    outcomes: { basis: string; sent: number; replied: number; bounced: number; opportunities: number; won: number }[];
+  };
 };
 export const verified = (value?: string) => value === 'VERIFIED' || value === 'OPERATOR_CONFIRMED';
 export function candidates(data: Snapshot): Buyer[] {

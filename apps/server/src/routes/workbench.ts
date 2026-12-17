@@ -1,5 +1,6 @@
 import { listDigitalAssets, saveDigitalAsset } from '../workflows/digital-assets.js';
 import { customerSalesPlan, salesContext } from '../workflows/sales-decision.js';
+import { outreachOutcomes, salesUnlocks } from '../workflows/sales-loop.js';
 import { responseStrategy } from '../workflows/response-strategy.js';
 import { loadBusinessClaims } from '../db/profile-facts.js';
 import type { ChatProvider } from '@firefly/harness';
@@ -129,8 +130,9 @@ export function registerWorkbench(app: FastifyInstance, repository: Repository, 
       1,
     );
     const contacted = new Map(conversations.filter((c) => !!c.lastMessageAt).map((c) => [c.customerId, c]));
-    const ctx = customers.length ? await salesContext(repository, p, companyId) : null;
-    const plans = new Map(customers.map((c) => [c.id, ctx && customerSalesPlan(ctx, c)]));
+    const now = new Date();
+    const ctx = await salesContext(repository, p, companyId);
+    const plans = new Map(customers.map((c) => [c.id, customerSalesPlan(ctx, c, now)]));
     const actions = new Map<string, { next: string | undefined; due: string | undefined; blocked: string | undefined }>(
       customers.map((c) => {
         const conv = contacted.get(c.id);
@@ -230,6 +232,15 @@ export function registerWorkbench(app: FastifyInstance, repository: Repository, 
         total: data['total'],
         currency: data['currency'],
       })),
+      salesLoop: {
+        unlocks: salesUnlocks(
+          ctx,
+          customers.filter((c) => c.status !== 'DISQUALIFIED' && !contacted.has(c.id)),
+          now,
+          customers,
+        ),
+        outcomes: await outreachOutcomes(repository, p, companyId, now),
+      },
       ...leads,
       pools: pools.map(({ recordKey, data }) => ({
         key: recordKey,

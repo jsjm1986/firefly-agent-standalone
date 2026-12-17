@@ -349,6 +349,9 @@ AI-first 扩展不另建跨租户共享表：`COMPANY_AI_PROFILE`、`MARKET_AI_P
 - `profile-readiness.ts` 按单项产品或服务计算研究、匹配、主动开发和报价准备度。研究需要有依据的产品及用途，匹配须已选市场，自动开发另核公开用途、公开价值和交付能力。敏感能力只参与内部判断。准备度用于引导，报价工具独立核对本次明细及条款。
 - `category-markets.ts` 只接受明确的六位 HS 编码，在每个缺少原文的目标国家单独查证。加拿大 ISED 年度名录和英国 HMRC 月度记录仅作可选择的品类依据。服务和其他无税号业务沿用原市场来源。批次归属、企业官网、历史采购、在期需求和个人联系证据分别留存。
 - `sales-decision.ts` 统一读取有效事实、市场版本和采购跟踪，供客户队列、工作台、批量触达与托管使用。HOLD 暂停，NURTURE 仅用于已成交/已失单客户的复查，REVIEW 交人工核实，PROSPECT 只探询需求，RFQ 条件不变（要求匹配在期需求、官网主体和唯一核验的负责人邮箱，并送人工复核）。历史类证据（进口名录、历史交易、外采信号、供应商入口、历史投标/授标）不再阻止主动开发，按 PROSPECT 处理并作为排序与话术依据（salesDraftHint）。过期证据和旧报告版本的证据忽略，不再暂停客户；主体不一致的历史证据不合并，主体不一致的在期需求仍暂停核对。过期只表示不再作为证据；人工排除、暂缓、停联和排除客户类型等规则（excludedByRule）无论证据是否过期都暂停首联。托管在发送锁内重新检查审批依据和收件人，指纹校验不变。客户回复后转入原会话，拒绝联系优先于回访建议。
+- `sales-decision.ts` 的阻断全部带 `block` 编码（MARKET_BLOCKED / CUSTOMER_EXCLUDED / PRODUCT_UNCLEAR / MARKET_NOT_CONFIRMED / OPPORTUNITY_ON_HOLD / IDENTITY_CONFLICT / DEMAND_CONFLICT / SELLER_EVIDENCE_GAP / RESEARCH_HOLD / RFQ_INCOMPLETE / PROFILE_NOT_READY / OUTCOME_NURTURE）。`sales-loop.ts` 把卡点聚成解锁清单：工作台 `salesLoop.unlocks` 与只读工具 `sales_loop_status` 按卡点给出动作和处理入口（/market、/portfolio、/library?tab=profile、/crm、/discovery?tab=procurement），研究候选按伪客户计数，过期证据单列 EVIDENCE_STALE。
+- 招标类跟踪存在未过期截止日且核验距今 14 天内有效（历史类仍 7 天）；过期不阻断首联但不再作为联系依据。
+- 首封发送在 `DISPATCH` 记录 `sales`（路由、证据依据、引用招标），`salesLoop.outcomes` 按依据聚合 180 天窗口内的已发、回复、退信、商机、成交。
 - 报价新建底价必须有币种、单位和起订量。按产品精确匹配，缺项、重复项和多产品不同条款需核对。模型不代填缺失的商业承诺。旧价目记录保留，用户应复查历史录入值。
 
 ### 数字资产和写信工作台（2026-12-16）

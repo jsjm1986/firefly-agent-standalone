@@ -68,6 +68,65 @@ export function Pulse({ pilot }: { pilot?: AutopilotDashboard | null }) {
   );
 }
 
+export function LoopGaps() {
+  const { data, go } = useBench();
+  const loop = data?.salesLoop;
+  if (!loop || (!loop.unlocks.length && !loop.outcomes.length)) return null;
+  const top = loop.unlocks[0];
+  const sent = loop.outcomes.reduce((n, o) => n + o.sent, 0);
+  const replied = loop.outcomes.reduce((n, o) => n + o.replied, 0);
+  return (
+    <details className="panel p-3 shrink-0">
+      <summary className="text-[12.5px] font-medium text-slate-900 truncate cursor-pointer">
+        {'闭环卡点 ' + loop.unlocks.length + ' 项'}
+        {top ? ' · 最大：' + top.action + '（影响 ' + top.count + ' 家）' : ''}
+        {sent > 0 ? ' · 近180天首联 ' + sent + ' 封，回复 ' + replied : ''}
+      </summary>
+      <div className="space-y-3 pt-3">
+        {loop.unlocks.slice(0, 6).map((u) => (
+          <div key={u.block + u.action} className="flex items-center justify-between gap-2 min-w-0">
+            <div className="min-w-0">
+              <div className="text-[12.5px] font-medium text-slate-900 truncate">{u.action}</div>
+              <div className="text-[11.5px] text-slate-500 truncate">
+                影响 {u.count} 家 · 客户 {u.customers} · 研究候选 {u.candidates}
+                {u.sample.length ? ' · ' + u.sample.join('、') : ''}
+              </div>
+            </div>
+            <button className="btn-outline shrink-0" onClick={() => go(u.link)}>
+              去处理
+            </button>
+          </div>
+        ))}
+        {!!loop.outcomes.length && (
+          <table className="w-full text-[11.5px] table-fixed">
+            <thead>
+              <tr className="text-slate-500">
+                {['依据', '已发', '回复', '退信', '商机', '成交'].map((h, i) => (
+                  <th key={h} className={'text-left font-normal ' + (i ? 'num w-9' : '')}>
+                    {h}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {loop.outcomes.map((o) => (
+                <tr key={o.basis} className="text-slate-700">
+                  <td className="truncate">{o.basis}</td>
+                  <td className="num">{o.sent}</td>
+                  <td className="num">{o.replied}</td>
+                  <td className="num">{o.bounced}</td>
+                  <td className="num">{o.opportunities}</td>
+                  <td className="num">{o.won}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </details>
+  );
+}
+
 export function Monitor({ pilot, controls }: { pilot: AutopilotDashboard | null; controls?: ReactNode }) {
   const { data, go, open, error, refresh } = useBench();
   const last = pilot?.lastCycle;

@@ -81,9 +81,13 @@ describe('从企业原文到客户动作', () => {
     );
   });
   it('主动开发、资料不足和暂停市场分别处理', () => {
-    expect(decideSales(ctx, customer).route).toBe('PROSPECT');
-    expect(decideSales({ ...ctx, facts: base }, customer).route).toBe('REVIEW');
-    expect(decideSales({ ...ctx, registered: ctx.targets, targets: [] }, customer).route).toBe('HOLD');
+    expect(decideSales(ctx, customer)).toMatchObject({ route: 'PROSPECT', product });
+    expect(decideSales(ctx, customer).block).toBeUndefined();
+    expect(decideSales({ ...ctx, facts: base }, customer)).toMatchObject({ route: 'REVIEW', block: 'PROFILE_NOT_READY' });
+    expect(decideSales({ ...ctx, registered: ctx.targets, targets: [] }, customer)).toMatchObject({
+      route: 'HOLD',
+      block: 'MARKET_NOT_CONFIRMED',
+    });
   });
   it('工作台仅披露同一买方、产品、有效市场的负责人证据，历史名录与当前需求分开', () => {
     const t = trace();
@@ -109,15 +113,16 @@ describe('从企业原文到客户动作', () => {
       (address, i) => ({ address, type: 'EMAIL', id: String(i), verificationStatus: 'VERIFIED' }) as CustomerChannel,
     );
     expect(plan()).toMatchObject({ route: 'RFQ', address: mailbox });
+    expect(plan().block).toBeUndefined();
     expect(chooseSalesChannel(plan(), channels)?.id).toBe('1');
     expect(chooseSalesChannel({ route: 'PROSPECT', reason: '' }, channels)).toBeUndefined();
     expect(() => assertSalesRecipient(plan(), channels[0]!.address)).toThrow('负责人');
     const rfqBasis = salesBasis(context, customer, plan(), channels[1]!);
     t.candidates[0]!.buyerLink!.people[0]!.mail = 'DOMAIN';
-    expect(plan().route).toBe('HOLD');
+    expect(plan()).toMatchObject({ route: 'HOLD', block: 'RFQ_INCOMPLETE' });
     t.candidates[0]!.buyerLink!.people[0]!.mail = 'CHECKED';
     t.candidates[0]!.website = 'https://beta.co.uk';
-    expect(plan().route).toBe('HOLD');
+    expect(plan()).toMatchObject({ route: 'HOLD', block: 'IDENTITY_CONFLICT' });
     t.stale = true;
     expect(plan()).toMatchObject({ route: 'PROSPECT' });
     expect(plan().address).toBeUndefined();
@@ -145,7 +150,28 @@ describe('从企业原文到客户动作', () => {
   it('相互冲突的采购证据仍暂停首联', () => {
     const t = trace();
     t.candidates[0]!.review!.demand = 'CONFLICT';
-    expect(decideSales({ ...ctx, traces: [t] }, customer).route).toBe('HOLD');
+    expect(decideSales({ ...ctx, traces: [t] }, customer)).toMatchObject({ route: 'HOLD', block: 'DEMAND_CONFLICT' });
+  });
+  it('我方产品依据不完整的研究暂停单独标记', () => {
+    const t = trace();
+    t.candidates[0]!.sourcingReview = { sellerReady: false, route: 'PAUSE' } as NonNullable<
+      (typeof t.candidates)[number]['sourcingReview']
+    >;
+    expect(decideSales({ ...ctx, traces: [t] }, customer)).toMatchObject({ route: 'HOLD', block: 'SELLER_EVIDENCE_GAP' });
+  });
+  it('投标记录只认公开或引用来源，我方附件不计入依据', () => {
+    const t = trace();
+    const c = t.candidates[0]!;
+    c.review = { fit: 'REVIEW', demand: 'UNKNOWN', missing: ['x'] };
+    c.buyerLink = { evidence: 'NONE', people: [] };
+    c.evidence = [{ origin: 'REFERENCE', role: 'BIDDER' }] as unknown as typeof c.evidence;
+    t.buyer = 'Da Nang PC';
+    t.demands = [{ noticeId: 'T-1', title: 'Open tender', url: 'https://example.test/t1', deadline: '2099-01-01' }];
+    const decision = decideSales({ ...ctx, traces: [t] }, customer, new Date('2026-12-17T00:00:00Z'));
+    expect(decision).toMatchObject({ route: 'PROSPECT', evidence: { basis: ['历史投标/授标'] } });
+    expect(decision.evidence?.tenders.map((x) => x.noticeId)).toEqual(['T-1']);
+    c.evidence = [{ origin: 'DOCUMENT', role: 'BIDDER' }] as unknown as typeof c.evidence;
+    expect(decideSales({ ...ctx, traces: [t] }, customer, new Date('2026-12-17T00:00:00Z')).evidence).toBeUndefined();
   });
   it('过期证据不作依据，但排除规则无论新旧都暂停首联', () => {
     const t = trace();
@@ -153,6 +179,7 @@ describe('从企业原文到客户动作', () => {
     t.candidates[0]!.excludedByRule = true;
     expect(decideSales({ ...ctx, traces: [t] }, customer)).toMatchObject({
       route: 'HOLD',
+      block: 'CUSTOMER_EXCLUDED',
       reason: '该客户在排除、暂缓或限制联系名单中，请核对后再联系',
     });
     const plain = trace();
@@ -164,6 +191,7 @@ describe('从企业原文到客户动作', () => {
     t.candidates[0]!.excludedByRule = true;
     expect(decideSales({ ...ctx, traces: [t] }, customer)).toMatchObject({
       route: 'HOLD',
+      block: 'CUSTOMER_EXCLUDED',
       reason: '该客户在排除、暂缓或限制联系名单中，请核对后再联系',
     });
   });
@@ -374,7 +402,7 @@ describe('跨行业销售约束', () => {
     expect(group.route).toBe('PROSPECT');
     expect(group.evidence).toBeUndefined();
     expect(purchaseChecks(context, { ...customer, legalName: 'Alpha Europe Ltd' })[0]?.people).toEqual([]);
-    expect(decideSales({ ...context, blockedCountries: ['GB'] }, customer).route).toBe('HOLD');
+    expect(decideSales({ ...context, blockedCountries: ['GB'] }, customer)).toMatchObject({ route: 'HOLD', block: 'MARKET_BLOCKED' });
   });
   it('一条交期不能充当公开优势，货物与服务都需要可核对的独立卖点', () => {
     for (const name of [product, '工业阀门', '定制研发', '物流服务']) {

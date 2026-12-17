@@ -691,6 +691,19 @@ export async function sendReviewedCompanyEmail(
   }
   const contactCheckKind: 'outreach' | 'reply' | 'quotation' = kind === 'reply' && draft.modelProvider === 'quotation' ? 'quotation' : kind;
   await assertContact(repository, principal, draft, contactCheckKind);
+  const sales =
+    kind === 'outreach' && customer
+      ? await import('../workflows/sales-decision.js')
+          .then(async ({ salesContext, decideSales }) => {
+            const decision = decideSales(await salesContext(repository, principal, draft.companyId), customer);
+            return {
+              route: decision.route,
+              basis: decision.evidence?.basis ?? [],
+              tenders: decision.evidence?.tenders.map((t) => t.noticeId) ?? [],
+            };
+          })
+          .catch(() => undefined)
+      : undefined;
 
   // 通用 SMTP 统一发信分支（支持 /inbox 与对话 send_reviewed_email，共享锁、预热上限与线程头）
   if (!zohoReady && smtpReady && smtpMailbox) {
@@ -717,6 +730,7 @@ export async function sendReviewedCompanyEmail(
           to: channel.address,
           startedAt: pending.updatedAt,
           state: 'SENDING',
+          ...(sales ? { kind: 'outreach', customerId: draft.customerId, sales } : {}),
         });
       }
       return pending;
@@ -840,6 +854,7 @@ export async function sendReviewedCompanyEmail(
         to: channel.address,
         startedAt: pending.updatedAt,
         state: 'SENDING',
+        ...(sales ? { kind: 'outreach', customerId: draft.customerId, sales } : {}),
       });
     if (pending)
       await repository.appendAudit(principal, { action: 'email.dispatch_reserved', entityType: kind + '_draft', entityId: draftId });
