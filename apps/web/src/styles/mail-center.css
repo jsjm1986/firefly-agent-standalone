@@ -46,7 +46,7 @@
   flex: none;
 }
 .mc-status-dot.is-live {
-  background: #2f7d4b;
+  background: var(--success);
 }
 .mc-status-dot.is-alert {
   background: var(--seal-red);
@@ -129,7 +129,7 @@
   color: var(--ink-soft);
 }
 .mc-strip-sub.is-warn {
-  color: #7c5215;
+  color: var(--warning);
 }
 
 .mc-unmatched-strip {
@@ -280,7 +280,7 @@
   white-space: nowrap;
 }
 .mc-folders button small {
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--muted);
   font-weight: 450;
 }
@@ -359,7 +359,7 @@
   padding: 0 5px;
   border: 1px solid var(--line);
   border-radius: 2px;
-  font-size: 10px;
+  font-size: 11px;
   line-height: 16px;
   color: var(--muted);
   background: var(--surface);
@@ -404,11 +404,11 @@
   flex: none;
 }
 .mc-row-status.is-warn {
-  color: #8c5a12;
+  color: var(--warning);
   font-weight: 560;
 }
 .mc-row-status.is-warn i {
-  background: #c5851d;
+  background: var(--warning);
 }
 .mc-row-status.is-alert {
   color: var(--seal-red);
@@ -469,7 +469,7 @@
 }
 .mc-thread-customer-title h2 {
   margin: 0;
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 640;
   color: var(--ink);
   letter-spacing: -0.01em;
@@ -529,15 +529,15 @@
   flex-wrap: wrap;
   gap: 8px 12px;
   padding: 8px 12px;
-  background: #fbf7ef;
-  border: 1px solid #e6d7bd;
+  background: var(--warning-soft);
+  border: 1px solid var(--warning-line);
   border-radius: 2px;
   font-size: 12px;
-  color: #6b4510;
+  color: var(--warning);
 }
 .mc-reconcile-card.is-blocked {
-  background: #fdf4f3;
-  border-color: #e7c2be;
+  background: var(--error-soft);
+  border-color: var(--error-line);
   color: var(--seal-red);
 }
 .mc-reconcile-text {
@@ -727,7 +727,7 @@
 
 .mc-who-pending {
   font-size: 11px;
-  color: #8b5a14;
+  color: var(--warning);
 }
 
 .mc-letter-actions {
@@ -1009,8 +1009,8 @@
 
 .mc-composer-blocked {
   padding: 8px 10px;
-  background: #fdf4f3;
-  border: 1px solid #e7c2be;
+  background: var(--error-soft);
+  border: 1px solid var(--error-line);
   border-radius: 2px;
   font-size: 12px;
   color: var(--seal-red);
@@ -1084,8 +1084,8 @@
 
 .mc-ai-warnings {
   padding: 6px 10px;
-  background: #fdf4f3;
-  border: 1px solid #e7c2be;
+  background: var(--error-soft);
+  border: 1px solid var(--error-line);
   border-radius: 2px;
   font-size: 12px;
   color: var(--seal-red);
@@ -1301,7 +1301,7 @@
   color: var(--muted);
 }
 .mc-verify-label.is-ok {
-  color: #2f7d4b;
+  color: var(--success);
   font-weight: 560;
 }
 .mc-ops-empty-note {

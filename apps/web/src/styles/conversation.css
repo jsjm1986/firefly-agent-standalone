@@ -56,7 +56,7 @@
 .msg-bubble-user {
   color: var(--ink);
   background: var(--accent-soft);
-  border: 1px solid #cdd3ea;
+  border: 1px solid var(--accent-line);
   border-radius: 6px 2px 6px 6px;
   font-weight: 460;
 }
@@ -159,7 +159,7 @@
   text-decoration: underline;
 }
 .msg-agent-toggle-icon {
-  font-size: 10px;
+  font-size: 11px;
   transition: transform 0.16s ease;
 }
 .turn-entry-ui + .turn-entry-agent {
@@ -173,7 +173,7 @@
   background: var(--surface-raised);
   border: 1px solid var(--accent);
   border-radius: 2px;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 560;
 }
 .msg-cursor {
@@ -217,7 +217,7 @@
   display: grid;
   place-items: center;
   border-radius: 2px;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 640;
 }
 .tool-chip-running .tool-chip-icon {
@@ -229,8 +229,8 @@
   background: var(--success-soft);
 }
 .tool-chip-failed {
-  border-color: #e8c8c2;
-  background: #fdf7f5;
+  border-color: var(--error-line);
+  background: var(--error-soft);
 }
 .tool-chip-failed .tool-chip-icon {
   color: var(--error);
@@ -310,7 +310,7 @@
   font-weight: 560;
 }
 .tool-group-chevron {
-  font-size: 9px;
+  font-size: 11px;
   color: var(--muted);
   transition: transform 0.16s ease;
 }
@@ -396,7 +396,7 @@
   font-size: 11px;
   font-weight: 600;
   color: var(--accent);
-  background: var(--accent-soft, #eef2ff);
+  background: var(--accent-soft, var(--accent-faint));
   border-radius: 2px;
 }
 .composer-approval-desc {
@@ -470,7 +470,7 @@
   color: var(--ink);
 }
 .composer textarea::placeholder {
-  color: #9aa0ab;
+  color: var(--muted);
 }
 .composer-actions {
   flex: none;
@@ -511,7 +511,7 @@
   gap: 5px;
   color: var(--error);
   background: transparent;
-  border: 1px solid #ddc0ba;
+  border: 1px solid var(--error-line);
   border-radius: 2px;
   font-size: 12px;
 }
@@ -519,7 +519,7 @@
   background: var(--error-soft);
 }
 .composer-running textarea::placeholder {
-  color: #8a93a5;
+  color: var(--muted);
 }
 
 /* ---------- 空态 / 加载 / 错误 ---------- */
@@ -543,7 +543,7 @@
 }
 .stream-empty h2 {
   margin: 0;
-  font-size: 19px;
+  font-size: 20px;
   font-weight: 640;
   letter-spacing: -0.01em;
 }
@@ -650,7 +650,7 @@
   box-shadow: inset 2px 0 0 var(--accent);
 }
 .company-create-form input::placeholder {
-  color: #9aa0ab;
+  color: var(--muted);
 }
 .company-create-wide,
 .company-create-error,
@@ -867,7 +867,7 @@
   cursor: default;
 }
 .composer textarea::placeholder {
-  color: #646b78;
+  color: var(--muted);
 }
 .approval-actions {
   flex-wrap: wrap;
@@ -1019,7 +1019,7 @@
 .stream-welcome-title {
   margin: 0 0 10px;
   color: var(--ink);
-  font-size: 17px;
+  font-size: 20px;
   font-weight: 600;
   letter-spacing: 0.02em;
 }
@@ -1059,8 +1059,8 @@
   display: grid;
   gap: 5px;
   padding: 10px 14px;
-  background: #fdf7f5;
-  border: 1px solid #e8c8c2;
+  background: var(--error-soft);
+  border: 1px solid var(--error-line);
   border-radius: 2px;
   color: var(--ink-soft);
 }
@@ -1082,7 +1082,7 @@
   border: 1px solid var(--line-soft);
   border-radius: 2px;
   font-family: var(--firefly-mono);
-  font-size: 9.5px;
+  font-size: 11px;
 }
 .stream-error-note p {
   margin: 0;
@@ -1247,13 +1247,13 @@
   background: var(--accent-faint);
 }
 .stream-checkpoint-chevron {
-  font-size: 9px;
+  font-size: 11px;
   color: var(--muted);
 }
 .stream-checkpoint-time {
   color: var(--muted);
   font-family: var(--firefly-mono);
-  font-size: 10.5px;
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
 .stream-checkpoint-action {
@@ -1312,8 +1312,8 @@
 }
 .stream-announce-tag.urgent {
   color: var(--seal-red);
-  background: #f9ebe9;
-  border: 1px solid #e6c6c2;
+  background: var(--error-soft);
+  border: 1px solid var(--error-line);
 }
 .stream-announce-time {
   margin-left: auto;

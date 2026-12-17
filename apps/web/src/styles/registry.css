@@ -243,7 +243,7 @@
 }
 .rg-kv-hint {
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 11px;
 }
 
 /* ---------- MetricRow ---------- */
@@ -293,7 +293,7 @@
 }
 .rg-metric-hint {
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 11px;
 }
 
 /* ---------- Notice ---------- */
@@ -373,7 +373,7 @@
   background: var(--line-soft);
   border-radius: 1px;
   font-family: var(--firefly-mono);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
 }
 .rg-step-done .rg-step-dot {
@@ -408,7 +408,7 @@
 }
 .rg-step-status {
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 11px;
 }
 .rg-step-line {
   position: absolute;
@@ -661,7 +661,7 @@
   border: 1px solid var(--line-soft);
   border-radius: 2px;
   font-family: var(--firefly-mono);
-  font-size: 10.5px;
+  font-size: 11px;
 }
 .rg-error-hint {
   flex: none;
@@ -715,7 +715,7 @@
 .rg-table th {
   padding: 8px 12px 9px;
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 620;
   letter-spacing: 0.06em;
   text-align: left;
@@ -873,7 +873,7 @@
   .rg-table td::before {
     content: attr(data-label);
     color: var(--muted);
-    font-size: 10.5px;
+    font-size: 11px;
     font-weight: 560;
     letter-spacing: 0.03em;
     line-height: 1.6;
@@ -926,7 +926,7 @@
 .rg-open-col {
   width: 26px;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 11px;
   text-align: right;
 }
 
@@ -1040,7 +1040,7 @@
 }
 .rg-profile-name {
   margin: 0;
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 640;
   letter-spacing: -0.01em;
 }
@@ -1165,7 +1165,7 @@
   display: block;
   margin-top: 3px;
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 11px;
 }
 .rg-claim-actions {
   flex: none;
@@ -1187,7 +1187,7 @@
 .rg-confidence {
   padding: 0 6px;
   border-radius: 2px;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 560;
 }
 .rg-confidence-high {
@@ -1243,7 +1243,7 @@
   display: block;
   margin-top: 5px;
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 11px;
 }
 
 /* ---------- 市场对比 ---------- */
@@ -1264,14 +1264,14 @@
   background: var(--line-soft);
   border-radius: 2px;
   font-family: var(--firefly-mono);
-  font-size: 10px;
+  font-size: 11px;
   font-style: normal;
   font-weight: 600;
 }
 .rg-country-code {
   color: var(--muted);
   font-family: var(--firefly-mono);
-  font-size: 10.5px;
+  font-size: 11px;
 }
 .rg-growth-up {
   color: var(--success);
@@ -1419,7 +1419,7 @@
 }
 .rg-customer-cell small {
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 11px;
 }
 .rg-priority {
   display: inline-block;
@@ -1444,7 +1444,7 @@
 }
 .rg-opening {
   color: var(--accent);
-  font-size: 10.5px;
+  font-size: 11px;
   font-style: normal;
 }
 
@@ -1456,7 +1456,7 @@
 }
 .rg-customer-detail-head h4 {
   margin: 0;
-  font-size: 14.5px;
+  font-size: 14px;
   font-weight: 640;
 }
 .rg-customer-detail-head a {
@@ -1496,7 +1496,7 @@
   display: inline-block;
   margin-top: 5px;
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 11px;
   text-align: right;
 }
 .rg-tl-out .rg-tl-who {
@@ -1533,7 +1533,7 @@
   gap: 8px;
   margin-top: 3px;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 11px;
 }
 .rg-tl-out .rg-tl-meta {
   justify-content: flex-end;
@@ -1666,7 +1666,7 @@
 }
 .rg-overdue-mark {
   font-style: normal;
-  font-size: 9.5px;
+  font-size: 11px;
 }
 .rg-follow-main {
   flex: 1;
@@ -1686,7 +1686,7 @@
   display: block;
   margin-top: 2px;
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 11px;
 }
 .rg-follow-done .rg-follow-main {
   opacity: 0.55;
@@ -1794,7 +1794,7 @@
   height: 17px;
   margin-top: 1px;
   border-radius: 50%;
-  font-size: 9px;
+  font-size: 11px;
   flex: none;
 }
 .rg-met-yes {
@@ -1872,7 +1872,7 @@
 .rg-issue-code {
   color: var(--muted);
   font-family: var(--firefly-mono);
-  font-size: 10px;
+  font-size: 11px;
 }
 
 /* ---------- 单证清单 ---------- */
@@ -1927,7 +1927,7 @@
 .rg-optional-mark {
   padding: 0 5px;
   border-radius: 2px;
-  font-size: 9.5px;
+  font-size: 11px;
   font-style: normal;
   font-weight: 500;
 }
@@ -1941,7 +1941,7 @@
 }
 .rg-doc-main small {
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 11px;
 }
 .rg-doc-status {
   flex: none;
@@ -1988,7 +1988,7 @@
   display: block;
   margin-top: 7px;
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 11px;
 }
 
 .rg-review-metrics {
@@ -2059,7 +2059,7 @@
 }
 .rg-int-main small {
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 11px;
 }
 .rg-int-status {
   flex: none;
@@ -2150,7 +2150,7 @@
   padding: 0 5px;
   background: var(--line-soft);
   border-radius: 2px;
-  font-size: 9.5px;
+  font-size: 11px;
   font-style: normal;
   font-weight: 560;
 }
@@ -2220,7 +2220,7 @@
   flex-wrap: wrap;
   gap: 4px 12px;
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 11px;
 }
 .rg-task-cancelled .rg-task-label {
   color: var(--muted);
@@ -2245,7 +2245,7 @@
   background: var(--line-soft);
   border-radius: 2px;
   font-family: var(--firefly-mono);
-  font-size: 10px;
+  font-size: 11px;
   font-style: normal;
 }
 .rg-content-alt-title {
@@ -2375,7 +2375,7 @@
   display: block;
   margin-top: 2px;
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 11px;
 }
 .rg-review-action-state {
   flex: none;
@@ -2409,7 +2409,7 @@
   margin-left: 2px;
   padding: 0 6px;
   border-radius: 2px;
-  font-size: 10px;
+  font-size: 11px;
   font-style: normal;
   font-weight: 560;
   white-space: nowrap;
@@ -2439,7 +2439,7 @@
   color: var(--info);
   background: var(--info-soft);
   border-radius: 2px;
-  font-size: 10px;
+  font-size: 11px;
   font-style: normal;
   font-weight: 560;
 }
@@ -2450,7 +2450,7 @@
 }
 .rg-lead-caret {
   color: var(--muted);
-  font-size: 9px;
+  font-size: 11px;
 }
 .rg-lead-detail-row td {
   padding: 4px 12px 12px 40px;
@@ -2491,7 +2491,7 @@
 }
 .rg-last-activity {
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 400;
 }
 
@@ -2519,19 +2519,19 @@
   color: var(--accent);
   background: var(--accent-soft);
   border-radius: 2px;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
 }
 .rg-memory-key {
   color: var(--muted);
   font-family: var(--firefly-mono);
-  font-size: 9.5px;
+  font-size: 11px;
   word-break: break-all;
 }
 .rg-memory-time {
   margin-left: auto;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 11px;
 }
 .rg-memory-body {
   margin: 4px 0 0;
@@ -2545,7 +2545,7 @@
   margin-top: 3px;
   margin-right: 10px;
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 11px;
 }
 
 .rg-channel-list {
@@ -2573,16 +2573,16 @@
 }
 .rg-channel-name {
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 11px;
 }
 .rg-channel-confirmer {
   color: var(--muted);
-  font-size: 10px;
+  font-size: 11px;
   white-space: nowrap;
 }
 .rg-channel-verify {
   margin-left: auto;
-  font-size: 10.5px;
+  font-size: 11px;
   white-space: nowrap;
 }
 .rg-channel-verify-ok {
@@ -2600,7 +2600,7 @@
   gap: 8px;
   margin-bottom: 2px;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 11px;
 }
 .rg-interaction-meta em {
   font-style: normal;
@@ -2659,7 +2659,7 @@
   color: var(--muted);
   background: var(--line-soft);
   border-radius: 2px;
-  font-size: 9.5px;
+  font-size: 11px;
   font-style: normal;
   font-weight: 500;
 }
@@ -2713,7 +2713,7 @@
     padding: 6px 9px;
   }
   .rg-metric-value {
-    font-size: 17px;
+    font-size: 20px;
   }
   .rg-lead-detail-row td {
     padding-left: 12px;
@@ -2765,7 +2765,7 @@
   display: block;
   margin-top: 3px;
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 11px;
 }
 .rg-lead-detail-actions {
   display: flex;
@@ -2785,7 +2785,7 @@
 }
 .rg-target-detail {
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 11px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2933,7 +2933,7 @@
 }
 .rg-table-wrap::-webkit-scrollbar-thumb {
   background: var(--scrollbar-thumb);
-  border-radius: 4px;
+  border-radius: 6px;
 }
 .rg-table-wrap::-webkit-scrollbar-thumb:hover {
   background: var(--scrollbar-thumb-hover);
@@ -3152,7 +3152,7 @@
   color: var(--ink);
 }
 .rg-hbar-val small {
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--muted);
 }
 .rg-chart-svg-scroll {
@@ -3167,12 +3167,12 @@
 }
 .rg-svg-axis {
   font-family: var(--firefly-mono);
-  font-size: 10px;
+  font-size: 11px;
   fill: var(--muted);
 }
 .rg-svg-val {
   font-family: var(--firefly-mono);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   fill: var(--ink);
 }

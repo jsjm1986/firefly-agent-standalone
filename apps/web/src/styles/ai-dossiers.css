@@ -45,7 +45,7 @@
 .aid-title-row h2,
 .aid-title-row h3 {
   margin: 0;
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 640;
   color: var(--ink);
   letter-spacing: -0.01em;
@@ -622,7 +622,7 @@
 .buyer-routes {
   font-size: 13px;
   line-height: 1.6;
-  color: var(--text, #203b3a);
+  color: var(--text, var(--ink));
 }
 .buyer-routes .aid-head {
   flex-wrap: wrap;
@@ -634,15 +634,15 @@
 .buyer-routes select {
   max-width: 100%;
   padding: 6px;
-  border: 1px solid #bbd2cb;
+  border: 1px solid var(--line);
   border-radius: 6px;
   background: #fff;
-  color: #15504b;
+  color: var(--ink);
 }
 .buyer-routes-question {
   padding: 9px 12px;
-  background: #fff6e3;
-  color: #704306;
+  background: var(--warning-soft);
+  color: var(--warning);
   border-radius: 6px;
 }
 .buyer-routes table {
@@ -651,13 +651,13 @@
   table-layout: fixed;
 }
 .buyer-routes :is(td, th) {
-  border: 1px solid #d5e5e0;
+  border: 1px solid var(--line-soft);
   text-align: left;
   padding: 10px 12px;
   overflow-wrap: anywhere;
 }
 .buyer-routes th {
-  background: #123a38;
+  background: var(--ink-soft);
   color: white;
 }
 .buyer-routes th:first-child {
@@ -667,11 +667,11 @@
   width: 17%;
 }
 .buyer-routes tbody tr:nth-child(even) {
-  background: #f2f8f6;
+  background: var(--canvas);
 }
 .buyer-routes summary,
 .buyer-routes [data-priority='A'] {
-  color: #026d60;
+  color: var(--info);
   font-weight: 650;
 }
 .buyer-routes summary {
@@ -679,7 +679,7 @@
 }
 .buyer-routes small {
   display: block;
-  color: #546762;
+  color: var(--muted);
   font-weight: 400;
   padding-left: 14px;
 }
@@ -688,7 +688,7 @@
   font-size: 12px;
 }
 .buyer-routes a {
-  color: #00685e;
+  color: var(--info);
   text-decoration: underline;
 }
 @media (max-width: 740px) {
@@ -702,7 +702,7 @@
   }
   .buyer-routes tr {
     padding: 8px 0;
-    border-top: 1px solid #d5e5e0;
+    border-top: 1px solid var(--line-soft);
   }
   .buyer-routes td {
     border: 0;
@@ -710,10 +710,10 @@
   }
   .buyer-routes td:nth-child(2)::before {
     content: '对接对象　';
-    color: #546762;
+    color: var(--muted);
   }
   .buyer-routes td:nth-child(3)::before {
     content: '合作方式　';
-    color: #546762;
+    color: var(--muted);
   }
 }

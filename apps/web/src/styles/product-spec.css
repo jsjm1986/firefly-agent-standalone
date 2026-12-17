@@ -189,7 +189,7 @@
 }
 .ps-sheet-title-row h2 {
   margin: 0;
-  font-size: 18px;
+  font-size: 20px;
   font-weight: 650;
   color: var(--ink);
 }
@@ -390,12 +390,12 @@
 }
 .ps-tag-neg {
   color: var(--seal-red);
-  background: #f9ebe9;
-  border: 1px solid #e6c6c2;
+  background: var(--error-soft);
+  border: 1px solid var(--error-line);
 }
 .ps-tag-ok {
   color: var(--success);
-  background: #e9f3ed;
+  background: var(--success-soft);
 }
 .ps-tag-muted {
   color: var(--muted);
