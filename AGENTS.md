@@ -35,6 +35,15 @@ npm run dev:web      # 可选：Vite 前端开发服务
 - PostgreSQL 由 `docker compose` 提供，默认映射 `127.0.0.1:5433`
 - 本地演示账号为 `egoint`；密码由 `.env` 的 `DEMO_LOGIN_PASSWORD` 控制。公开部署必须修改或关闭演示登录与默认密钥
 
+## 双环境部署（2026-12-17 起）
+
+- **开发环境 8787**：本仓库目录直接 `npm run dev`（tsx watch 热加载），数据库 `firefly_workbench`
+- **演示环境 8791**：独立干净克隆 `~/Desktop/开发项目/wm/firefly-agent-prod`，launchd 服务 `com.maycran.firefly-server`，数据库 `firefly`（与开发库隔离，含客户演示数据）
+- 更新演示环境：`cd firefly-agent-prod && git pull && npm install && npm run build --workspace @firefly/web && launchctl kickstart -k gui/$(id -u)/com.maycran.firefly-server`；迁移自动在启动时应用
+- 重启后验证：`curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8791/` 应为 200，错误日志在 `firefly-agent-prod/logs/server.err`
+- 演示库结构变更前必须 `pg_dump` 备份（备份在 `~/backups/firefly-migration/`）
+- 旧私有工作区 `glownex/firefly-agent` 已停用封存，未提交内容在 `archive/uncommitted-20261217` 分支，不再改动
+
 ## 架构单一事实来源
 
 `docs/ARCHITECTURE.md`——改接口/工作流/工具前先读它，改完后同步更新它。
