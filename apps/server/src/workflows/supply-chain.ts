@@ -644,6 +644,16 @@ export async function traceSupply(
   return { supply, gaps };
 }
 
+export const TENDER_TRACE_DAYS = 14;
+export function traceExpired(trace: SupplyTrace, now: number): boolean {
+  const historical = trace.basis === 'HISTORY';
+  const today = new Date(now).toISOString().slice(0, 10);
+  return (
+    !!trace.stale ||
+    !(age(trace.checkedAt, now) >= 0 && age(trace.checkedAt, now) <= (historical ? 7 : TENDER_TRACE_DAYS)) ||
+    (!historical && !trace.demands.some((d) => d.deadline > today))
+  );
+}
 // Evaluate policy and actual replies at read time. Never persist a live CRM permission in a historical snapshot.
 export async function supplyView(repo: Repository, p: Principal, companyId: string, traces: SupplyTrace[]) {
   if (!traces.length) return [];
@@ -698,10 +708,7 @@ export async function supplyView(repo: Repository, p: Principal, companyId: stri
   const result = structuredClone(traces);
   for (const trace of result) {
     const historical = trace.basis === 'HISTORY';
-    const expired =
-      trace.stale ||
-      !(age(trace.checkedAt, now) >= 0 && age(trace.checkedAt, now) <= (historical ? 7 : 2)) ||
-      (!historical && !trace.demands.some((d) => d.deadline > today));
+    const expired = traceExpired(trace, now);
     trace.stale = !!expired;
     const key = trace.product + '|' + trace.country;
     if (!memo.has(key)) memo.set(key, await discoveryFeedback(repo, p, companyId, { product: trace.product, countries: [trace.country] }));
