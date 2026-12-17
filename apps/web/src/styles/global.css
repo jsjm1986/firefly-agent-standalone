@@ -16,6 +16,20 @@
   --line-soft: #e6e4dc;
   --nav: #22262e;
   --nav-line: #2e333c;
+  --nav-line-strong: #353b4a;
+  /* 深色导航子色板：侧栏/顶栏上的文字、分层与强调。浅色语义色在深色上不可读，必须走这一组 */
+  --nav-text: #c4c8d2;
+  --nav-text-strong: #eceef4;
+  --nav-muted: #a4a9b8;
+  --nav-faint: #8890a2;
+  --nav-dim: #6b7180;
+  --nav-hover: #262b36;
+  --nav-active-bg: #2b3040;
+  --nav-inset: #282d38;
+  --nav-lift: #343a4e;
+  --nav-accent: #8b96d9;
+  --nav-accent-line: #4f5c96;
+  --nav-danger: #e8b3a8;
 
   /* 运行时主强调色（与 App.tsx colorPrimary 一致） */
   --accent: #2f3e8f;
@@ -32,6 +46,19 @@
   --info-soft: #e6edf5;
   --seal-red: #b7392f;
   --seal-red-soft: #f9efed;
+  /* 语义描边：柔色底配同族边线，审批卡/通知/错误块专用 */
+  --warning-line: #e3d3b8;
+  --error-line: #e8c8c2;
+  --success-line: #bfc9c1;
+  /* 中性实心（未达标项等「否」态小件） */
+  --neutral-solid: #b7b3a8;
+  /* 图表次色（主轴色用 --accent） */
+  --chart-secondary: #9ea5b3;
+  /* 浏览器表面：滚动条与骨架屏，全站统一 */
+  --scrollbar-thumb: #c9cbc4;
+  --scrollbar-thumb-hover: #a8a59b;
+  --skeleton: #f1f1ec;
+  --skeleton-deep: #e8e8e3;
 
   font-family: var(--firefly-font);
   color: var(--ink);
@@ -86,14 +113,14 @@ a:hover {
 /* 细滚动条，融入表面 */
 * {
   scrollbar-width: thin;
-  scrollbar-color: #c9cbc4 transparent;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 *::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
 *::-webkit-scrollbar-thumb {
-  background: #c9cbc4;
+  background: var(--scrollbar-thumb);
   border-radius: 8px;
 }
 *::-webkit-scrollbar-track {
@@ -131,7 +158,7 @@ a:hover {
 }
 .context-skeleton span {
   height: 14px;
-  background: linear-gradient(90deg, #e8e8e3 25%, #f1f1ec 50%, #e8e8e3 75%);
+  background: linear-gradient(90deg, var(--skeleton-deep) 25%, var(--skeleton) 50%, var(--skeleton-deep) 75%);
   background-size: 200% 100%;
   border-radius: 5px;
   animation: skeleton-slide 1.4s ease infinite;

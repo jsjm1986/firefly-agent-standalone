@@ -9,8 +9,8 @@
   overflow: hidden;
 }
 .rg-block-error {
-  border-color: #e8c8c2;
-  background: #fdf7f5;
+  border-color: var(--error-line);
+  background: var(--error-soft);
 }
 .rg-block-plain {
   background: transparent;
@@ -69,7 +69,7 @@
 }
 .rg-btn:hover:not(:disabled) {
   border-color: var(--muted);
-  background: #f6f5f0;
+  background: var(--canvas);
 }
 .rg-btn:active:not(:disabled) {
   transform: translateY(1px);
@@ -104,7 +104,7 @@
   padding: 0.45rem 0.65rem;
   font: inherit;
   font-size: 1rem;
-  border: 1px solid #767676;
+  border: 1px solid var(--muted);
   border-radius: 0.35rem;
 }
 .rg-material-files {
@@ -140,11 +140,11 @@
   max-inline-size: 100%;
 }
 .rg-material-error {
-  color: #a42323;
+  color: var(--error);
 }
 .rg-btn-ghost-danger {
   color: var(--error);
-  border-color: #ddc0ba;
+  border-color: var(--error-line);
 }
 .rg-btn-ghost-danger:hover:not(:disabled) {
   background: var(--error-soft);
@@ -182,7 +182,7 @@
   text-align: center;
 }
 .rg-null {
-  color: #a8abae;
+  color: var(--muted);
 }
 .rg-muted {
   color: var(--muted);
@@ -324,7 +324,7 @@
 }
 .rg-notice-warning {
   border-left-color: var(--warning);
-  background: #fdfaf4;
+  background: var(--warning-soft);
 }
 .rg-notice-warning .rg-notice-icon {
   color: var(--warning);
@@ -502,12 +502,12 @@
 
 /* ---------- 审批卡 ---------- */
 .approval-card {
-  border-color: #e3d3b8;
-  background: #fdfaf3;
+  border-color: var(--warning-line);
+  background: var(--warning-soft);
 }
 .approval-external {
-  border-color: #e5bfb3;
-  background: #fdf6f2;
+  border-color: var(--error-line);
+  background: var(--error-soft);
 }
 .approval-resolved {
   border-color: var(--line-soft);
@@ -909,7 +909,7 @@
   transition: background 0.12s ease;
 }
 .rg-row-clickable:hover {
-  background: #f5f4ef;
+  background: var(--canvas);
 }
 .rg-row-selected {
   background: var(--accent-faint);
@@ -953,7 +953,7 @@
   background: var(--accent);
 }
 .rg-score-fill[data-level='mid'] {
-  background: #8a93b8;
+  background: var(--chart-secondary);
 }
 .rg-score-num {
   color: var(--ink-soft);
@@ -974,8 +974,8 @@
   background: var(--line-soft);
 }
 .rg-stage-verify {
-  color: #7c6a3f;
-  background: #f3edda;
+  color: var(--warning);
+  background: var(--warning-soft);
 }
 .rg-stage-first_touch {
   color: var(--info);
@@ -986,7 +986,7 @@
   background: var(--warning-soft);
 }
 .rg-stage-follow {
-  color: #4a5490;
+  color: var(--accent);
   background: var(--accent-soft);
 }
 .rg-stage-opportunity {
@@ -1000,7 +1000,7 @@
   font-weight: 640;
 }
 .rg-stage-closed {
-  color: #8f939e;
+  color: var(--muted);
   background: var(--line-soft);
 }
 
@@ -1325,7 +1325,7 @@
     background 0.14s ease;
 }
 .rg-market-option:hover {
-  border-color: #bfc9c1;
+  border-color: var(--success-line);
 }
 .rg-market-option-on {
   border-color: var(--accent);
@@ -1803,7 +1803,7 @@
 }
 .rg-met-no {
   color: var(--surface-raised);
-  background: #b7b3a8;
+  background: var(--neutral-solid);
 }
 .rg-met-part {
   color: var(--surface-raised);
@@ -2071,9 +2071,9 @@
 .rg-warnings {
   margin: 8px 0;
   padding: 8px 11px;
-  color: #7c5b1f;
+  color: var(--warning);
   background: var(--warning-soft);
-  border: 1px solid #eadfc6;
+  border: 1px solid var(--warning-line);
   border-left-width: 3px;
   border-left-color: var(--warning);
   border-radius: 2px;
@@ -2143,7 +2143,7 @@
 }
 .rg-tl-out .rg-tl-secondary {
   border-top-color: rgb(255 255 255 / 22%);
-  color: #c3d2ca;
+  color: var(--accent-soft);
 }
 .rg-tl-secondary-mark {
   margin-right: 6px;
@@ -2156,7 +2156,7 @@
 }
 .rg-tl-out .rg-tl-secondary-mark {
   background: rgb(255 255 255 / 16%);
-  color: #e6efea;
+  color: var(--accent-faint);
 }
 .rg-tl-fold summary {
   color: var(--muted);
@@ -2418,7 +2418,7 @@
 }
 .rg-lead-review-deferred,
 .rg-lead-review-rejected {
-  color: #8a8d85;
+  color: var(--muted);
   background: var(--line-soft);
 }
 .rg-lead-review-collected,
@@ -2922,7 +2922,7 @@
 .rg-table-wrap {
   scroll-padding-inline: 12px;
   scrollbar-width: thin;
-  scrollbar-color: #c5c2b8 transparent;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
   -webkit-overflow-scrolling: touch;
 }
 .rg-table-wrap::-webkit-scrollbar {
@@ -2932,11 +2932,11 @@
   background: transparent;
 }
 .rg-table-wrap::-webkit-scrollbar-thumb {
-  background: #c5c2b8;
+  background: var(--scrollbar-thumb);
   border-radius: 4px;
 }
 .rg-table-wrap::-webkit-scrollbar-thumb:hover {
-  background: #a8a59b;
+  background: var(--scrollbar-thumb-hover);
 }
 
 /* ---------- SchemaForm 多选与提交回执 ---------- */
@@ -3010,7 +3010,7 @@
   background: var(--accent-faint);
 }
 .rg-matrix-opt-chosen {
-  background: #edf5ef;
+  background: var(--success-soft);
 }
 .rg-matrix-opt-title {
   display: flex;
@@ -3084,7 +3084,7 @@
   background: var(--accent);
 }
 .rg-chart-swatch-secondary {
-  background: #9ea5b3;
+  background: var(--chart-secondary);
 }
 .rg-hbar-list {
   display: grid;
@@ -3141,7 +3141,7 @@
 .rg-hbar-fill-sec {
   display: block;
   height: 100%;
-  background: #9ea5b3;
+  background: var(--chart-secondary);
 }
 .rg-hbar-val {
   display: grid;
@@ -3168,17 +3168,17 @@
 .rg-svg-axis {
   font-family: var(--firefly-mono);
   font-size: 10px;
-  fill: #727782;
+  fill: var(--muted);
 }
 .rg-svg-val {
   font-family: var(--firefly-mono);
   font-size: 10.5px;
   font-weight: 600;
-  fill: #1e2126;
+  fill: var(--ink);
 }
 .rg-svg-label {
   font-size: 11px;
-  fill: #3d434c;
+  fill: var(--ink-soft);
 }
 .rg-chart-radar-wrap {
   display: grid;

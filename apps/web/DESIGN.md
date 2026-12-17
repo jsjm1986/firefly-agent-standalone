@@ -37,13 +37,27 @@
 | `--error` | `#a64436` | 错误 |
 | `--nav` | `#22262e` | 侧栏/顶栏——墨黑微蓝，与 ink 同族 |
 
+**深色导航子色板**（`--nav` 之上的专用层级，浅色语义色在深底上不可读，禁止直接套用）：
+
+| 角色 | 用途 |
+|---|---|
+| `--nav-text` / `--nav-text-strong` | 深底正文 / 激活与强调文字 |
+| `--nav-muted` / `--nav-faint` / `--nav-dim` | 导航链接 / 折叠标题 / 时间戳与空态 |
+| `--nav-hover` / `--nav-active-bg` / `--nav-inset` / `--nav-lift` | 深底分层：悬停、激活底、内嵌件、浮起件 |
+| `--nav-accent` / `--nav-accent-line` | 深底上的印泥蓝指示条与激活描边 |
+| `--nav-danger` | 深底上的危险操作悬停（归档/退出） |
+
+激活态语言：accent 浸染底（color-mix 30%）+ accent 描边 + 左侧 2px 指示条 + 强文字；静置态用中性描边，accent 描边只属于激活。
+
+**扩展语义与浏览器表面**：`--warning-line` / `--error-line` / `--success-line`（柔色底的同族描边，审批卡与通知块专用）；`--neutral-solid`（「否」态实心小件）；`--chart-secondary`（图表次色，主轴色用 --accent）；`--scrollbar-thumb(-hover)` 与 `--skeleton(-deep)`——滚动条、骨架屏等浏览器表面全站统一走 token，纯白 #ffffff 作为通用常量不强制 token 化。
+
 语义规则：accent 是系统动作色；seal-red 只在「人已拍板」时刻出现（审批通过、复核确认、盖章态），两者绝不混用。
 
 ## 字体
 
 - 中文：`"PingFang SC"` / `"Noto Sans SC"` / `"Microsoft YaHei"`
 - 西文+数字：`"Space Grotesk"` 不进白名单禁用——改用 **`"IBM Plex Sans"`**（工程感 grotesque，避开 Inter/Roboto 默认味）；等宽 **`"IBM Plex Mono"`**（金额/编号/日期/HS码/ID）
-- 尺度：12/13/14/16/20/28 六档，行高 1.5（数据行 1.4）
+- 尺度：11/12/13/14/16/20/28 七档，行高 1.5（数据行 1.4）。11–14 密度带允许 .5 半档（11.5/12.5/13.5）——专业工具密度需要半档步进；禁止小于 11px（2026-12-17 修订：原六档未经密度检验，全站实际已用半档）
 - 数字必加 `font-variant-numeric: tabular-nums`
 
 ## 布局原则

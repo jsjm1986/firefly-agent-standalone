@@ -17,7 +17,7 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
-  color: #c4c8d2;
+  color: var(--nav-text);
   background: var(--nav);
 }
 .rail-brand {
@@ -43,15 +43,15 @@
   display: grid;
 }
 .rail-brand-text strong {
-  color: #eceef4;
+  color: var(--nav-text-strong);
   font-size: 14px;
   font-weight: 620;
   letter-spacing: 0.02em;
 }
 .rail-brand-text small {
   margin-top: 1px;
-  color: #757b8a;
-  font-size: 10px;
+  color: var(--nav-dim);
+  font-size: 11px;
 }
 
 .rail-new {
@@ -61,16 +61,16 @@
   align-items: center;
   justify-content: center;
   gap: 7px;
-  color: #d9dde6;
-  background: #2b3040;
-  border: 1px solid #3a4160;
+  color: var(--nav-text-strong);
+  background: var(--nav-active-bg);
+  border: 1px solid var(--nav-line-strong);
   border-radius: 2px;
   font-size: 12.5px;
   font-weight: 560;
   transition: background 0.15s ease;
 }
 .rail-new:hover:not(:disabled) {
-  background: #343a4e;
+  background: var(--nav-lift);
 }
 
 .rail-threads {
@@ -89,7 +89,7 @@
 }
 .rail-empty {
   margin: 18px 10px;
-  color: #6b7180;
+  color: var(--nav-dim);
   font-size: 11.5px;
   line-height: 1.6;
 }
@@ -101,7 +101,7 @@
   gap: 8px;
   align-items: baseline;
   padding: 8px 10px;
-  color: #a4a9b8;
+  color: var(--nav-muted);
   background: transparent;
   border: 0;
   border-radius: 2px;
@@ -111,12 +111,13 @@
     color 0.14s ease;
 }
 .thread-item:hover {
-  color: #e2e5ec;
-  background: #262b36;
+  color: var(--nav-text-strong);
+  background: var(--nav-hover);
 }
 .thread-item-active {
-  color: #eceef4;
-  background: #2b3040;
+  color: var(--nav-text-strong);
+  background: var(--nav-active-bg);
+  background: color-mix(in oklab, var(--accent) 30%, var(--nav-active-bg));
 }
 .thread-item-active::before {
   content: '';
@@ -125,7 +126,7 @@
   top: 8px;
   bottom: 8px;
   width: 2px;
-  background: #8b96d9;
+  background: var(--nav-accent);
 }
 .rail-threads li {
   position: relative;
@@ -138,9 +139,9 @@
 }
 .thread-item-time {
   flex: none;
-  color: #62687a;
+  color: var(--nav-dim);
   font-family: var(--firefly-mono);
-  font-size: 10px;
+  font-size: 11px;
 }
 .thread-archive {
   position: absolute;
@@ -151,8 +152,8 @@
   height: 24px;
   display: grid;
   place-items: center;
-  color: #8890a2;
-  background: #333947;
+  color: var(--nav-faint);
+  background: var(--nav-inset);
   border: 0;
   border-radius: 2px;
   font-size: 11px;
@@ -166,7 +167,7 @@
   pointer-events: auto;
 }
 .thread-archive:hover {
-  color: #e8b3a8;
+  color: var(--nav-danger);
 }
 li:hover .thread-item-time {
   opacity: 0;
@@ -178,14 +179,14 @@ li:hover .thread-item-time {
 .rail-archived-toggle {
   width: 100%;
   padding: 6px 10px;
-  color: #6b7180;
+  color: var(--nav-dim);
   background: transparent;
   border: 0;
   font-size: 11px;
   text-align: left;
 }
 .rail-archived-toggle:hover {
-  color: #a4a9b8;
+  color: var(--nav-muted);
 }
 
 .rail-footer {
@@ -200,7 +201,7 @@ li:hover .thread-item-time {
   align-items: center;
   gap: 9px;
   padding: 7px 10px;
-  color: #a4a9b8;
+  color: var(--nav-muted);
   border-radius: 2px;
   font-size: 12px;
   transition:
@@ -208,8 +209,8 @@ li:hover .thread-item-time {
     color 0.14s ease;
 }
 .rail-nav-link:hover {
-  color: #e2e5ec;
-  background: #262b36;
+  color: var(--nav-text-strong);
+  background: var(--nav-hover);
   text-decoration: none;
 }
 .rail-user {
@@ -225,8 +226,8 @@ li:hover .thread-item-time {
   height: 24px;
   display: grid;
   place-items: center;
-  color: #a4a9b8;
-  background: #2b303c;
+  color: var(--nav-muted);
+  background: var(--nav-active-bg);
   border-radius: 50%;
   font-size: 11px;
 }
@@ -235,7 +236,7 @@ li:hover .thread-item-time {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: #98a0b2;
+  color: var(--nav-muted);
   font-size: 11.5px;
 }
 .rail-logout {
@@ -243,14 +244,14 @@ li:hover .thread-item-time {
   height: 26px;
   display: grid;
   place-items: center;
-  color: #757b8a;
+  color: var(--nav-dim);
   background: transparent;
   border: 0;
   border-radius: 2px;
 }
 .rail-logout:hover {
-  color: #e8b3a8;
-  background: #2b303c;
+  color: var(--nav-danger);
+  background: var(--nav-active-bg);
 }
 
 .rail-mask {
@@ -345,7 +346,7 @@ li:hover .thread-item-time {
   font-size: 14px;
 }
 .conv-context-toggle:hover {
-  background: #eef0ea;
+  background: var(--canvas);
   color: var(--ink);
 }
 .conv-context-toggle.active {
@@ -358,7 +359,7 @@ li:hover .thread-item-time {
   padding: 6px 16px;
   color: var(--warning);
   background: var(--warning-soft);
-  border-bottom: 1px solid #eadfc8;
+  border-bottom: 1px solid var(--warning-line);
   font-size: 11.5px;
   text-align: center;
 }
@@ -422,7 +423,7 @@ li:hover .thread-item-time {
 .context-icon-btn:hover,
 .context-close:hover {
   color: var(--ink);
-  background: #eef0ea;
+  background: var(--canvas);
 }
 
 .context-body {
@@ -483,7 +484,7 @@ li:hover .thread-item-time {
   top: 5px;
   width: 6px;
   height: 6px;
-  background: #d4d2c9;
+  background: var(--line);
   border-radius: 1px;
 }
 .context-progress-list li.done {
@@ -499,7 +500,7 @@ li:hover .thread-item-time {
   gap: 7px;
   justify-items: start;
   background: var(--error-soft);
-  border-radius: 9px;
+  border-radius: 6px;
 }
 .context-error p {
   margin: 0;
@@ -508,7 +509,7 @@ li:hover .thread-item-time {
 }
 .context-error small {
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 11px;
 }
 
 .context-mask {
@@ -606,8 +607,8 @@ li:hover .thread-item-time {
   width: 4px;
   height: 38px;
   transform: translateY(-50%);
-  background: #a4a9b8;
-  border-radius: 3px;
+  background: var(--nav-muted);
+  border-radius: 2px;
   opacity: 0.72;
   transition:
     background 0.15s ease,
@@ -648,8 +649,8 @@ body.rail-resizing {
   width: 4px;
   height: 38px;
   transform: translateY(-50%);
-  background: #aaa79c;
-  border-radius: 3px;
+  background: var(--scrollbar-thumb);
+  border-radius: 2px;
   opacity: 0.78;
   transition:
     background 0.15s ease,
@@ -686,7 +687,7 @@ body.context-resizing .context-panel {
 }
 .rail-primary .rail-nav-link {
   font-size: 13px;
-  color: #dfe3ec;
+  color: var(--nav-text-strong);
   padding-block: 9px;
 }
 .context-body {
@@ -817,8 +818,8 @@ body.context-resizing .context-panel {
 }
 .thread-day {
   padding: 9px 10px 3px;
-  color: #62687a;
-  font-size: 10px;
+  color: var(--nav-dim);
+  font-size: 11px;
   font-weight: 560;
   letter-spacing: 0.04em;
 }
@@ -854,7 +855,7 @@ body.context-resizing .context-panel {
   align-items: center;
   justify-content: space-between;
   padding: 6px 10px;
-  color: #8890a2;
+  color: var(--nav-faint);
   background: transparent;
   border: 0;
   border-radius: 2px;
@@ -866,11 +867,11 @@ body.context-resizing .context-panel {
     background 0.14s ease;
 }
 .rail-more-toggle:hover {
-  color: #d9dde6;
-  background: #262b36;
+  color: var(--nav-text-strong);
+  background: var(--nav-hover);
 }
 .rail-more-chevron {
-  font-size: 9px;
+  font-size: 11px;
   transition: transform 0.16s ease;
 }
 .rail-more-chevron.open {
@@ -919,8 +920,9 @@ body.context-resizing .context-panel {
 }
 .rail-main-anchor-active {
   color: #ffffff;
-  background: #2b3040;
-  border-color: #4f5c96;
+  background: var(--nav-active-bg);
+  background: color-mix(in oklab, var(--accent) 30%, var(--nav-active-bg));
+  border-color: var(--nav-accent-line);
 }
 .rail-main-anchor-active::before {
   content: '';
@@ -929,7 +931,7 @@ body.context-resizing .context-panel {
   top: 6px;
   bottom: 6px;
   width: 2px;
-  background: #8b96d9;
+  background: var(--nav-accent);
 }
 .rail-main-anchor-copy {
   display: grid;
@@ -937,14 +939,14 @@ body.context-resizing .context-panel {
   min-width: 0;
 }
 .rail-main-anchor-copy strong {
-  color: #eceef4;
+  color: var(--nav-text-strong);
   font-size: 12.5px;
   font-weight: 600;
   line-height: 1.25;
 }
 .rail-main-anchor-copy small {
-  color: #8890a2;
-  font-size: 10.5px;
+  color: var(--nav-faint);
+  font-size: 11px;
   font-weight: 400;
   line-height: 1.25;
 }
@@ -978,7 +980,7 @@ body.context-resizing .context-panel {
   align-items: center;
   justify-content: space-between;
   padding: 6px 10px;
-  color: #8890a2;
+  color: var(--nav-faint);
   background: transparent;
   border: 0;
   border-radius: 2px;
@@ -990,8 +992,8 @@ body.context-resizing .context-panel {
     background 0.14s ease;
 }
 .rail-fold-toggle:hover {
-  color: #d9dde6;
-  background: #262b36;
+  color: var(--nav-text-strong);
+  background: var(--nav-hover);
 }
 .rail-fold-list {
   margin: 2px 0 4px;
@@ -1009,11 +1011,11 @@ body.context-resizing .context-panel {
 }
 .rail-cat-chip {
   padding: 2px 7px;
-  color: #98a0b2;
-  background: #282d38;
-  border: 1px solid #353b4a;
+  color: var(--nav-muted);
+  background: var(--nav-inset);
+  border: 1px solid var(--nav-line-strong);
   border-radius: 2px;
-  font-size: 10.5px;
+  font-size: 11px;
   cursor: pointer;
   transition:
     background 0.12s ease,
@@ -1021,8 +1023,8 @@ body.context-resizing .context-panel {
     border-color 0.12s ease;
 }
 .rail-cat-chip:hover {
-  color: #eceef4;
-  border-color: #4f5c96;
+  color: var(--nav-text-strong);
+  border-color: var(--nav-accent-line);
 }
 .rail-cat-chip.active {
   color: #ffffff;
@@ -1033,16 +1035,16 @@ body.context-resizing .context-panel {
   display: inline-block;
   margin-right: 5px;
   padding: 0 4px;
-  color: #aeb8e8;
-  background: #2e3447;
+  color: var(--nav-accent);
+  background: var(--nav-inset);
   border-radius: 2px;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 520;
   vertical-align: 1px;
 }
 .rail-empty-inline {
   margin: 4px 10px 6px;
-  color: #6b7180;
+  color: var(--nav-dim);
   font-size: 11px;
 }
 .rail-cleanup-btn {
@@ -1053,9 +1055,9 @@ body.context-resizing .context-panel {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  color: #a4a9b8;
-  background: #282d38;
-  border: 1px solid #353b4a;
+  color: var(--nav-muted);
+  background: var(--nav-inset);
+  border: 1px solid var(--nav-line-strong);
   border-radius: 2px;
   font-size: 11px;
   cursor: pointer;
@@ -1064,8 +1066,8 @@ body.context-resizing .context-panel {
     color 0.12s ease;
 }
 .rail-cleanup-btn:hover:not(:disabled) {
-  color: #eceef4;
-  background: #323847;
+  color: var(--nav-text-strong);
+  background: var(--nav-lift);
 }
 .conv-thread-badge {
   flex: none;
