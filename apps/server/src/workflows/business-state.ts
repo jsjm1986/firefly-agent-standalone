@@ -1,6 +1,6 @@
 import type { Principal } from '@firefly/shared';
 import type { Claim, ProfileVersion, Repository, WorkspaceRecord } from '../db/types.js';
-import { applicableClaims, effectiveClaims, factsFingerprint, loadBusinessClaims, normalizedFactText } from '../db/profile-facts.js';
+import { applicableClaims, effectiveClaims, loadBusinessClaims, marketFactsFingerprint, normalizedFactText } from '../db/profile-facts.js';
 import { productCapability, deliveryFact, publicValueFact, profileProducts, profileReadiness } from './profile-readiness.js';
 import { marketMatchBlocker, reportCountries, reportIsCurrent, scopeText } from './market-selection.js';
 import { storedPortfolio } from './global-market-portfolio.js';
@@ -24,7 +24,7 @@ export async function researchState(repo: Repository, p: Principal, companyId: s
     .sort((a, b) => b.version - a.version)
     .map((report) => {
       const product = scopeText(report.scope['product']);
-      const fingerprint = factsFingerprint(applicableClaims(facts, product));
+      const fingerprint = marketFactsFingerprint(applicableClaims(facts, product));
       const current =
         report.status === 'COMPLETED' &&
         products.some((name) => normalizedFactText(name) === normalizedFactText(product)) &&

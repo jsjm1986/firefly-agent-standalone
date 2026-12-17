@@ -125,7 +125,7 @@ import {
   assertCurrentClaimBasis,
   businessProfile,
   claimsForCustomer,
-  factsFingerprint,
+  marketFactsFingerprint,
   loadBusinessClaims,
   normalizedFactText,
 } from '../db/profile-facts.js';
@@ -1156,7 +1156,7 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
           modelMode: m.modelMode,
           scope: {
             ...scope,
-            factFingerprint: factsFingerprint(applicableClaims(loaded.claims, scopeText(scope['product']) || undefined)),
+            factFingerprint: marketFactsFingerprint(applicableClaims(loaded.claims, scopeText(scope['product']) || undefined)),
             informationReadiness: {
               state: loaded.conditional ? 'EXPLORATORY' : 'READY',
               missing: [
@@ -1305,7 +1305,7 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
           allowed: new Set([selected.countryCode]),
         };
         const claims = await loadBusinessClaims(repository, p, input.companyId, selected.product);
-        if (factsFingerprint(claims) !== selected.fingerprint) {
+        if (marketFactsFingerprint(claims) !== selected.fingerprint) {
           throw new AppError(409, 'SCOPED_FACTS_CHANGED', '该产品的已确认事实有更新，请重新选择目标市场');
         }
         const feedback = await discoveryFeedback(repository, p, input.companyId, criteria);

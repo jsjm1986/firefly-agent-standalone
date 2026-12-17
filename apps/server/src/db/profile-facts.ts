@@ -123,6 +123,15 @@ export function factsFingerprint(claims: Claim[]): string {
   return createHash('sha256').update(JSON.stringify(values)).digest('hex');
 }
 
+// 市场研究与目标市场的事实指纹不含 sensitive：是否可对外披露不影响市场需求与匹配，
+// 披露范围在拟稿时按事实选取另行控制。sensitive 只影响对外措辞，不应让研究与市场授权失效。
+export function marketFactsFingerprint(claims: Claim[]): string {
+  const values = claims
+    .map((claim) => JSON.stringify([textKey(claim), slotKey(claim), claim.evidenceSourceId, claim.evidenceExcerpt, claim.expiresOn]))
+    .sort();
+  return createHash('sha256').update(JSON.stringify(values)).digest('hex');
+}
+
 export async function loadBusinessClaims(
   repository: Repository,
   principal: Principal,
@@ -202,7 +211,7 @@ export async function changedBusinessBasis(repository: Repository, principal: Pr
     if (claim.product && scoped && normalizedFactText(scoped) !== normalizedFactText(claim.product)) return false;
     return (
       typeof report.scope['factFingerprint'] === 'string' &&
-      report.scope['factFingerprint'] !== factsFingerprint(applicableClaims(facts, scoped))
+      report.scope['factFingerprint'] !== marketFactsFingerprint(applicableClaims(facts, scoped))
     );
   });
   const product = claim.product ? normalizedFactText(claim.product) : null;

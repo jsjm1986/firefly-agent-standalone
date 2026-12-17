@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { countriesInScope, directory, glassInsulatorArchiveScope, buyerTypeMatches } from '@firefly/domain';
 import { z } from 'zod';
 import { AppError, type Principal } from '@firefly/shared';
-import { factsFingerprint, loadBusinessClaims, normalizedFactText } from '../db/profile-facts.js';
+import { loadBusinessClaims, marketFactsFingerprint, normalizedFactText } from '../db/profile-facts.js';
 import type { MarketAnalysis, Repository } from '../db/types.js';
 import { marketBlocks, syncReportSelectionToPortfolio } from './global-market-portfolio.js';
 
@@ -127,7 +127,7 @@ async function currentReportBasis(repository: Repository, p: Principal, companyI
     throw new AppError(409, 'ARCHIVE_PRODUCT', '这份归档仅适用玻璃制绝缘子，请按本产品重新研究');
   }
   const facts = await loadBusinessClaims(repository, p, companyId, product || undefined);
-  const fingerprint = factsFingerprint(facts);
+  const fingerprint = marketFactsFingerprint(facts);
   if (!reportIsCurrent(report, fingerprint)) {
     throw new AppError(409, 'MARKET_ANALYSIS_STALE', '报告时效或产品依据已变化，请更新研究后重新选择市场');
   }
