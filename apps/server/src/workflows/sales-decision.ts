@@ -15,6 +15,7 @@ import { domainKey } from '../db/customer-intake.js';
 import { commercialReadiness, profileProducts } from './profile-readiness.js';
 import { researchState } from './business-state.js';
 import { supplyView } from './supply-chain.js';
+import { familyOf, relatedProduct } from './commercial-entry.js';
 
 export type SalesContext = {
   blockedCountries?: string[];
@@ -22,6 +23,7 @@ export type SalesContext = {
   registered?: { product: string; country: string }[];
   facts: Claim[];
   targets: { product: string; country: string; reportId: string }[];
+  eligible?: { product: string; country: string; reportId: string }[];
   traces: SupplyTrace[];
 };
 export async function salesContext(repo: Repository, p: Principal, companyId: string): Promise<SalesContext> {
@@ -35,6 +37,9 @@ export async function salesContext(repo: Repository, p: Principal, companyId: st
     sources.filter((s) => s.status === 'READY' && !['case-index', '客户研究', '项目与报价'].includes(s.kind)).map((s) => s.id),
   );
   const targets = state.progress.markets.flatMap((m) => m.active.map((country) => ({ product: m.product, country, reportId: m.reportId })));
+  const eligible = state.progress.markets
+    .filter((m) => m.current)
+    .flatMap((m) => m.eligible.map((country) => ({ product: m.product, country, reportId: m.reportId })));
   const raw = watches.flatMap((row) => {
     const watch = row.data as ProcurementWatch;
     return [...(watch.history ?? []), ...(watch.supply ?? [])]
@@ -47,6 +52,7 @@ export async function salesContext(repo: Repository, p: Principal, companyId: st
     registered: state.targets.map((t) => ({ country: String(t.data['countryCode'] ?? ''), product: String(t.data['product'] ?? '') })),
     facts: state.facts.filter((f) => ids.has(f.evidenceSourceId ?? '')),
     targets,
+    eligible,
     traces: raw.length ? await supplyView(repo, p, companyId, raw) : [],
   };
 }
@@ -64,6 +70,7 @@ export type SalesBlock =
   | 'SELLER_EVIDENCE_GAP'
   | 'RESEARCH_HOLD'
   | 'RFQ_INCOMPLETE'
+  | 'MARKET_RESEARCH_OUTDATED'
   | 'PROFILE_NOT_READY'
   | 'OUTCOME_NURTURE';
 export type SalesDecision = {
@@ -97,7 +104,7 @@ function matchingBuyers(ctx: SalesContext, customer: BuyerIdentity) {
           (c.country ?? t.country) === country &&
           (sameName(c.company, customer.legalName) ||
             (!!domainKey(customer.domain) && domainKey(c.website) === domainKey(customer.domain))) &&
-          (!linked.length || linked.includes(norm(t.product))),
+          (!linked.length || linked.some((l) => relatedProduct(t.product, l))),
       )
       .map((c) => ({ t, c })),
   );
@@ -110,7 +117,7 @@ export function purchaseChecks(ctx: SalesContext, customer: BuyerIdentity) {
     const active =
       !ctx.blockedCountries?.includes(customer.countryCode) &&
       !t.stale &&
-      ctx.targets.some((m) => m.reportId === t.reportId && m.country === customer.countryCode && norm(m.product) === norm(t.product));
+      ctx.targets.some((m) => m.country === customer.countryCode && relatedProduct(t.product, m.product));
     const same = sameName(c.company, customer.legalName) && !!domain && c.identityChecked && domainKey(c.website) === domain;
     const trusted = active && same && buyerStage(c) !== 'HOLD';
     const people = trusted ? (c.buyerLink?.people ?? []) : [];
@@ -226,8 +233,7 @@ function salesTenders(ctx: SalesContext, customer: BuyerIdentity, product: strin
   const today = now.toISOString().slice(0, 10);
   const tenders = new Map<string, SalesTender>();
   for (const t of ctx.traces) {
-    if (t.stale || t.country !== customer.countryCode || norm(t.product) !== product) continue;
-    if (!ctx.targets.some((m) => m.reportId === t.reportId && m.country === customer.countryCode && norm(m.product) === product)) continue;
+    if (t.stale || t.country !== customer.countryCode || !relatedProduct(t.product, product)) continue;
     if (sameName(t.buyer ?? '', customer.legalName)) continue;
     for (const d of t.demands ?? []) {
       const deadline = String(d.deadline ?? '').slice(0, 10);
@@ -247,15 +253,27 @@ export function salesDraftHint(decision: SalesDecision): string {
     hint +=
       ' 可以提及公开招标' +
       tenders.map((t) => '「' + t.title.slice(0, 80) + '」（' + (t.owner ? t.owner + '，' : '') + '截止 ' + t.deadline + '）').join('、') +
-      '，说明我方可为该项目供货并询问对方是否参与；不得声称对方参与投标或负责该项目。';
+      '，询问对方是否参与以及需要哪些型号；不得声称我方产品已满足该项目规格，也不得声称对方参与投标或负责该项目。';
   return hint;
+}
+// 买方证据随产品族流向已确认系列；映射不到目标时保留原标签。
+export function projectProducts(ctx: SalesContext, country: string, products: string[]): string[] {
+  const out = products.flatMap((p) => {
+    const mapped = ctx.targets.filter((m) => m.country === country && familyOf(p, m.product)).map((m) => norm(m.product));
+    return mapped.length ? mapped : [norm(p)];
+  });
+  return [...new Set(out)];
 }
 export function decideSales(ctx: SalesContext, customer: Customer, now: Date = new Date()): SalesDecision {
   const linked = linkedProducts(customer);
   const country = customer.countryCode;
   const candidates = matchingBuyers(ctx, customer);
   const products = new Set(
-    linked.length ? linked : candidates.length ? candidates.map(({ t }) => norm(t.product)) : profileProducts(ctx.facts).map(norm),
+    projectProducts(
+      ctx,
+      country,
+      linked.length ? linked : candidates.length ? candidates.map(({ t }) => norm(t.product)) : profileProducts(ctx.facts).map(norm),
+    ),
   );
   const review = (reason: string, block: SalesBlock, product?: string): SalesDecision => ({ route: 'REVIEW', reason, block, product });
   const hold = (reason: string, block: SalesBlock, product?: string): SalesDecision => ({ route: 'HOLD', reason, block, product });
@@ -268,9 +286,12 @@ export function decideSales(ctx: SalesContext, customer: Customer, now: Date = n
       : review('先明确本次开发的产品或服务', 'PRODUCT_UNCLEAR');
   const product = [...products][0]!;
   const targets = ctx.targets.filter((m) => norm(m.product) === product && m.country === country);
-  const matches = candidates.filter(({ t }) => targets.some((m) => m.reportId === t.reportId));
-  if ((ctx.registered?.some((m) => norm(m.product) === product && m.country === country) || candidates.length) && !targets.length)
+  const matches = candidates.filter(({ t }) => t.country === country && relatedProduct(t.product, product));
+  if ((ctx.registered?.some((m) => norm(m.product) === product && m.country === country) || candidates.length) && !targets.length) {
+    if (ctx.eligible && !ctx.eligible.some((e) => e.country === country && relatedProduct(e.product, product)))
+      return hold('该国家的市场研究已失效或未覆盖本产品，请先更新研究', 'MARKET_RESEARCH_OUTDATED', product);
     return hold('目标市场未启用或依据已变化，请重新确认', 'MARKET_NOT_CONFIRMED', product);
+  }
   const outcome = latestOutcome(ctx, customer, product);
   if (outcome?.status === 'ON_HOLD') return hold('商机已暂停，核对客户约定后再继续', 'OPPORTUNITY_ON_HOLD', product);
   if (outcome?.status === 'LOST' || outcome?.status === 'WON') {
@@ -361,9 +382,11 @@ function outcomeAction(o: NonNullable<SalesContext['outcomes']>[number]) {
 export function customerSalesPlan(ctx: SalesContext, customer: Customer, now: Date = new Date()) {
   const checks = purchaseChecks(ctx, customer);
   const links = linkedProducts(customer);
-  const names = [
-    ...new Set(links.length ? links : checks.length ? checks.map((x) => norm(x.product)) : profileProducts(ctx.facts).map(norm)),
-  ];
+  const names = projectProducts(
+    ctx,
+    customer.countryCode,
+    links.length ? links : checks.length ? checks.map((x) => norm(x.product)) : profileProducts(ctx.facts).map(norm),
+  );
   const decision = decideSales(ctx, customer, now);
   const products = names.map((product) => {
     const row =

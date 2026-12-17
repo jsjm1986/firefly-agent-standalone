@@ -2,7 +2,7 @@ import type { Principal } from '@firefly/shared';
 import type { Customer, Repository } from '../db/types.js';
 import { normalizedFactText as norm } from '../db/profile-facts.js';
 import { domainKey } from '../db/customer-intake.js';
-import { sellerScope } from './commercial-entry.js';
+import { relatedProduct, sellerScope } from './commercial-entry.js';
 import { companyKey, decideSales, salesContext, type SalesBlock, type SalesContext } from './sales-decision.js';
 
 export type SalesUnlock = {
@@ -24,6 +24,7 @@ const BLOCK_ORDER: SalesUnlock['block'][] = [
   'CUSTOMER_EXCLUDED',
   'PRODUCT_UNCLEAR',
   'MARKET_NOT_CONFIRMED',
+  'MARKET_RESEARCH_OUTDATED',
   'OPPORTUNITY_ON_HOLD',
   'IDENTITY_CONFLICT',
   'DEMAND_CONFLICT',
@@ -86,7 +87,7 @@ export function salesUnlocks(ctx: SalesContext, customers: Customer[], now = new
       '|' +
       (d.product ?? '') +
       '|' +
-      (d.block === 'MARKET_NOT_CONFIRMED' || d.block === 'MARKET_BLOCKED' ? entity.countryCode : '') +
+      (['MARKET_NOT_CONFIRMED', 'MARKET_BLOCKED', 'MARKET_RESEARCH_OUTDATED'].includes(d.block) ? entity.countryCode : '') +
       '|' +
       (d.block === 'PROFILE_NOT_READY' ? d.reason : '');
     const g = groups.get(key) ?? {
@@ -113,26 +114,41 @@ export function salesUnlocks(ctx: SalesContext, customers: Customer[], now = new
       g.block === 'PROFILE_NOT_READY' || g.block === 'SELLER_EVIDENCE_GAP' ? sellerScope(ctx.facts, g.product ?? '', true).variants : [];
     const suffix = variants.length ? '，或改用已核准系列：' + variants.join('、') : '';
     const product = g.product ?? '';
+    const eligibleProducts =
+      g.block === 'MARKET_NOT_CONFIRMED'
+        ? [
+            ...new Set(
+              (ctx.eligible ?? []).filter((e) => e.country === g.country && relatedProduct(e.product, product)).map((e) => e.product),
+            ),
+          ].slice(0, 2)
+        : [];
     const [action, link]: [string, string] =
       g.block === 'MARKET_NOT_CONFIRMED'
-        ? [`确认目标市场 ${g.country}（${product}）`, '/market']
-        : g.block === 'MARKET_BLOCKED'
-          ? [`恢复已暂停或排除的国家 ${g.country}`, '/portfolio']
-          : g.block === 'PROFILE_NOT_READY'
-            ? [`${g.reason}（${product}）` + suffix, '/library?tab=profile']
-            : g.block === 'SELLER_EVIDENCE_GAP'
-              ? [`补齐 ${product} 的产品与用途依据` + suffix, '/library?tab=profile']
-              : g.block === 'PRODUCT_UNCLEAR'
-                ? ['为客户指定本次开发的产品', '/crm']
-                : g.block === 'OPPORTUNITY_ON_HOLD'
-                  ? ['核对客户约定后恢复暂停的商机', '/crm']
-                  : g.block === 'IDENTITY_CONFLICT'
-                    ? ['核对买方主体与官网', '/discovery?tab=procurement']
-                    : g.block === 'DEMAND_CONFLICT'
-                      ? ['复核“暂不采购”的范围和时效', '/discovery?tab=procurement']
-                      : g.block === 'RESEARCH_HOLD'
-                        ? ['复查研究暂停原因', '/discovery?tab=procurement']
-                        : ['核对在期项目的负责人和联系方式', '/discovery?tab=procurement'];
+        ? eligibleProducts.length
+          ? [
+              `确认目标市场 ${g.country}：在${eligibleProducts.map((x) => '「' + x + '」').join('（或')}${eligibleProducts.length > 1 ? '）' : ''}的市场研究中确认`,
+              '/market',
+            ]
+          : [`确认目标市场 ${g.country}（${product}）`, '/market']
+        : g.block === 'MARKET_RESEARCH_OUTDATED'
+          ? [`先更新「${product}」在 ${g.country} 的市场研究`, '/market']
+          : g.block === 'MARKET_BLOCKED'
+            ? [`恢复已暂停或排除的国家 ${g.country}`, '/portfolio']
+            : g.block === 'PROFILE_NOT_READY'
+              ? [`${g.reason}（${product}）` + suffix, '/library?tab=profile']
+              : g.block === 'SELLER_EVIDENCE_GAP'
+                ? [`补齐 ${product} 的产品与用途依据` + suffix, '/library?tab=profile']
+                : g.block === 'PRODUCT_UNCLEAR'
+                  ? ['为客户指定本次开发的产品', '/crm']
+                  : g.block === 'OPPORTUNITY_ON_HOLD'
+                    ? ['核对客户约定后恢复暂停的商机', '/crm']
+                    : g.block === 'IDENTITY_CONFLICT'
+                      ? ['核对买方主体与官网', '/discovery?tab=procurement']
+                      : g.block === 'DEMAND_CONFLICT'
+                        ? ['复核“暂不采购”的范围和时效', '/discovery?tab=procurement']
+                        : g.block === 'RESEARCH_HOLD'
+                          ? ['复查研究暂停原因', '/discovery?tab=procurement']
+                          : ['核对在期项目的负责人和联系方式', '/discovery?tab=procurement'];
     return {
       block: g.block,
       action,
@@ -142,7 +158,7 @@ export function salesUnlocks(ctx: SalesContext, customers: Customer[], now = new
       candidates: g.candidates,
       sample: [...g.names, ...g.candidateNames].slice(0, 3),
       ...(product ? { product } : {}),
-      ...(g.block === 'MARKET_NOT_CONFIRMED' || g.block === 'MARKET_BLOCKED' ? { country: g.country } : {}),
+      ...(['MARKET_NOT_CONFIRMED', 'MARKET_BLOCKED', 'MARKET_RESEARCH_OUTDATED'].includes(g.block) ? { country: g.country } : {}),
     };
   });
   const stale = new Map<string, string>();

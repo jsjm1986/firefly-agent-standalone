@@ -27,7 +27,7 @@ import {
   type SupplyEvidence,
   type SupplyTrace,
 } from '@firefly/shared';
-import type { Repository } from '../db/types.js';
+import type { Claim, Repository } from '../db/types.js';
 import type { WebsiteSourceFetcherLike } from '../routes/sources.js';
 import { contactPolicies } from '../db/contact-policy.js';
 import { domainKey } from '../db/customer-intake.js';
@@ -35,8 +35,8 @@ import { buyerIdentity, discoveryFeedback } from './buyer-feedback.js';
 import { decisionChain } from './buyer-decision-chain.js';
 import { productInquiry, sourcingReview } from './sourcing-review.js';
 import { isMailboxBounce, isSyncedMail, responseStrategy } from './response-strategy.js';
-import { loadBusinessClaims } from '../db/profile-facts.js';
-import { commercialEntry, sellerScope } from './commercial-entry.js';
+import { loadBusinessClaims, normalizedFactText as norm } from '../db/profile-facts.js';
+import { commercialEntry, familyOf, sellerScope } from './commercial-entry.js';
 import { matchingTarget } from './market-selection.js';
 import { assessContactMail, inspectContactAssurance } from './contact-assurance.js';
 import { verifiedInbound } from './procurement-qualification.js';
@@ -654,18 +654,34 @@ export function traceExpired(trace: SupplyTrace, now: number): boolean {
     (!historical && !trace.demands.some((d) => d.deadline > today))
   );
 }
+// 买方证据跨报告版本沿用：产品族痕迹借同国家已确认系列目标判断我方就绪。
+export function sellerProductFor(
+  trace: SupplyTrace,
+  targets: { product: string; country: string }[],
+  facts: Claim[],
+): { product: string; market: boolean } {
+  const inCountry = targets.filter((t) => t.country === trace.country);
+  if (inCountry.some((t) => norm(t.product) === norm(trace.product))) return { product: trace.product, market: true };
+  const series = inCountry.filter((t) => familyOf(trace.product, t.product)).map((t) => t.product);
+  const product = series.find((p) => sellerScope(facts, p, true).ready) ?? series[0];
+  return product ? { product, market: true } : { product: trace.product, market: false };
+}
 // Evaluate policy and actual replies at read time. Never persist a live CRM permission in a historical snapshot.
 export async function supplyView(repo: Repository, p: Principal, companyId: string, traces: SupplyTrace[]) {
   if (!traces.length) return [];
   const now = Date.now(),
     today = new Date(now).toISOString().slice(0, 10);
-  const [customers, channels, conversations, policies, facts] = await Promise.all([
+  const [customers, channels, conversations, policies, facts, targetRows] = await Promise.all([
     repo.listCustomers(p, companyId),
     repo.listCompanyChannels(p, companyId),
     repo.listConversations(p, companyId),
     contactPolicies(repo, p, companyId),
     loadBusinessClaims(repo, p, companyId),
+    repo.listWorkspaceRecords(p, companyId, 'TARGET_MARKET'),
   ]);
+  const activeTargets = targetRows
+    .filter((r) => r.data['state'] === 'ACTIVE')
+    .map((r) => ({ product: String(r.data['product'] ?? ''), country: String(r.data['countryCode'] ?? '') }));
   const scoped = customers.filter(
     (c) =>
       c.tenantId === p.tenantId &&
@@ -739,7 +755,8 @@ export async function supplyView(repo: Repository, p: Principal, companyId: stri
       );
     };
     filterTrade(trace, now, allowedSupplier);
-    const offer = sellerScope(facts, trace.product, !!target);
+    const seller = expired ? { product: trace.product, market: false } : sellerProductFor(trace, activeTargets, facts);
+    const offer = sellerScope(facts, seller.product, !!target || seller.market);
     for (const c of trace.candidates) {
       delete c.commercialEntry;
       delete c.sourcingReview;
@@ -772,7 +789,7 @@ export async function supplyView(repo: Repository, p: Principal, companyId: stri
           (!['ACTIVE', 'READY_FOR_OUTREACH', 'NURTURING'].includes(crm.status) ||
             (domain && domainKey(crm.domain) && domainKey(crm.domain) !== domain)));
       const ctx = {
-        market: !!target,
+        market: !!target || seller.market,
         ready: offer.ready,
         directInquiry: false,
         customerFit: !target?.buyerSegments.length || (!!crm && target.buyerSegments.some((s) => buyerTypeMatches(crm.buyerType, s))),

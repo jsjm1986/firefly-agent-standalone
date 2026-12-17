@@ -195,11 +195,10 @@ describe('从企业原文到客户动作', () => {
       reason: '该客户在排除、暂缓或限制联系名单中，请核对后再联系',
     });
   });
-  it('旧报告版本的采购证据忽略，不阻止主动开发', () => {
+  it('同产品同国家的采购证据跨报告版本沿用', () => {
     const t = { ...trace(), reportId: 'OLD' };
     const decision = decideSales({ ...ctx, traces: [t] }, customer);
-    expect(decision.route).toBe('PROSPECT');
-    expect(decision.evidence).toBeUndefined();
+    expect(decision).toMatchObject({ route: 'RFQ', address: mailbox });
   });
   it('同国同产品的公开招标可作为有同类历史证据企业的联系背景', () => {
     const vnCustomer = {
@@ -242,7 +241,10 @@ describe('从企业原文到客户动作', () => {
     expect(early.evidence?.tenders[0]?.owner).toBe('Da Nang PC');
     const hint = salesDraftHint(early);
     expect(hint).toContain('Gói thầu 130');
+    expect(hint).toContain('询问对方是否参与以及需要哪些型号');
+    expect(hint).toContain('不得声称我方产品已满足该项目规格');
     expect(hint).toContain('不得声称对方参与投标');
+    expect(hint).not.toContain('说明我方可为该项目供货');
     const late = decideSales(vnCtx, vnCustomer, new Date('2026-12-29T00:00:00Z'));
     expect(late.evidence?.tenders).toEqual([]);
     const otherCustomer = { ...vnCustomer, legalName: 'Other VN Co', domain: 'other.test' } as Customer;
@@ -321,6 +323,151 @@ describe('从企业原文到客户动作', () => {
         },
       }),
     ).toContain('（截止 2026-12-28）');
+  });
+  it('产品族证据跨报告版本流向已确认系列', () => {
+    const family = '钢化玻璃绝缘子';
+    const series = '标准型钢化玻璃绝缘子';
+    const seriesFacts = [
+      fact('CORE_PRODUCT', series, { product: series }),
+      fact('APPLICATION', '输电线路绝缘', { product: series }),
+      fact('交付', '交付周期 30 天', { product: series }),
+      fact('案例', '出口越南电网项目案例', { product: series }),
+    ];
+    const vnTrace = {
+      country: 'VN',
+      product: family,
+      reportId: 'OLD',
+      buyer: 'Da Nang PC',
+      demands: [{ noticeId: 'IB-130', title: 'Gói thầu 130', url: 'https://example.test/130', deadline: '2099-01-01' }],
+      candidates: [
+        {
+          company: 'Truong Viet JSC',
+          website: 'https://truongviet.test',
+          priority: 'CHECK',
+          identityChecked: true,
+          review: { fit: 'REVIEW', demand: 'HISTORY', missing: ['x'] },
+          buyerLink: { evidence: 'IMPORT_LIST', people: [] },
+        },
+      ],
+    } as unknown as SupplyTrace;
+    const vnCtx: SalesContext = { facts: seriesFacts, targets: [{ country: 'VN', product: series, reportId: 'NEW' }], traces: [vnTrace] };
+    const mk = (linked: string[]) =>
+      ({
+        legalName: 'Truong Viet JSC',
+        countryCode: 'VN',
+        domain: 'truongviet.test',
+        status: 'READY_FOR_OUTREACH',
+        profile: { linkedProducts: linked },
+      }) as Customer;
+    for (const c of [mk([family]), mk([series])]) {
+      const d = decideSales(vnCtx, c, new Date('2026-12-17T00:00:00Z'));
+      expect(d).toMatchObject({ route: 'PROSPECT', product: series });
+      expect(d.evidence?.basis).toEqual(['品类进口名录']);
+      expect(d.evidence?.tenders.map((t) => t.noticeId)).toEqual(['IB-130']);
+    }
+  });
+  it('兄弟系列之间不互借采购证据', () => {
+    const series = '标准型钢化玻璃绝缘子';
+    const other = '耐污型钢化玻璃绝缘子';
+    const otherFacts = [
+      fact('CORE_PRODUCT', other, { product: other }),
+      fact('APPLICATION', '重污秽区输电', { product: other }),
+      fact('交付', '交付周期 30 天', { product: other }),
+      fact('案例', '出口越南电网项目案例', { product: other }),
+    ];
+    const vnTrace = {
+      country: 'VN',
+      product: series,
+      reportId: 'R1',
+      candidates: [
+        {
+          company: 'Truong Viet JSC',
+          website: 'https://truongviet.test',
+          priority: 'CHECK',
+          identityChecked: true,
+          review: { fit: 'REVIEW', demand: 'HISTORY', missing: ['x'] },
+          buyerLink: { evidence: 'IMPORT_LIST', people: [] },
+        },
+      ],
+    } as unknown as SupplyTrace;
+    const vnCustomer = {
+      legalName: 'Truong Viet JSC',
+      countryCode: 'VN',
+      domain: 'truongviet.test',
+      status: 'READY_FOR_OUTREACH',
+      profile: { linkedProducts: [other] },
+    } as Customer;
+    const vnCtx: SalesContext = { facts: otherFacts, targets: [{ country: 'VN', product: other, reportId: 'R2' }], traces: [vnTrace] };
+    const d = decideSales(vnCtx, vnCustomer);
+    expect(d.route).toBe('PROSPECT');
+    expect(d.evidence).toBeUndefined();
+  });
+  it('我方事实不外推至整个产品族', () => {
+    const family = '钢化玻璃绝缘子';
+    const series = '标准型钢化玻璃绝缘子';
+    const familyFacts = [
+      fact('CORE_PRODUCT', family, { product: family }),
+      fact('APPLICATION', '输电线路绝缘', { product: family }),
+      fact('交付', '交付周期 30 天', { product: family }),
+      fact('案例', '出口越南电网项目案例', { product: family }),
+    ];
+    const vnCustomer = {
+      legalName: 'Truong Viet JSC',
+      countryCode: 'VN',
+      status: 'READY_FOR_OUTREACH',
+      profile: { linkedProducts: [family] },
+    } as Customer;
+    const vnCtx: SalesContext = { facts: familyFacts, targets: [{ country: 'VN', product: series, reportId: 'NEW' }], traces: [] };
+    expect(decideSales(vnCtx, vnCustomer)).toMatchObject({ route: 'REVIEW', block: 'PROFILE_NOT_READY', product: series });
+  });
+  it('目标市场缺口区分研究失效与未确认', () => {
+    const series = '标准型钢化玻璃绝缘子';
+    const vnCustomer = {
+      legalName: 'Truong Viet JSC',
+      countryCode: 'VN',
+      status: 'READY_FOR_OUTREACH',
+      profile: { linkedProducts: [series] },
+    } as Customer;
+    const vnCtx: SalesContext = {
+      facts,
+      targets: [],
+      registered: [{ product: series, country: 'VN' }],
+      traces: [],
+    };
+    expect(decideSales({ ...vnCtx, eligible: [{ product: series, country: 'VN', reportId: 'NEW' }] }, vnCustomer)).toMatchObject({
+      route: 'HOLD',
+      block: 'MARKET_NOT_CONFIRMED',
+    });
+    expect(decideSales({ ...vnCtx, eligible: [] }, vnCustomer)).toMatchObject({ route: 'HOLD', block: 'MARKET_RESEARCH_OUTDATED' });
+    expect(decideSales(vnCtx, vnCustomer)).toMatchObject({ route: 'HOLD', block: 'MARKET_NOT_CONFIRMED' });
+  });
+  it('系列客户按产品族痕迹看到在查的历史记录', () => {
+    const family = '钢化玻璃绝缘子';
+    const series = '标准型钢化玻璃绝缘子';
+    const vnTrace = {
+      country: 'VN',
+      product: family,
+      reportId: 'OLD',
+      candidates: [
+        {
+          company: 'Truong Viet JSC',
+          website: 'https://truongviet.test',
+          priority: 'CHECK',
+          identityChecked: true,
+          review: { fit: 'REVIEW', demand: 'HISTORY', missing: ['x'] },
+          buyerLink: { evidence: 'IMPORT_LIST', people: [] },
+        },
+      ],
+    } as unknown as SupplyTrace;
+    const vnCustomer = {
+      legalName: 'Truong Viet JSC',
+      countryCode: 'VN',
+      domain: 'truongviet.test',
+      status: 'READY_FOR_OUTREACH',
+      profile: { linkedProducts: [series] },
+    } as Customer;
+    const vnCtx: SalesContext = { facts, targets: [{ country: 'VN', product: series, reportId: 'NEW' }], traces: [vnTrace] };
+    expect(purchaseChecks(vnCtx, vnCustomer)[0]?.demand).toBe('仅历史记录');
   });
   it('拟稿提示按路由和证据生成', () => {
     expect(salesDraftHint({ route: 'RFQ', reason: '' })).toContain('不承诺投标或报价');

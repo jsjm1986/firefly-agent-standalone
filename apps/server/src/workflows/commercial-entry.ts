@@ -10,23 +10,32 @@ import { contractWindows, comparableCycle } from './purchase-history.js';
 const day = 86400000;
 const iso = (time: number) => new Date(time).toISOString().slice(0, 10);
 
+// product ⊂ family (or equal): normalized containment, Han substring or word boundary.
+export function familyOf(family: string, product: string): boolean {
+  const label = norm(family);
+  const term = norm(product);
+  if (term === label) return true;
+  if (label.length < 3) return false;
+  return /\p{Script=Han}/u.test(label) ? term.includes(label) : (' ' + term + ' ').includes(' ' + label + ' ');
+}
+
+export function relatedProduct(a: string, b: string): boolean {
+  return familyOf(a, b) || familyOf(b, a);
+}
+
 // A market report may cover a product family. Suggest an explicit choice without
 // transferring the capabilities of a variant to the whole family.
 export function sellerScope(facts: Claim[], product: string, market: boolean) {
   const readiness = commercialReadiness(facts, product, market, false);
-  const label = norm(product);
-  const variants =
-    readiness.research || label.length < 3
-      ? []
-      : profileProducts(facts.filter((f) => !f.sensitive))
-          .filter((name) => {
-            const term = norm(name);
-            if (term === label || !(/\p{Script=Han}/u.test(label) ? term.includes(label) : (' ' + term + ' ').includes(' ' + label + ' ')))
-              return false;
-            const r = profileReadiness(facts, name);
-            return r.hasProduct && r.hasUse;
-          })
-          .slice(0, 5);
+  const variants = readiness.research
+    ? []
+    : profileProducts(facts.filter((f) => !f.sensitive))
+        .filter((name) => {
+          if (norm(name) === norm(product) || !familyOf(product, name)) return false;
+          const r = profileReadiness(facts, name);
+          return r.hasProduct && r.hasUse;
+        })
+        .slice(0, 5);
   const blockers = [
     ...(!readiness.research && variants.length ? ['请确认本次具体型号或服务范围，可选 ' + variants.join('、') + '，也可稍后补充。'] : []),
     ...readiness.beforePricing,

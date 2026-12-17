@@ -348,8 +348,8 @@ AI-first 扩展不另建跨租户共享表：`COMPANY_AI_PROFILE`、`MARKET_AI_P
 
 - `profile-readiness.ts` 按单项产品或服务计算研究、匹配、主动开发和报价准备度。研究需要有依据的产品及用途，匹配须已选市场，自动开发另核公开用途、公开价值和交付能力。敏感能力只参与内部判断。准备度用于引导，报价工具独立核对本次明细及条款。
 - `category-markets.ts` 只接受明确的六位 HS 编码，在每个缺少原文的目标国家单独查证。加拿大 ISED 年度名录和英国 HMRC 月度记录仅作可选择的品类依据。服务和其他无税号业务沿用原市场来源。批次归属、企业官网、历史采购、在期需求和个人联系证据分别留存。
-- `sales-decision.ts` 统一读取有效事实、市场版本和采购跟踪，供客户队列、工作台、批量触达与托管使用。HOLD 暂停，NURTURE 仅用于已成交/已失单客户的复查，REVIEW 交人工核实，PROSPECT 只探询需求，RFQ 条件不变（要求匹配在期需求、官网主体和唯一核验的负责人邮箱，并送人工复核）。历史类证据（进口名录、历史交易、外采信号、供应商入口、历史投标/授标）不再阻止主动开发，按 PROSPECT 处理并作为排序与话术依据（salesDraftHint）。过期证据和旧报告版本的证据忽略，不再暂停客户；主体不一致的历史证据不合并，主体不一致的在期需求仍暂停核对。过期只表示不再作为证据；人工排除、暂缓、停联和排除客户类型等规则（excludedByRule）无论证据是否过期都暂停首联。托管在发送锁内重新检查审批依据和收件人，指纹校验不变。客户回复后转入原会话，拒绝联系优先于回访建议。
-- `sales-decision.ts` 的阻断全部带 `block` 编码（MARKET_BLOCKED / CUSTOMER_EXCLUDED / PRODUCT_UNCLEAR / MARKET_NOT_CONFIRMED / OPPORTUNITY_ON_HOLD / IDENTITY_CONFLICT / DEMAND_CONFLICT / SELLER_EVIDENCE_GAP / RESEARCH_HOLD / RFQ_INCOMPLETE / PROFILE_NOT_READY / OUTCOME_NURTURE）。`sales-loop.ts` 把卡点聚成解锁清单：工作台 `salesLoop.unlocks` 与只读工具 `sales_loop_status` 按卡点给出动作和处理入口（/market、/portfolio、/library?tab=profile、/crm、/discovery?tab=procurement），研究候选按伪客户计数，过期证据单列 EVIDENCE_STALE。
+- `sales-decision.ts` 统一读取有效事实、市场版本和采购跟踪，供客户队列、工作台、批量触达与托管使用。HOLD 暂停，NURTURE 仅用于已成交/已失单客户的复查，REVIEW 交人工核实，PROSPECT 只探询需求，RFQ 条件不变（要求匹配在期需求、官网主体和唯一核验的负责人邮箱，并送人工复核）。历史类证据（进口名录、历史交易、外采信号、供应商入口、历史投标/授标）不再阻止主动开发，按 PROSPECT 处理并作为排序与话术依据（salesDraftHint）。买方证据按「产品族 + 国家」在产品族与其系列之间沿用，不再绑定报告版本，兄弟系列之间不互借（familyOf/relatedProduct/projectProducts）；我方事实只按具体产品使用（遵守「不得外推至整个产品族」，supplyView 用 sellerProductFor 借系列的就绪判断）；过期证据仍不作依据；主体不一致的历史证据不合并，主体不一致的在期需求仍暂停核对。过期只表示不再作为证据；人工排除、暂缓、停联和排除客户类型等规则（excludedByRule）无论证据是否过期都暂停首联。托管在发送锁内重新检查审批依据和收件人，指纹校验不变。客户回复后转入原会话，拒绝联系优先于回访建议。
+- `sales-decision.ts` 的阻断全部带 `block` 编码（MARKET_BLOCKED / CUSTOMER_EXCLUDED / PRODUCT_UNCLEAR / MARKET_NOT_CONFIRMED / MARKET_RESEARCH_OUTDATED / OPPORTUNITY_ON_HOLD / IDENTITY_CONFLICT / DEMAND_CONFLICT / SELLER_EVIDENCE_GAP / RESEARCH_HOLD / RFQ_INCOMPLETE / PROFILE_NOT_READY / OUTCOME_NURTURE）。`SalesContext.eligible` 记录仍有效研究可确认的国家与产品：研究失效或未覆盖产品时报 MARKET_RESEARCH_OUTDATED，已覆盖但未确认时报 MARKET_NOT_CONFIRMED。`sales-loop.ts` 把卡点聚成解锁清单：工作台 `salesLoop.unlocks` 与只读工具 `sales_loop_status` 按卡点给出动作和处理入口（/market、/portfolio、/library?tab=profile、/crm、/discovery?tab=procurement），研究候选按伪客户计数，过期证据单列 EVIDENCE_STALE。
 - 招标类跟踪存在未过期截止日且核验距今 14 天内有效（历史类仍 7 天）；过期不阻断首联但不再作为联系依据。
 - 首封发送在 `DISPATCH` 记录 `sales`（路由、证据依据、引用招标），`salesLoop.outcomes` 按依据聚合 180 天窗口内的已发、回复、退信、商机、成交。
 - 报价新建底价必须有币种、单位和起订量。按产品精确匹配，缺项、重复项和多产品不同条款需核对。模型不代填缺失的商业承诺。旧价目记录保留，用户应复查历史录入值。
@@ -426,7 +426,7 @@ AI-first 扩展不另建跨租户共享表：`COMPANY_AI_PROFILE`、`MARKET_AI_P
 ### 2026-12-16 商业判断与内部复核
 
 - 采购监测、买家档案、customer_sales_plan、procurement_buyer_history 和 procurement_supply_chain 共用 supplyView 的即时 commercialEntry。客户限制、反馈和已有会话优先。按产品和用途核对卖方能力，画像中更细的型号只用于澄清。正式市场、客户类型、公开依据、签批以及同址回复都满足才标为 qualified。该字段只用于统计，不授予联系、报价或发信权限。此判断不写回历史快照。
-- 合同续期、重复出运或签约、备选准入、自供、直接询价、投标和授标分开判断。按合同及历史记录做内部复核。投标后第 7、21、45 天，授标后第 7、30、90 天仅作为内部核验节点。重复参与按同一采购方、登记号和独立公告计数，近一年项目可回看两年参与历史，越南同公告不同版本只计一次。采购方的新项目只在同报告、产品、国家、采购方、新鲜且在期时展示，不转移需求判断和联系人；同国同产品、未过期的公开招标可作为联系背景提供给有同类历史证据的企业，只能说明我方可为该项目供货，不得声称对方参与投标。国内投标在跨过 14、7、3 天时提示核查渠道，不改变直接投标资格。
+- 合同续期、重复出运或签约、备选准入、自供、直接询价、投标和授标分开判断。按合同及历史记录做内部复核。投标后第 7、21、45 天，授标后第 7、30、90 天仅作为内部核验节点。重复参与按同一采购方、登记号和独立公告计数，近一年项目可回看两年参与历史，越南同公告不同版本只计一次。采购方的新项目只在同报告、产品、国家、采购方、新鲜且在期时展示，不转移需求判断和联系人；同国同产品族、未过期的公开招标可作为联系背景提供给有同类历史证据的企业，只能询问对方是否参与以及需要哪些型号，不得声称我方产品已满足该项目规格或对方参与投标。国内投标在跨过 14、7、3 天时提示核查渠道，不改变直接投标资格。
 - 监测完成外部查询后，越南的现有归档开标与授标材料可独立补充历史项目企业，无需当期公告。只接受原有网址白名单与严格解析通过的记录。每轮最多 12 份原文、额外 20 家主体。登记号或企业名不一致时不合并。无自动外查、导入、触达或邮箱核验。本轮额外采购行明细由人工核验公开页面，未作为结构化订单写入。
 
 ### 企业画像中的潜在客户方向 · 2026-12-16
