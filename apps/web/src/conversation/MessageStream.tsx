@@ -281,6 +281,21 @@ const COMPONENT_ZH: Record<string, string> = {
 
 type UiEntry = Extract<AssistantEntry, { kind: 'ui' }>;
 
+/** 从 Markdown 首行提取纯文本预览，去掉加粗/标题/链接等标记。 */
+function firstLinePlain(markdown: string, max = 42): string {
+  const first = markdown.split(/\r?\n/).find((line) => line.trim().length > 0) ?? '';
+  const plain = first
+    .replace(/^\s{0,3}#{1,6}\s+/, '')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/[*_`~]/g, '')
+    .trim();
+  return plain.length > max ? plain.slice(0, max) + '…' : plain;
+}
+
+/**
+ * 折叠行标题提取：优先显式标题，其次人名/企业名，再退化到内容首行——
+ * 目标是每行都携带可判读的信息，而不是「文字说明 文字说明」式的空标签。
+ */
 function blockSlimTitle(block: UiEntry['block']): string {
   const props = block.props;
   const title = props['title'];
@@ -288,6 +303,21 @@ function blockSlimTitle(block: UiEntry['block']): string {
   for (const key of ['customerName', 'buyerName', 'companyName', 'name', 'label']) {
     const value = props[key];
     if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  for (const key of ['content', 'text', 'summary', 'message']) {
+    const value = props[key];
+    if (typeof value === 'string' && value.trim()) return firstLinePlain(value);
+  }
+  for (const key of ['evidence', 'items', 'rows', 'claims', 'metrics']) {
+    const list = props[key];
+    if (Array.isArray(list)) {
+      const first = list.find((item) => item && typeof item === 'object');
+      const label = first ? (first['title'] ?? first['label'] ?? first['name']) : null;
+      if (typeof label === 'string' && label.trim()) {
+        const trimmed = label.trim();
+        return trimmed.length > 42 ? trimmed.slice(0, 42) + '…' : trimmed;
+      }
+    }
   }
   return COMPONENT_ZH[block.component] ?? block.component;
 }
@@ -368,7 +398,7 @@ function CollapsibleUiBlock({
       <button type="button" className="cardfold-line" aria-expanded={expanded} onClick={toggle}>
         <RightOutlined className="cardfold-chevron" rotate={expanded ? 90 : 0} />
         <span className="cardfold-type">{typeLabel}</span>
-        <span className="cardfold-title">{title}</span>
+        {title !== typeLabel ? <span className="cardfold-title">{title}</span> : null}
         {meta ? <span className="cardfold-meta">{meta}</span> : null}
       </button>
       {expanded ? (
@@ -419,6 +449,46 @@ function CollapsedCardGroup({
 }
 
 type RenderUnit = { type: 'entry'; entry: AssistantEntry } | { type: 'cardGroup'; key: string; component: string; entries: UiEntry[] };
+
+type RenderNode = { type: 'artifactRun'; key: string; units: RenderUnit[] } | { type: 'single'; unit: RenderUnit };
+
+/** 过程产物判定：工具执行条、已折叠的内容卡、折叠卡组——它们是「怎么做出来的」，不是「答案本身」。 */
+function isArtifactUnit(unit: RenderUnit, collapsedKeys: Set<string>): boolean {
+  if (unit.type === 'cardGroup') return true;
+  const entry = unit.entry;
+  if (entry.kind === 'toolGroup') return true;
+  if (entry.kind === 'ui' && collapsedKeys.has(entry.key)) return true;
+  return false;
+}
+
+/**
+ * 连续 ≥2 个过程产物并为一个视觉容器：回合的阅读结构从「十三条平铺碎行」
+ * 变成「文字结论 + 过程详情块 + 结果展示卡」，组织感来自容器而非行本身。
+ * 展开的结果卡、交互卡、审批与工作流不参与——它们是主内容，不是过程。
+ */
+function groupArtifactRuns(units: RenderUnit[], collapsedKeys: Set<string>): RenderNode[] {
+  const nodes: RenderNode[] = [];
+  let i = 0;
+  while (i < units.length) {
+    const unit = units[i]!;
+    if (!isArtifactUnit(unit, collapsedKeys)) {
+      nodes.push({ type: 'single', unit });
+      i += 1;
+      continue;
+    }
+    let j = i;
+    while (j < units.length && isArtifactUnit(units[j]!, collapsedKeys)) j += 1;
+    const runUnits = units.slice(i, j);
+    if (runUnits.length >= 2) {
+      const first = runUnits[0]!;
+      nodes.push({ type: 'artifactRun', key: 'arun-' + (first.type === 'cardGroup' ? first.key : first.entry.key), units: runUnits });
+    } else {
+      for (const item of runUnits) nodes.push({ type: 'single', unit: item });
+    }
+    i = j;
+  }
+  return nodes;
+}
 
 /** 回合内渲染单元编排：连续 ≥4 张的同型已折叠卡并为一张组条，其余按原序平铺。 */
 function buildRenderUnits(entries: AssistantEntry[], collapsedKeys: Set<string>): RenderUnit[] {
@@ -892,6 +962,27 @@ export function MessageStream({
             const spotlightKey = collapsibleUi.length ? collapsibleUi[collapsibleUi.length - 1]!.key : null;
             const collapsedKeys = new Set(collapsibleUi.filter((entry) => entry.key !== spotlightKey).map((entry) => entry.key));
             const renderUnits = buildRenderUnits(turn.entries, collapsedKeys);
+            const renderNodes = groupArtifactRuns(renderUnits, collapsedKeys);
+            const renderUnit = (unit: RenderUnit) => {
+              if (unit.type === 'cardGroup') {
+                return (
+                  <div className="turn-entry turn-entry-ui" key={unit.key} data-stream-key={unit.key}>
+                    <CollapsedCardGroup
+                      component={unit.component}
+                      entries={unit.entries}
+                      threadId={threadId}
+                      dispatchAction={dispatchAction}
+                    />
+                  </div>
+                );
+              }
+              const entry = unit.entry;
+              return (
+                <div className={`turn-entry turn-entry-${entry.kind}`} key={entry.key} data-stream-key={entry.key}>
+                  {renderAssistantEntry(entry, turnHasRichUi, spotlightKey)}
+                </div>
+              );
+            };
             return (
               <article className="turn-assistant" key={turn.key} data-stream-key={turn.key}>
                 <header className="turn-assistant-head">
@@ -902,26 +993,16 @@ export function MessageStream({
                   {time ? <time className="turn-time">{time}</time> : null}
                 </header>
                 <div className="turn-assistant-body">
-                  {renderUnits.map((unit) => {
-                    if (unit.type === 'cardGroup') {
-                      return (
-                        <div className="turn-entry turn-entry-ui" key={unit.key} data-stream-key={unit.key}>
-                          <CollapsedCardGroup
-                            component={unit.component}
-                            entries={unit.entries}
-                            threadId={threadId}
-                            dispatchAction={dispatchAction}
-                          />
-                        </div>
-                      );
-                    }
-                    const entry = unit.entry;
-                    return (
-                      <div className={`turn-entry turn-entry-${entry.kind}`} key={entry.key} data-stream-key={entry.key}>
-                        {renderAssistantEntry(entry, turnHasRichUi, spotlightKey)}
+                  {renderNodes.map((node) =>
+                    node.type === 'artifactRun' ? (
+                      <div className="turn-artifacts" key={node.key}>
+                        <div className="turn-artifacts-caption">执行过程与详情</div>
+                        {node.units.map((unit) => renderUnit(unit))}
                       </div>
-                    );
-                  })}
+                    ) : (
+                      renderUnit(node.unit)
+                    ),
+                  )}
                 </div>
               </article>
             );

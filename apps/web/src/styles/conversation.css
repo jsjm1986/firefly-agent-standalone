@@ -1454,3 +1454,56 @@
 .cardheight-toggle:hover {
   background: var(--wash, rgba(47, 62, 143, 0.04));
 }
+
+/* ---------- 过程产物容器：连续的工具行+折叠卡并为一个有组织的信息块 ---------- */
+.turn-artifacts {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line-soft, var(--line));
+  border-radius: 6px;
+  background: var(--canvas, #f8fafc);
+  overflow: hidden;
+}
+.turn-artifacts-caption {
+  padding: 6px 12px 5px;
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  color: var(--ink-3, #889);
+  border-bottom: 1px dashed var(--line-soft, var(--line));
+}
+/* 容器内部行紧凑排列，去除独立卡盒感，行间以细分隔线组织 */
+.turn-artifacts .turn-entry {
+  display: flex;
+  flex-direction: column;
+}
+.turn-artifacts .cardfold,
+.turn-artifacts .cardfold-group {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.turn-artifacts .turn-entry + .turn-entry {
+  border-top: 1px solid var(--line-soft, var(--line));
+}
+.turn-artifacts .cardfold-line {
+  padding: 6px 12px;
+}
+/* 容器里工具执行行更安静：它们是上下文而不是内容 */
+.turn-artifacts .tool-group-trigger {
+  padding: 5px 12px;
+  font-size: 12px;
+  opacity: 0.75;
+}
+/* 用户在容器内展开某张卡时恢复卡盒框架，与行列表区分 */
+.turn-artifacts .cardfold-open {
+  margin: 4px 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--paper, #fff);
+}
+.turn-artifacts .cardfold-group-open {
+  margin: 4px 6px;
+  border: 1px dashed var(--line);
+  border-radius: 4px;
+  background: var(--paper, #fff);
+}
