@@ -438,4 +438,44 @@ describe('确定性 ui-actions · 市场、复盘、商机、内容与集成', (
     }
     await app.close();
   });
+  it('同一客户连续操作时详情卡链式替换而非重复堆叠', async () => {
+    const { app, repository, user, principal, seeded } = await seededFixture();
+    const customer = (await repository.listCustomers(principal, seeded.company.id))[0]!;
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/v1/threads',
+      headers: auth(user.token),
+      payload: { companyId: seeded.company.id, title: '客户详情链式替换' },
+    });
+    const threadId = created.json().thread.id as string;
+
+    const first = await uiAction(
+      app,
+      user.token,
+      'memory-add',
+      { customerId: customer.id, kind: '需求', key: 'chain-memory-1', content: '第一条记忆。' },
+      { threadId },
+    );
+    expect(first.statusCode).toBe(200);
+    const second = await uiAction(
+      app,
+      user.token,
+      'memory-add',
+      { customerId: customer.id, kind: '需求', key: 'chain-memory-2', content: '第二条记忆。' },
+      { threadId },
+    );
+    expect(second.statusCode).toBe(200);
+
+    const panels = (await app.runtime.listEvents(threadId)).flatMap((event) => {
+      const block = event.type === 'ui_block' ? (event.payload['block'] as { id?: string; component?: string } | undefined) : undefined;
+      return block?.component === 'CustomerDetailPanel'
+        ? [{ blockId: block.id!, replaceBlockId: event.payload['replaceBlockId'] as string | undefined }]
+        : [];
+    });
+    expect(panels.length).toBe(2);
+    // 首次没有前卡可替换，追加在流尾；第二次必须链式替换首张，归并后全线程始终只有一张活卡。
+    expect(panels[0]!.replaceBlockId).toBeUndefined();
+    expect(panels[1]!.replaceBlockId).toBe(panels[0]!.blockId);
+    await app.close();
+  });
 });

@@ -88,6 +88,12 @@ function companyIdFor(ctx: ThreadRoutesContext, input: HandlerInput): Promise<st
   return resolveCompanyScope(ctx.repository, input.principal, { companyId: input.body.payload['companyId'] }, input.thread?.companyId);
 }
 
+/**
+ * 客户详情卡是同一客户在同一对话里的状态投影，不是流水账：
+ * 链式替换该客户的前一张详情卡，避免对同一客户连续操作（批量完结跟进、登记渠道、
+ * 更新记忆）时每步都追加一张内容近乎相同的卡，把对话流刷屏。
+ * 首次查看没有前卡可替换，仍按原样追加在流尾。
+ */
 async function customerDetailResult(
   ctx: ThreadRoutesContext,
   input: HandlerInput,
@@ -97,9 +103,18 @@ async function customerDetailResult(
   data: unknown,
 ): Promise<HandlerResult> {
   const block = await customerDetailWithQueue(ctx.repository, input.principal, customer);
+  const priorPanelId = input.thread
+    ? (await ctx.runtime.listEvents(input.thread.id)).reverse().flatMap((event) => {
+        const prior = event.type === 'ui_block' ? (event.payload['block'] as UiBlock | undefined) : undefined;
+        return prior?.component === 'CustomerDetailPanel' && prior.props['customerId'] === customer.id ? [prior.id] : [];
+      })[0]
+    : undefined;
   return {
     message,
-    updates: [{ block: successNotice(message, detail), ...(input.body.blockId ? { replaceBlockId: input.body.blockId } : {}) }, { block }],
+    updates: [
+      { block: successNotice(message, detail), ...(input.body.blockId ? { replaceBlockId: input.body.blockId } : {}) },
+      { block, ...(priorPanelId ? { replaceBlockId: priorPanelId } : {}) },
+    ],
     data,
   };
 }
