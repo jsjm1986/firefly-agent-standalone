@@ -1245,6 +1245,13 @@
   color: var(--muted);
   font-size: 11px;
 }
+.rg-evidence-machine {
+  display: block;
+  margin: 7px 0 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
 
 /* ---------- 市场对比 ---------- */
 .rg-market-table td {

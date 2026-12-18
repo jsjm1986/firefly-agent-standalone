@@ -295,6 +295,18 @@ const SOURCE_TYPE_ZH: Record<string, string> = {
   COMPANY_PROFILE: '企业画像',
 };
 
+/**
+ * 机器格式摘录探测（与服务端 ui-blocks.machineishExcerpt 同逻辑）。
+ * 历史证据卡的 props 在装配时冻结——JSON 验证锚碎片（"netWgt":…）已入流，
+ * 服务端修复只及新卡；读侧拦截是历史卡的唯一补救：
+ * 标题、来源链接、「已对照原文」徽标照常，垃圾引文不上纸面。
+ */
+function machineishExcerpt(value: string): boolean {
+  const t = value.trim();
+  if (/^[{\[]/.test(t)) return true;
+  return (t.match(/"[^"\n]{1,40}"\s*:/g)?.length ?? 0) >= 2;
+}
+
 export function EvidenceListBlock(props: {
   evidence?: Array<{ title?: string; url?: string; excerpt?: string; sourceType?: string; capturedAt?: string }>;
 }) {
@@ -313,7 +325,11 @@ export function EvidenceListBlock(props: {
                 </a>
               ) : null}
             </div>
-            <blockquote className="rg-evidence-excerpt">{item.excerpt ?? ''}</blockquote>
+            {item.excerpt && machineishExcerpt(item.excerpt) ? (
+              <span className="rg-evidence-machine">结构化数据已对照原文，数值明细见来源链接</span>
+            ) : (
+              <blockquote className="rg-evidence-excerpt">{item.excerpt ?? ''}</blockquote>
+            )}
             {item.capturedAt ? <span className="rg-evidence-time">采集于 {formatMaybeTime(item.capturedAt)}</span> : null}
           </li>
         ))}

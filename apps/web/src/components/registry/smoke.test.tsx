@@ -297,6 +297,33 @@ describe('画像域冒烟', () => {
     expect(textOf(view.container)).toContain('采集于');
     await view.unmount();
   });
+
+  it('EvidenceList 机器格式摘录（历史冻结 JSON 碎片）不上纸面，自然语言摘录照常', async () => {
+    const view = await renderBlock('EvidenceList', {
+      evidence: [
+        {
+          title: 'UN Comtrade：2024 年沙特阿拉伯 HS 854610 进口总额',
+          url: 'https://comtradeapi.un.org/public/v1/preview/C/A/HS?reporterCode=682',
+          excerpt: '"netWgt":32753184.0,"isNetWgtEstimated":false,"grossWgt":0.0,"cifvalue":100123334.297',
+          sourceType: 'SA · 已对照原文',
+        },
+        {
+          title: '市场报告',
+          url: 'https://example.com/report',
+          excerpt: 'Total imports amounted to US$100.12M in 2024.',
+        },
+      ],
+    });
+    const text = textOf(view.container);
+    expect(text).not.toContain('netWgt');
+    expect(text).not.toContain('cifvalue');
+    expect(text).toContain('结构化数据已对照原文');
+    expect(text).toContain('Total imports amounted to US$100.12M');
+    // 标题与来源链接仍然保留
+    expect(text).toContain('UN Comtrade');
+    expect(view.container.querySelector('a[href*="comtradeapi"]')).not.toBeNull();
+    await view.unmount();
+  });
 });
 
 /* ---------- 市场域 ---------- */
