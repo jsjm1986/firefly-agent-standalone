@@ -795,3 +795,44 @@
     justify-self: end;
   }
 }
+
+/* ---------- 对话全屏（最大化）：只保留对话框，盖住工作台全部 chrome ----------
+   fixed 脱离文档流覆盖视口；监控面板/线程轨/上下文抽屉全部让位。
+   Esc 或头部按钮退出，实现在 ConversationPage。 */
+.workbench .conv-shell.conv-maximized {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  max-width: none;
+  height: 100vh;
+  height: 100dvh;
+  margin: 0;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+  background: #f8fafc;
+}
+.workbench .conv-maximized .wb-body {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+  height: 100%;
+  min-height: 0;
+}
+.workbench .conv-maximized .wb-monitor,
+.workbench .conv-maximized .thread-rail,
+.workbench .conv-maximized .rail-resizer {
+  display: none;
+}
+.workbench .conv-maximized .conv-main {
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+/* 全屏下用弹性内边距把内容收进可读行长（约1080），同时保留整幅背景与分割线 */
+.workbench .conv-maximized .conv-main .stream-scroll,
+.workbench .conv-maximized .conv-main .composer-wrap,
+.workbench .conv-maximized .conv-main .conv-header {
+  padding-left: max(16px, calc((100% - 1080px) / 2));
+  padding-right: max(16px, calc((100% - 1080px) / 2));
+}

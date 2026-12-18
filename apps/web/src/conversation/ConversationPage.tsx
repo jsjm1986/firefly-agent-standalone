@@ -7,7 +7,14 @@ import { useBench } from '../workbench/state';
  * 冷启动：GET /threads 恢复最近活跃线程，无则 POST /threads 创建；
  * Agent 的问候与今日摘要由服务端在首线程自动产出（契约第 9 节）。
  */
-import { ClearOutlined, LayoutOutlined, MenuOutlined, RollbackOutlined } from '@ant-design/icons';
+import {
+  ClearOutlined,
+  FullscreenExitOutlined,
+  FullscreenOutlined,
+  LayoutOutlined,
+  MenuOutlined,
+  RollbackOutlined,
+} from '@ant-design/icons';
 import { App } from 'antd';
 import { useWorkspace, conversationUrl } from '../WorkspaceScope';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
@@ -114,15 +121,21 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
   const [cleaningEmpty, setCleaningEmpty] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
   const [railOpen, setRailOpen] = useState(false);
+  const [maximized, setMaximized] = useState(false);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
+      // Escape 逐层剥离：最大化态优先退出，其次才是抽屉/侧栏
+      if (maximized) {
+        setMaximized(false);
+        return;
+      }
       setRailOpen(false);
       setContextOpen(false);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [maximized]);
   const [railWidth, setRailWidth] = useState(() => {
     if (localStorage.getItem('ff-rail-collapsed') === '1') return 58;
     const saved = Number(localStorage.getItem('firefly-rail-width'));
@@ -953,7 +966,7 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
 
   return (
     <div
-      className="conv-shell"
+      className={`conv-shell${maximized ? ' conv-maximized' : ''}`}
       style={
         {
           '--rail-w': `${railWidth}px`,
@@ -994,8 +1007,12 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
         onLogout={onLogout}
       />
 
-      <Pulse pilot={autopilot} />
-      <LoopGaps />
+      {maximized ? null : (
+        <>
+          <Pulse pilot={autopilot} />
+          <LoopGaps />
+        </>
+      )}
       <div className="wb-body">
         <main className="conv-main panel">
           <header className="conv-header">
@@ -1066,6 +1083,16 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
                   <ClearOutlined /> {compactingThread ? '正在整理…' : '整理前情 · 新话题'}
                 </button>
               ) : null}
+              <button
+                type="button"
+                className={`conv-context-toggle conv-maximize-toggle${maximized ? ' active' : ''}`}
+                title={maximized ? '退出全屏对话（Esc）' : '全屏对话：只保留对话框'}
+                aria-label={maximized ? '退出全屏对话' : '全屏对话'}
+                aria-pressed={maximized}
+                onClick={() => setMaximized((value) => !value)}
+              >
+                {maximized ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
+              </button>
               <button
                 type="button"
                 className={`conv-context-toggle${contextOpen ? ' active' : ''}`}
