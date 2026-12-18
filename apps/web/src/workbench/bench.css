@@ -833,6 +833,6 @@
 .workbench .conv-maximized .conv-main .stream-scroll,
 .workbench .conv-maximized .conv-main .composer-wrap,
 .workbench .conv-maximized .conv-main .conv-header {
-  padding-left: max(16px, calc((100% - 1080px) / 2));
-  padding-right: max(16px, calc((100% - 1080px) / 2));
+  padding-left: 28px;
+  padding-right: 28px;
 }

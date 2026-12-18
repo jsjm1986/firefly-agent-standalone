@@ -2,7 +2,7 @@
  * 对话流渲染器：采用「右用户 / 左统一助手回合」布局（严格按时间顺序呈现工具状态、UI 单证与完整正文）。
  */
 import { LoadingOutlined, RightOutlined } from '@ant-design/icons';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import type { StreamItem } from './stream-reducer';
 import type { UiActionDispatcher } from '../components/ComponentRenderer';
@@ -229,6 +229,223 @@ function ToolGroup({ items }: { items: ToolItem[] }) {
       ) : null}
     </div>
   );
+}
+
+/**
+ * 单证卡收敛体系：多卡回合默认只保留最后一张内容卡展开（结果展示位），
+ * 更早的过程卡收敛为单行摘要，点击逐张展开；用户手动操作后不再随新卡到达而改变。
+ *
+ * 永不收敛的卡：需要用户输入的交互表单、实时进度、错误恢复与操作条——
+ * 它们是「要用户做事」的卡，藏起来会阻断流程。
+ */
+const COLLAPSE_EXEMPT = new Set([
+  'WorkflowProgress',
+  'ErrorRecoveryCard',
+  'ProfileClarification',
+  'SchemaForm',
+  'ClaimReviewList',
+  'TargetMarketSelector',
+  'OutreachDraftEditor',
+  'SourceIntake',
+  'CompanyProfileSummary',
+  'ApprovalCard',
+  'ActionBar',
+  'ProgressSteps',
+  'EditableTable',
+]);
+
+const COMPONENT_ZH: Record<string, string> = {
+  Notice: '提醒',
+  MetricRow: '指标概览',
+  DataTable: '数据表',
+  CustomerTable: '客户队列',
+  CustomerDetailPanel: '客户详情',
+  CustomerCard: '客户卡',
+  LeadTable: '买家线索',
+  KeyValueGrid: '键值明细',
+  MarkdownText: '文字说明',
+  EvidenceList: '证据摘录',
+  MarketComparisonTable: '市场对比',
+  ComparisonMatrix: '对比矩阵',
+  ChartBlock: '图表',
+  ConversationTimeline: '往来时间线',
+  FollowUpList: '跟进清单',
+  TaskChecklist: '任务清单',
+  OpportunityChecklist: '商机清单',
+  DocumentChecklist: '单证清单',
+  QuotationIssues: '报价问题',
+  ContentProjectCard: '内容项目',
+  ReviewReportCard: '复核报告',
+  IntegrationStatusList: '集成状态',
+};
+
+type UiEntry = Extract<AssistantEntry, { kind: 'ui' }>;
+
+function blockSlimTitle(block: UiEntry['block']): string {
+  const props = block.props;
+  const title = props['title'];
+  if (typeof title === 'string' && title.trim()) return title.trim();
+  for (const key of ['customerName', 'buyerName', 'companyName', 'name', 'label']) {
+    const value = props[key];
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  return COMPONENT_ZH[block.component] ?? block.component;
+}
+
+/** 折叠行附加信息：列表类卡片带出行数，让人一眼判断值不值得展开。 */
+function blockSlimMeta(block: UiEntry['block']): string | null {
+  const props = block.props;
+  for (const key of ['rows', 'customers', 'items', 'claims', 'evidence', 'leads', 'followUps', 'tasks', 'documents', 'entries']) {
+    const value = props[key];
+    if (Array.isArray(value) && value.length > 0) return `${value.length} 项`;
+  }
+  return null;
+}
+
+/** 展开卡高度封顶：超高内容截断+渐隐，可再展开全量，避免单卡占满数屏。 */
+function HeightCapped({ children, max = 560 }: { children: ReactNode; max?: number }) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const [needsCap, setNeedsCap] = useState(false);
+  const [uncapped, setUncapped] = useState(false);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const check = () => setNeedsCap(el.scrollHeight > max + 48);
+    check();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(check);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [max]);
+
+  const capped = needsCap && !uncapped;
+  return (
+    <div className="cardheight">
+      <div ref={ref} className={`cardheight-body${capped ? ' cardheight-capped' : ''}`} style={capped ? { maxHeight: max } : undefined}>
+        {children}
+      </div>
+      {needsCap ? (
+        <button type="button" className="cardheight-toggle" onClick={() => setUncapped((v) => !v)}>
+          {uncapped ? '收起为摘要高度' : '展开全部内容'}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+function CollapsibleUiBlock({
+  entry,
+  defaultExpanded,
+  threadId,
+  dispatchAction,
+}: {
+  entry: UiEntry;
+  defaultExpanded: boolean;
+  threadId: string;
+  dispatchAction: UiActionDispatcher;
+}) {
+  const [touched, setTouched] = useState(false);
+  const [expanded, setExpanded] = useState(defaultExpanded);
+
+  // 未手动操作前跟随「最新卡展示位」：新卡到达时旧卡自动收敛、新卡自动展开；
+  // 一旦用户点开/收起过，尊重用户选择不再自动变化。
+  useEffect(() => {
+    if (!touched) setExpanded(defaultExpanded);
+  }, [defaultExpanded, touched]);
+
+  const toggle = () => {
+    setTouched(true);
+    setExpanded((v) => !v);
+  };
+
+  const title = blockSlimTitle(entry.block);
+  const meta = blockSlimMeta(entry.block);
+  const typeLabel = COMPONENT_ZH[entry.block.component] ?? entry.block.component;
+
+  return (
+    <div className={`cardfold${expanded ? ' cardfold-open' : ''}`} id={'conversation-task-' + entry.block.id} tabIndex={-1}>
+      <button type="button" className="cardfold-line" aria-expanded={expanded} onClick={toggle}>
+        <RightOutlined className="cardfold-chevron" rotate={expanded ? 90 : 0} />
+        <span className="cardfold-type">{typeLabel}</span>
+        <span className="cardfold-title">{title}</span>
+        {meta ? <span className="cardfold-meta">{meta}</span> : null}
+      </button>
+      {expanded ? (
+        <div className="cardfold-body">
+          <HeightCapped>
+            <ComponentRenderer block={entry.block} threadId={threadId} dispatchAction={dispatchAction} />
+          </HeightCapped>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** 同型过程卡连发（≥4 张）时再收敛一层：先收成一个组，展开组后再逐张展开。 */
+function CollapsedCardGroup({
+  component,
+  entries,
+  threadId,
+  dispatchAction,
+}: {
+  component: string;
+  entries: UiEntry[];
+  threadId: string;
+  dispatchAction: UiActionDispatcher;
+}) {
+  const [open, setOpen] = useState(false);
+  const typeLabel = COMPONENT_ZH[component] ?? component;
+  const firstTitle = blockSlimTitle(entries[0]!.block);
+  return (
+    <div className={`cardfold-group${open ? ' cardfold-group-open' : ''}`}>
+      <button type="button" className="cardfold-line cardfold-group-line" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+        <RightOutlined className="cardfold-chevron" rotate={open ? 90 : 0} />
+        <span className="cardfold-type">{typeLabel}</span>
+        <span className="cardfold-title">
+          共 {entries.length} 张 · {firstTitle}
+          {entries.length > 1 ? ' 等' : ''}
+        </span>
+      </button>
+      {open ? (
+        <div className="cardfold-group-items">
+          {entries.map((entry) => (
+            <CollapsibleUiBlock key={entry.key} entry={entry} defaultExpanded={false} threadId={threadId} dispatchAction={dispatchAction} />
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+type RenderUnit = { type: 'entry'; entry: AssistantEntry } | { type: 'cardGroup'; key: string; component: string; entries: UiEntry[] };
+
+/** 回合内渲染单元编排：连续 ≥4 张的同型已折叠卡并为一张组条，其余按原序平铺。 */
+function buildRenderUnits(entries: AssistantEntry[], collapsedKeys: Set<string>): RenderUnit[] {
+  const units: RenderUnit[] = [];
+  let i = 0;
+  while (i < entries.length) {
+    const entry = entries[i]!;
+    if (entry.kind === 'ui' && collapsedKeys.has(entry.key)) {
+      let j = i;
+      while (j < entries.length) {
+        const next = entries[j]!;
+        if (next.kind !== 'ui' || !collapsedKeys.has(next.key) || next.block.component !== entry.block.component) break;
+        j += 1;
+      }
+      const run = entries.slice(i, j) as UiEntry[];
+      if (run.length >= 4) {
+        units.push({ type: 'cardGroup', key: 'grp-' + entry.key, component: entry.block.component, entries: run });
+      } else {
+        for (const item of run) units.push({ type: 'entry', entry: item });
+      }
+      i = j;
+    } else {
+      units.push({ type: 'entry', entry });
+      i += 1;
+    }
+  }
+  return units;
 }
 
 function ErrorCard({ item, onRetry }: { item: Extract<StreamItem, { kind: 'error' }>; onRetry?: () => void }) {
@@ -569,7 +786,7 @@ export function MessageStream({
     </div>
   ) : null;
 
-  const renderAssistantEntry = (entry: AssistantEntry, accompanyUi: boolean) => {
+  const renderAssistantEntry = (entry: AssistantEntry, accompanyUi: boolean, spotlightKey: string | null) => {
     if (entry.kind === 'toolGroup') {
       return <ToolGroup items={entry.items} />;
     }
@@ -577,6 +794,16 @@ export function MessageStream({
       case 'agent':
         return <AgentNote item={entry} accompanyUi={accompanyUi} />;
       case 'ui':
+        if (!COLLAPSE_EXEMPT.has(entry.block.component)) {
+          return (
+            <CollapsibleUiBlock
+              entry={entry}
+              defaultExpanded={entry.key === spotlightKey}
+              threadId={threadId}
+              dispatchAction={dispatchAction}
+            />
+          );
+        }
         return (
           <div className="stream-ui-block" id={'conversation-task-' + entry.block.id} tabIndex={-1}>
             <ComponentRenderer block={entry.block} threadId={threadId} dispatchAction={dispatchAction} />
@@ -657,6 +884,14 @@ export function MessageStream({
             const turnHasRichUi = turn.entries.some(
               (entry) => entry.kind === 'ui' && !['Notice', 'MarkdownText'].includes(entry.block.component),
             );
+            // 过程卡收敛：回合内可折叠内容卡只有最后一张占据「结果展示位」默认展开，
+            // 更早的收敛为单行摘要；连续 ≥4 张同型折叠卡再并为一条组行。
+            const collapsibleUi = turn.entries.filter(
+              (entry): entry is UiEntry => entry.kind === 'ui' && !COLLAPSE_EXEMPT.has(entry.block.component),
+            );
+            const spotlightKey = collapsibleUi.length ? collapsibleUi[collapsibleUi.length - 1]!.key : null;
+            const collapsedKeys = new Set(collapsibleUi.filter((entry) => entry.key !== spotlightKey).map((entry) => entry.key));
+            const renderUnits = buildRenderUnits(turn.entries, collapsedKeys);
             return (
               <article className="turn-assistant" key={turn.key} data-stream-key={turn.key}>
                 <header className="turn-assistant-head">
@@ -667,11 +902,26 @@ export function MessageStream({
                   {time ? <time className="turn-time">{time}</time> : null}
                 </header>
                 <div className="turn-assistant-body">
-                  {turn.entries.map((entry) => (
-                    <div className={`turn-entry turn-entry-${entry.kind}`} key={entry.key} data-stream-key={entry.key}>
-                      {renderAssistantEntry(entry, turnHasRichUi)}
-                    </div>
-                  ))}
+                  {renderUnits.map((unit) => {
+                    if (unit.type === 'cardGroup') {
+                      return (
+                        <div className="turn-entry turn-entry-ui" key={unit.key} data-stream-key={unit.key}>
+                          <CollapsedCardGroup
+                            component={unit.component}
+                            entries={unit.entries}
+                            threadId={threadId}
+                            dispatchAction={dispatchAction}
+                          />
+                        </div>
+                      );
+                    }
+                    const entry = unit.entry;
+                    return (
+                      <div className={`turn-entry turn-entry-${entry.kind}`} key={entry.key} data-stream-key={entry.key}>
+                        {renderAssistantEntry(entry, turnHasRichUi, spotlightKey)}
+                      </div>
+                    );
+                  })}
                 </div>
               </article>
             );
