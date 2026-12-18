@@ -75,6 +75,24 @@ const excerpt = (value: unknown, length = 120): string | undefined => {
   return s.length > length ? `${s.slice(0, length - 1)}…` : s;
 };
 const firstSentence = (value: unknown, length = 180): string | undefined => excerpt(value, length);
+/**
+ * 机器格式摘录探测。证据的 sourceExcerpt 是逐字验证锚——HTML 原文摘录可直接读，
+ * 但 JSON API（如 UN Comtrade）的原文切片是 `"netWgt":32753184.0,"isNetWgtEstimated":false`
+ * 这类键值碎片，对客户是不可读的噪音。判定：以 {/[ 开头，或键值对 `"key":` 出现 2 次以上。
+ */
+export function machineishExcerpt(value: string): boolean {
+  const t = value.trim();
+  if (/^[{\[]/.test(t)) return true;
+  return (t.match(/"[^"\n]{1,40}"\s*:/g)?.length ?? 0) >= 2;
+}
+/**
+ * 阅读用摘录：机器格式原文切片视为没有摘录，让调用方回落到人话 claim。
+ * 验证价值已在服务端「已对照原文」环节兑现，纸面只留可读内容。
+ */
+export function readableExcerpt(value: string | undefined | null): string | undefined {
+  if (!value) return undefined;
+  return machineishExcerpt(value) ? undefined : value;
+}
 const strings = (value: unknown): string[] =>
   list(value)
     .map((item) => text(item))
@@ -529,7 +547,7 @@ export function buyerResearchBlocks(input: {
     return {
       title: text(row['sourceTitle']) ?? text(row['title']) ?? '买家来源证据',
       url: text(row['sourceUrl']) ?? text(row['url']) ?? null,
-      excerpt: text(rec(item)['sourceExcerpt']) ?? text(row['claim']) ?? text(row['excerpt']) ?? '',
+      excerpt: readableExcerpt(text(rec(item)['sourceExcerpt'])) ?? text(row['claim']) ?? text(row['excerpt']) ?? '',
       sourceType:
         line([
           row['evidenceType'] === 'PURCHASE_SIGNAL' ? '采购线索' : undefined,
@@ -820,7 +838,9 @@ export function buyerScopeReviewBlock(value: unknown): UiBlock | null {
       return {
         title: text(lead['legalName']) ?? '候选企业',
         url: text(evidence['sourceUrl']),
-        excerpt: [text(lead['buyerType']), reason, text(evidence['sourceExcerpt']) ?? text(evidence['claim'])].filter(Boolean).join(' · '),
+        excerpt: [text(lead['buyerType']), reason, readableExcerpt(text(evidence['sourceExcerpt'])) ?? text(evidence['claim'])]
+          .filter(Boolean)
+          .join(' · '),
         sourceType: '范围待复核',
       };
     }),
@@ -944,7 +964,7 @@ export function marketAnalysisBlocks(analysis: MarketAnalysis, evidence: MarketE
     evidence.map((item) => ({
       title: item.sourceTitle,
       url: item.sourceUrl,
-      excerpt: item.sourceExcerpt ?? item.claim,
+      excerpt: readableExcerpt(item.sourceExcerpt) ?? item.claim,
       sourceType: item.verifiedAt
         ? [
             item.countryCode,
@@ -1171,7 +1191,7 @@ export function leadTableBlock(leads: LeadCompany[], reviewRecords: WorkspaceRec
           ...lead.evidence.map((item) => ({
             title: item.sourceTitle,
             url: item.sourceUrl,
-            excerpt: item.sourceExcerpt ?? (quality['identity'] ? '搜索线索，须核对原文。' : item.claim),
+            excerpt: readableExcerpt(item.sourceExcerpt) ?? (quality['identity'] ? '搜索线索，须核对原文。' : item.claim),
           })),
         ].slice(0, 5),
         verifiedContacts: lead.contacts
