@@ -118,7 +118,7 @@ type AgentEvent =
 - `GET /api/v1/threads` / `GET /api/v1/threads/:id`（含事件历史，可回放渲染）
 - `POST /api/v1/threads/:id/messages` `{ content }` → 用户发消息，启动 agent run
 - `POST /api/v1/threads/:id/steer` `{ content }` → run 进行中插入指令（inbox）
-- `POST /api/v1/threads/:id/cancel` → 取消当前 run
+- `POST /api/v1/threads/:id/cancel` → 取消当前 run。取消语义保持诚实：同步工具的执行不可中断，run 处于 running 时首个未应答调用可能已在执行，其取消回执如实标注「可能已开始执行」（其余排队调用确言「未执行」）；此类写/外部操作随后实际完成时，结果照常回灌，并追加 system_announce 显式告知结果已生效（只读操作无外部副作用，不打扰）。deferred 工作流路径的取消是干净的——cancel 同步取消仍在等待的任务
 - `POST /api/v1/approvals/:id/decision` `{ decision: 'approved'|'rejected', edits? }`
 - `POST /api/v1/ui-actions` `{ blockId, threadId, action, payload? }`
 

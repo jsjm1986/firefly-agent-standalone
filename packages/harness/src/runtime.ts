@@ -365,18 +365,24 @@ export class AgentRuntime<C = unknown> {
         );
       }
 
-      // 2. 为尚未回填 tool_result 的未闭合 tool_call 补写取消回执，确保下一轮消息配对合法且不会重跑已取消工具
+      // 2. 为尚未回填 tool_result 的未闭合 tool_call 补写取消回执，确保下一轮消息配对合法且不会重跑已取消工具。
+      //    诚实性约束：run 处于 running 时，首个未应答调用可能正在执行（同步工具不可中断，执行循环按序处理未应答调用，
+      //    故在途者必为首个）——回执不得声称「未执行」，须如实说明结果可能生效并将回灌告知；其余调用尚未开始，可确言未执行。
       const events = await this.store.listEvents(threadId);
       const openTurn = findOpenTurn(reconstructMessagesWithCheckpoint(events).messages);
       if (openTurn) {
-        for (const call of openTurn.unanswered) {
+        const wasRunning = active.status === 'running';
+        for (const [index, call] of openTurn.unanswered.entries()) {
+          const possiblyInFlight = wasRunning && index === 0;
           await this.recordToolResult(threadId, active.id, call, {
             ok: false,
             content: toolResultContent({
               ok: false,
-              error: '用户已取消本次运行，该工具调用未继续执行。',
+              error: possiblyInFlight
+                ? '用户取消了本次运行。该操作在取消时已排在执行序列最前端、可能已开始执行；若实际完成，其结果仍然生效并会如实回灌告知，请留意核对。'
+                : '用户已取消本次运行，该工具调用未执行。',
             }),
-            summary: '已取消',
+            summary: possiblyInFlight ? '已取消（执行状态以回灌结果为准）' : '已取消',
           });
         }
       }
@@ -1005,6 +1011,19 @@ export class AgentRuntime<C = unknown> {
         content: toolResultContent({ ok: true, summary: result.summary, output: result.output }),
         summary: result.summary,
       });
+      // 诚实告知：用户在执行途中取消时，取消回执只能承诺「不再继续推进」，无法撤回已在执行的操作。
+      // 写/外部类操作完成后必须显式告知结果已生效，避免「已取消=未生效」的误导（BE-00 事故教训：
+      // 取消后副作用静默落库，用户被蒙在鼓里）。只读操作无外部副作用，不打扰。
+      const postRun = await this.store.getRun(run.id);
+      if (postRun && postRun.status === 'cancelled' && tool.riskLevel !== 'read') {
+        await this.appendAndEmit(thread, 'system_announce', {
+          announceId: this.generateId(),
+          dedupeKey: `cancel-inflight-completed:${call.id}`,
+          category: 'workflow',
+          title: '取消前已开始的操作已完成',
+          summary: `「${call.name}」在您取消前已开始执行，现已完成且结果已生效：${result.summary}。如需调整或撤销，请直接告知。`,
+        });
+      }
     }
 
     // UI 块逐块校验：非法块不入流、记 error 事件
