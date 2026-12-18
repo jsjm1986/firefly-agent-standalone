@@ -1323,6 +1323,8 @@ export function reconstructMessages(events: ThreadEvent[]): ChatMessage[] {
   // 缓冲的 user/steer 消息（携带事件 seq 用于水位判断）
   const bufferedUsers: Array<{ seq: number; message: ChatMessage }> = [];
   const openCallIds = new Set<string>();
+  // 已闭合 tool 消息在 messages 中的位置（toolCallId → index），用于重复回执的原位归一化
+  const closedToolPositions = new Map<string, number>();
 
   const atBoundary = (): boolean => openCallIds.size === 0;
 
@@ -1385,8 +1387,20 @@ export function reconstructMessages(events: ThreadEvent[]): ChatMessage[] {
         const toolCallId = event.payload['toolCallId'];
         const content = event.payload['content'];
         if (typeof toolCallId === 'string' && typeof content === 'string') {
-          messages.push({ role: 'tool', toolCallId, content });
-          openCallIds.delete(toolCallId);
+          if (openCallIds.has(toolCallId)) {
+            openCallIds.delete(toolCallId);
+            closedToolPositions.set(toolCallId, messages.length);
+            messages.push({ role: 'tool', toolCallId, content });
+          } else if (closedToolPositions.has(toolCallId)) {
+            // 同一 tool_call 的重复回执（典型场景：取消运行先补写了取消收据，后台僵尸执行
+            // 的真实结果随后又到）。位置保持首次写入处、内容以后到者为准——真实执行结果
+            // 比合成收据更接近事实；同时保证每个 tool_call_id 只有一条 tool 消息，
+            // 否则 DeepSeek/OpenAI 会以配对不合法拒掉整轮对话（HTTP 400）。
+            const index = closedToolPositions.get(toolCallId);
+            if (index !== undefined) messages[index] = { role: 'tool', toolCallId, content };
+          }
+          // 从未开启过的孤儿 tool_result（如压缩/截断误切工具链）：直接丢弃——
+          // 留着必然违反配对约束，供应商会拒绝整个请求。
         }
         flushAtBoundary();
         break;

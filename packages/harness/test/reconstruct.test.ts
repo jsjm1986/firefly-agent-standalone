@@ -61,6 +61,35 @@ describe('reconstructMessages 水位语义', () => {
     // 配对约束：assistant 之后必须紧跟两条 tool，然后才是 user
     expect(messages.map((m) => m.role)).toEqual(['user', 'assistant', 'tool', 'tool', 'user']);
   });
+
+  it('同一 tool_call 的重复回执只保留一条：位置不变、内容以后到真实结果为准', () => {
+    seq = 0;
+    // 真实事故场景：用户取消运行 → cancel() 补写取消收据(seq 在前)；
+    // 后台僵尸执行随后完成 → 写入真实结果。两条 tool_result 同一个 toolCallId。
+    const events = [
+      ev('user_message', { content: '勘探一下' }),
+      ev('agent_message', { content: '', inputWatermark: 1, toolCalls: [{ id: 'c1', name: 'explore', args: {} }] }),
+      ev('tool_result', { toolCallId: 'c1', content: '{"ok":false,"error":"用户已取消本次运行，该工具调用未继续执行。"}' }),
+      ev('tool_result', { toolCallId: 'c1', content: '{"ok":true,"summary":"第 3 轮勘探完成"}' }),
+      ev('user_message', { content: '我决定采用 KZ 方案' }),
+    ];
+    const messages = reconstructMessages(events);
+    const toolMessages = messages.filter((m) => m.role === 'tool');
+    // 配对合法：每个 tool_call_id 仅一条 tool 消息（否则 DeepSeek/OpenAI 拒答整轮）
+    expect(toolMessages).toHaveLength(1);
+    // 位置仍在 assistant 之后
+    expect(messages.map((m) => m.role)).toEqual(['user', 'assistant', 'tool', 'user']);
+    // 内容以后到的真实执行结果为准（比合成收据更接近事实）
+    expect(toolMessages[0]?.content).toContain('第 3 轮勘探完成');
+  });
+
+  it('从未开启过的孤儿 tool_result 直接丢弃，不污染配对', () => {
+    seq = 0;
+    // 压缩/截断误切工具链的极端场景：开路的 assistant 已不在活跃窗口内
+    const events = [ev('tool_result', { toolCallId: 'c-orphan', content: '{"ok":true}' }), ev('user_message', { content: '继续' })];
+    const messages = reconstructMessages(events);
+    expect(messages.map((m) => m.role)).toEqual(['user']);
+  });
 });
 
 describe('truncateAtTurnBoundary', () => {
