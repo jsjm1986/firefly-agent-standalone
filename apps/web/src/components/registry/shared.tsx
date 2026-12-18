@@ -208,9 +208,10 @@ function formatCell(value: unknown, kind: MiniColumnKind = 'text'): ReactNode {
         return value;
       }
     }
-    // ISO 日期/时刻：铅字不换行
-    if (/^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2})?/.test(value) && value.length <= 20) {
-      return <time className="rg-celltime">{value.slice(0, 16)}</time>;
+    // ISO 日期/时刻：铅字不换行。带毫秒/时区尾巴的全量 ISO（.812Z）也归一——
+    // 去掉 T 与尾巴截到分钟，否则 24 位原始串会在窄列里逐字符折行。
+    if (/^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2})?(\.\d+)?(Z|[+-]\d{2}:?\d{2})?)?\s*$/.test(value) && value.length <= 32) {
+      return <time className="rg-celltime">{value.replace('T', ' ').slice(0, 16)}</time>;
     }
     return value;
   }
