@@ -33,6 +33,7 @@ import {
   classifyInboundIntent,
   effectiveDailySendCap,
   inferOutreachLanguage,
+  detectLetterLanguage,
   inferReplyLanguage,
   isBuyerWorkHours,
   latestReplaceableDraftId,
@@ -1358,7 +1359,10 @@ async function runAutopilotCycleInner(
     )
       continue;
 
-    const targetLanguage = inboundAiCtx?.overrideLanguage ?? inferReplyLanguage(customer.countryCode);
+    // 语言链三级裁决（安全终审 Wave 2）：人工明确设置 > 买家实际来信检测 > 国码窄映射。
+    // 国码是注册地猜测，来信语言才是沟通事实——墨西哥买家西语来信不再收到英语回复。
+    const detectedLanguage = detectLetterLanguage(latestMsg.originalText ?? '');
+    const targetLanguage = inboundAiCtx?.overrideLanguage ?? detectedLanguage ?? inferReplyLanguage(customer.countryCode);
     const existingReplies = await repo.listReplyDrafts(p, conversation.id);
     let replyDraft = await reusableReply(repo, p, existingReplies, latestMsg, channel.id, targetLanguage);
 

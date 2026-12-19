@@ -322,3 +322,5 @@ export function assertOpportunityCreateEligible(checks: {
     throw notFound('客户档案');
   }
 }
+
+export { detectLetterLanguage, type LetterLanguage } from './letter-language.js';

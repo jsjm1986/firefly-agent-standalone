@@ -85,6 +85,7 @@ import {
   deriveFollowUpSchedule,
   directory,
   inferOutreachLanguage,
+  detectLetterLanguage,
   inferReplyLanguage,
   isAnboSpace,
   glassInsulatorArchiveScope,
@@ -2239,8 +2240,11 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
       const replyAiCtx = await buildOutreachReplyAiContext(repository, p, input.companyId, loaded.customer.id, input.product).catch(
         () => null,
       );
-      // 优先遵循人工或分国打法明确锁定的语种，否则回退窄映射（对齐既有语义）。
-      const targetLanguage = input.targetLanguage ?? replyAiCtx?.overrideLanguage ?? inferReplyLanguage(loaded.customer.countryCode ?? '');
+      // 语言链三级裁决（安全终审 Wave 2）：显式入参/人工设置 > 买家实际来信检测 > 国码窄映射。
+      const latestInbound = [...loaded.messages].reverse().find((m) => m.direction === 'INBOUND');
+      const detectedLanguage = latestInbound ? detectLetterLanguage(latestInbound.originalText ?? '') : null;
+      const targetLanguage =
+        input.targetLanguage ?? replyAiCtx?.overrideLanguage ?? detectedLanguage ?? inferReplyLanguage(loaded.customer.countryCode ?? '');
       const generated = await ctx.step('call-model', async () =>
         gateway.generateConversationReply({
           company: loaded.company,
