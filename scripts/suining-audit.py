@@ -81,6 +81,13 @@ def compose_product_claim(p, param_labels):
     params = params[:8]
     if params:
         parts.append('，'.join(f'{k}:{v}' for k, v in params))
+    extra_langs = []
+    for k, tag in [('ru', '俄'), ('es', '西'), ('ar', '阿')]:
+        v = (p.get('name') or {}).get(k)
+        if v and v != name and v != en:
+            extra_langs.append(tag + ':' + v)
+    if extra_langs:
+        parts.append('；'.join(extra_langs))
     aliases = [a for a in (p.get('aliases') or []) if a and a != name and a != model and a not in name and (not model or a not in model)][:3]
     if aliases:
         parts.append('别名：' + '、'.join(aliases))
@@ -210,6 +217,49 @@ def main():
         prog = progress.get(c['id'], {})
         check(bool(prog.get('tenantId')), f'{ctx} 进度缺失 tenantId')
         check(bool(prog.get('email')) and bool(prog.get('password')), f'{ctx} 进度凭证不完整')
+
+    # ⑦ 产品图片资产逐户对撞：文件存在且非重复 sha256 的引用应全数入库
+    import hashlib, os
+    asset_rows = list(rows(sql(
+        'select t.name, count(*)::text from content_assets ca join tenants t on t.id=ca.tenant_id '
+        "where t.created_at > '2026-12-19 16:00' group by t.name")))
+    assets_by_tenant = {n.strip(): int(c.strip()) for n, c in asset_rows}
+    SRC_ROOT = '/Users/a1234/Downloads/遂宁制造平台/public'
+    for c in data['companies']:
+        name = c['name']
+        ctx = f'[{name[:14]}]'
+        seen_sha = set()
+        expected_assets = 0
+        for p in prods_by_company.get(c['id'], []):
+            for im in (p.get('images') or []):
+                fp = os.path.join(SRC_ROOT, im['file'])
+                if not os.path.exists(fp):
+                    continue
+                sha = hashlib.sha256(open(fp, 'rb').read()).hexdigest()
+                if sha in seen_sha:
+                    continue
+                seen_sha.add(sha)
+                expected_assets += 1
+        check(assets_by_tenant.get(name, 0) == expected_assets,
+              f'{ctx} 图片资产 {assets_by_tenant.get(name, 0)}≠期望 {expected_assets}')
+
+    # ⑧ 证据文档逐户对撞：evidenceFacts 全数入 corpus
+    srcdoc_rows = list(rows(sql(
+        'select t.name, count(*)::text from source_documents sd join tenants t on t.id=sd.tenant_id '
+        "where t.created_at > '2026-12-19 16:00' group by t.name")))
+    srcdocs_by_tenant = {n.strip(): int(c.strip()) for n, c in srcdoc_rows}
+    chunk_rows = list(rows(sql(
+        'select t.name, count(*)::text from source_chunks sc join tenants t on t.id=sc.tenant_id '
+        "where t.created_at > '2026-12-19 16:00' group by t.name")))
+    chunks_by_tenant = {n.strip(): int(c.strip()) for n, c in chunk_rows}
+    for c in data['companies']:
+        name = c['name']
+        ctx = f'[{name[:14]}]'
+        expected_docs = len([f for f in (c.get('evidenceFacts') or []) if str(f.get('value') or '').strip()])
+        check(srcdocs_by_tenant.get(name, 0) == expected_docs,
+              f'{ctx} 证据文档 {srcdocs_by_tenant.get(name, 0)}≠evidenceFacts {expected_docs}')
+        check(chunks_by_tenant.get(name, 0) == expected_docs,
+              f'{ctx} 证据分块 {chunks_by_tenant.get(name, 0)}≠{expected_docs}')
 
     # 全局： OWNER 邮箱与身份表对齐（双向非空）
     for u_email, a_email in identity_rows:

@@ -149,6 +149,14 @@ function composeProductClaim(p) {
   // note 字段实证全为内部注解（specifications-to-confirm/spindle-bore-not-bar-capacity 等小写连字标记），
   // 非产品内容——仅当含大写或中文等自然语言特征才入事实（本数据集命中率为零，防御未来数据）。
   // 别名进事实：询盘匹配的命中面——买家用的往往是别名而非正名；滤掉与正名重复的
+  // 俄/西/阿三语品名——目标市场买家母语触达素材；与 zh/en 重复的转写不赘
+  const extraLangs = [['ru', '俄'], ['es', '西'], ['ar', '阿']]
+    .map(([k, tag]) => {
+      const v = p.name?.[k];
+      return v && v !== name && v !== en ? `${tag}:${v}` : null;
+    })
+    .filter(Boolean);
+  if (extraLangs.length) parts.push(extraLangs.join('；'));
   // 别名 679 条中 665 条系正名/型号重复——只保留信息增量（非子串非全等的独立表述）
   const aliases = (p.aliases ?? [])
     .filter((a) => a && a !== name && a !== model && !name.includes(a) && !(model && model.includes(a)))
@@ -199,6 +207,129 @@ async function enrich(client, tenantId, company, prods) {
   return count;
 }
 
+
+// --import-sources 模式：evidenceFacts 证据事实灌入 source_documents 证据 corpus。
+// 架构语义：原始网页抓取是「证据」不是「蒸馏事实」——corpus 正是为原始证据设计的，
+// source_url 溯源链完整；蒸馏后的干净事实在 claims，两者分层各归其位。
+if (args['import-sources'] === 'true') {
+  const { createHash, randomUUID: uuid } = await import('node:crypto');
+  let inserted = 0;
+  const errors = [];
+  for (const c of data.companies) {
+    const tenantId = progress[c.id]?.tenantId;
+    if (!tenantId) continue;
+    const facts = c.evidenceFacts ?? [];
+    if (!facts.length) continue;
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query("SELECT set_config('app.tenant_id',$1,true)", [tenantId]);
+      const { rows: compRows } = await client.query('SELECT id FROM companies WHERE tenant_id=$1 ORDER BY created_at LIMIT 1', [tenantId]);
+      const companyId = compRows[0]?.id;
+      const { rows: ownerRows } = await client.query("SELECT id FROM users WHERE tenant_id=$1 AND role='OWNER' ORDER BY created_at LIMIT 1", [tenantId]);
+      const ownerId = ownerRows[0]?.id;
+      if (!companyId || !ownerId) throw new Error('企业或 OWNER 缺失');
+      for (const f of facts) {
+        const value = String(f.value ?? '').trim();
+        if (!value) continue;
+        const sha256 = createHash('sha256').update(value).digest('hex');
+        const { rows: exist } = await client.query('SELECT id FROM source_documents WHERE tenant_id=$1 AND company_id=$2 AND sha256=$3', [tenantId, companyId, sha256]);
+        if (exist.length) continue;
+        const docId = uuid();
+        await client.query(
+          "INSERT INTO source_documents(id,tenant_id,company_id,kind,title,source_url,mime_type,sha256,extracted_text,status,created_by) VALUES($1,$2,$3,'website-evidence',$4,$5,'text/plain',$6,$7,'READY',$8)",
+          [docId, tenantId, companyId, `${f.label ?? '官网证据'}（遂宁平台汇编）`, f.url || null, sha256, value, ownerId],
+        );
+        await client.query(
+          'INSERT INTO source_chunks(tenant_id,company_id,source_id,ordinal,content,token_estimate) VALUES($1,$2,$3,0,$4,$5)',
+          [tenantId, companyId, docId, value, Math.ceil(value.length / 2)],
+        );
+        inserted++;
+      }
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      errors.push({ company: c.name, error: String(error).slice(0, 150) });
+    } finally {
+      client.release();
+    }
+  }
+  console.log(`证据 corpus 导入: ${inserted} 份文档 | 失败 ${errors.length}`);
+  if (errors.length) console.log(JSON.stringify(errors.slice(0, 4), null, 1));
+  await pool.end();
+  process.exit(0);
+}
+
+// --import-assets 模式：产品图片灌入 content_assets 素材体系。// --import-assets 模式：产品图片灌入 content_assets 素材体系。
+// 版权判断如实记录：图片均企业官网公开发布（imageStatus=published-source），
+// 租户即企业自身——企业用自产公开图做自家出海物料，权属链天然成立；
+// description 承载产品关联与来源归属（素材表无产品 FK，文本关联是本体系的既有语义）。
+if (args['import-assets'] === 'true') {
+  const { createHash, randomUUID: uuid } = await import('node:crypto');
+  const { copyFile } = await import('node:fs/promises');
+  const { extname } = await import('node:path');
+  const SRC_ROOT = args['media-root'] ?? '/Users/a1234/Downloads/遂宁制造平台/public';
+  const UPLOAD_DIR = args['upload-dir'];
+  if (!UPLOAD_DIR) {
+    console.error('需要 --upload-dir（生产 .local/uploads 绝对路径）');
+    process.exit(1);
+  }
+  const MIME = { '.webp': 'image/webp', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png' };
+  let inserted = 0, missing = 0, dupes = 0, noTenant = 0;
+  const errors = [];
+  for (const c of data.companies) {
+    const tenantId = progress[c.id]?.tenantId;
+    if (!tenantId) continue;
+    const prods = prodByCompany.get(c.id) ?? [];
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query("SELECT set_config('app.tenant_id',$1,true)", [tenantId]);
+      const { rows: compRows } = await client.query('SELECT id FROM companies WHERE tenant_id=$1 ORDER BY created_at LIMIT 1', [tenantId]);
+      const companyId = compRows[0]?.id;
+      const { rows: ownerRows } = await client.query("SELECT id FROM users WHERE tenant_id=$1 AND role='OWNER' ORDER BY created_at LIMIT 1", [tenantId]);
+      const ownerId = ownerRows[0]?.id;
+      if (!companyId || !ownerId) throw new Error('企业或 OWNER 缺失');
+      for (const p of prods) {
+        const zh = p.name?.zh ?? '';
+        for (const [idx, im] of (p.images ?? []).entries()) {
+          const srcPath = `${SRC_ROOT}/${im.file}`;
+          const ext = extname(im.file).toLowerCase();
+          if (!MIME[ext] || !existsSync(srcPath)) {
+            missing++;
+            continue;
+          }
+          const buf = readFileSync(srcPath);
+          const sha256 = createHash('sha256').update(buf).digest('hex');
+          // 同 sha256 唯一约束幂等——重复图或多轮重跑不产生重复行
+          const { rows: exist } = await client.query('SELECT id FROM content_assets WHERE tenant_id=$1 AND company_id=$2 AND sha256=$3', [tenantId, companyId, sha256]);
+          if (exist.length) {
+            dupes++;
+            continue;
+          }
+          const key = `${uuid()}${ext}`;
+          await copyFile(srcPath, `${UPLOAD_DIR}/${key}`);
+          const desc = [`产品图片：${zh}`, im.source ? `来源：${im.source}` : null, '权属：企业官网公开发布，平台代开户预置供企业出海物料使用'].filter(Boolean).join('；');
+          await client.query(
+            "INSERT INTO content_assets(id,tenant_id,company_id,type,original_name,mime_type,storage_key,sha256,size_bytes,description,rights_confirmed,public_approved,created_by) VALUES($1,$2,$3,'IMAGE',$4,$5,$6,$7,$8,$9,true,true,$10)",
+            [uuid(), tenantId, companyId, `${zh}${idx ? `-${idx + 1}` : ''}${ext}`, MIME[ext], key, sha256, buf.length, desc, ownerId],
+          );
+          inserted++;
+        }
+      }
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      errors.push({ company: c.name, error: String(error).slice(0, 150) });
+    } finally {
+      client.release();
+    }
+  }
+  console.log(`图片导入: ${inserted} 张入库 | 文件缺失 ${missing} | 去重跳过 ${dupes} | 失败 ${errors.length}`);
+  if (errors.length) console.log(JSON.stringify(errors.slice(0, 4), null, 1));
+  await pool.end();
+  process.exit(0);
+}
 
 // --repair 模式：已开户租户的内容重建——哈希键污染事实重组成中文标签、英文品牌 display_name 归位。
 // 逐租户事务：删 CORE_PRODUCT 重插（id 无下游引用，已核查 claim_approvals 零引用）+display_name 归位。
