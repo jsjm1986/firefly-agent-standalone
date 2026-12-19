@@ -301,7 +301,7 @@ export class OpenAiModelGateway implements ModelGateway {
       '请同时输出中英文企业摘要，并明确 knowledgeGaps、弱项和禁用承诺。',
       'evidenceSourceId 只能使用输入中真实存在的 source id，evidenceExcerpt 引用支持该事实的原文片段。没有证据时返回 null。',
       '仅用 CORE_PRODUCT 记录有独立供应依据的主营产品或服务。随产品提供的售后、安装、培训等写入 SUPPORT_SCOPE，并归属对应产品，未明确独立出售时不得另列为核心产品。用 APPLICATION 单独记录明确的正向用途。排除场景、客户要求分条记录为 LIMITATION、CUSTOMER_REQUIREMENT。CERTIFICATION 仅限可核对的已有认证。缺少证书、参数或案例只写入 knowledgeGaps。',
-      '未获公开授权的案例、客户身份、受限条款和禁止承诺均标记 sensitive。通用行业用途与具体参数分开，普通应用场景无需标记敏感。请逐条标注与 CORE_PRODUCT 完全相同的适用产品名称 product，企业通用事实填 null。factKey 使用稳定的事实主题，证书以证书类型和适用范围命名，勿把本次取值或有效期写进键。expiresOn 写证据明确的失效日期 YYYY-MM-DD。',
+      '未获公开授权的案例、客户身份、受限条款和禁止承诺均标记 sensitive。通用行业用途与具体参数分开，普通应用场景无需标记敏感。请逐条标注与 CORE_PRODUCT 完全相同的适用产品名称 product，企业通用事实填 null。product 归因纪律：事实明确指向某具体型号时，product 必须逐字使用该型号在资料中的完整名称（含「类/型/器」等字，不得缩写为品类泛称）；仅当事实确实横跨整个品类时才写品类名；企业在对话中按型号作答的用途，product 优先取该型号全称。factKey 使用稳定的事实主题，证书以证书类型和适用范围命名，勿把本次取值或有效期写进键。expiresOn 写证据明确的失效日期 YYYY-MM-DD。',
     ].join('\n');
     const sourceBundle = input.sources.map((source) => ({
       id: source.id,

@@ -704,6 +704,14 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
   );
 
   const profileReady = Boolean(brief?.products.some((p) => p.ready));
+  const confirmedProductCount = brief?.products.filter((p) => p.confirmed).length ?? 0;
+  // 产品已确认但无一就绪：缺的不是资料而是用途出处。此时再引导「先上传资料」是误导——
+  // 正确动作是补应用场景对话（企业级用途事实一句话即可覆盖全部产品）。
+  const productsAwaitingUse = !profileReady && confirmedProductCount > 0;
+  const gapClosingPrompt =
+    guide?.action?.kind === 'draft' && guide.action.text
+      ? guide.action.text
+      : '请检查本方企业画像缺少什么产品或用途信息，每次只问我一个最重要的问题。';
   const selectedMarketCount = Math.max(
     brief?.markets.filter((m) => m.selected).length ?? 0,
     brief?.marketPortfolio?.activeCount ?? 0,
@@ -719,9 +727,12 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
   const stageSuggestions: ComposerSuggestion[] = (() => {
     if (!selectedCompany || !profileReady) {
       return [
+        ...(productsAwaitingUse ? [{ label: '补齐产品用途', prompt: gapClosingPrompt }] : []),
         ...(brief?.pendingCount ? [{ label: '一键确认企业资料', prompt: '帮我一键确认企业资料' }] : []),
         { label: '查看企业资料进度', prompt: '下一步怎么走' },
-        { label: '读取企业官网', prompt: '请读取我们的官网，整理产品和应用场景。官网地址是 ', prefill: true },
+        ...(productsAwaitingUse
+          ? []
+          : [{ label: '读取企业官网', prompt: '请读取我们的官网，整理产品和应用场景。官网地址是 ', prefill: true }]),
         { label: '导入已有客户', prompt: '请先预览我的已有客户名单：\n', prefill: true },
       ];
     }
@@ -789,10 +800,14 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
             ? '上传企业资料，开始建立企业画像'
             : profileReady
               ? `${companyName || '企业'}画像已就绪，下一步可以选择市场或跟进客户`
-              : `先上传${companyName || '企业'}的资料，整理产品与目标客户`,
+              : productsAwaitingUse
+                ? `${companyName || '企业'}的 ${confirmedProductCount} 款主营产品已就位，补齐用途即可匹配买家`
+                : `先上传${companyName || '企业'}的资料，整理产品与目标客户`,
           subtitle: profileReady
             ? '无需外贸经验，也不用切换页面。点下方任一项，或直接在底部打字吩咐。'
-            : '上传产品手册、服务介绍或 ZIP 压缩包。资料不全时，助手会提问，你也可以下次补充。确认画像和目标市场后，再开始匹配买家。',
+            : productsAwaitingUse
+              ? '产品与规格已从资料整理确认。买家匹配还需要知道产品用在哪些场景——回答助手几个问题即可，无需重新上传资料。'
+              : '上传产品手册、服务介绍或 ZIP 压缩包。资料不全时，助手会提问，你也可以下次补充。确认画像和目标市场后，再开始匹配买家。',
           inlineTextUpload:
             canWrite && (!selectedCompany || !profileReady)
               ? {
@@ -807,9 +822,11 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
               label: '企业画像',
               detail: profileReady
                 ? `已确认 ${brief?.products.filter((p) => p.ready).length ?? 0} 款主营产品`
-                : brief?.pendingCount
-                  ? `${brief.pendingCount} 条信息待一键确认`
-                  : '上传产品目录或介绍',
+                : productsAwaitingUse
+                  ? `已确认 ${confirmedProductCount} 款产品，待补应用场景`
+                  : brief?.pendingCount
+                    ? `${brief.pendingCount} 条信息待一键确认`
+                    : '上传产品目录或介绍',
               status: profileReady ? 'done' : 'active',
             },
             {
@@ -848,12 +865,19 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
             ? []
             : !selectedCompany || !profileReady
               ? [
-                  {
-                    tag: '第一步',
-                    title: '上传企业资料包或产品手册',
-                    detail: '支持 PDF、Word、Excel、图片或整个资料夹 ZIP，自动梳理产品与用途',
-                    onSelect: () => composerControls.current?.openAttachment(),
-                  },
+                  productsAwaitingUse
+                    ? {
+                        tag: '第一步',
+                        title: '回答几个问题，补齐产品用途',
+                        detail: '助手每次只问一个最关键的问题，一两句话即可答完，无需重新上传资料',
+                        onSelect: () => handlePrompt(gapClosingPrompt, true),
+                      }
+                    : {
+                        tag: '第一步',
+                        title: '上传企业资料包或产品手册',
+                        detail: '支持 PDF、Word、Excel、图片或整个资料夹 ZIP，自动梳理产品与用途',
+                        onSelect: () => composerControls.current?.openAttachment(),
+                      },
                   ...(brief?.pendingCount
                     ? [
                         {

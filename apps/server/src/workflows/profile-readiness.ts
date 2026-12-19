@@ -31,7 +31,7 @@ function statesUse(text: string) {
 }
 
 export const isUseFact = (claim: Claim) =>
-  /^(?:product|service|technical|intended|industry|target|typical|main|primary|core|downstream)?(?:applications?|applicationscenarios?|uses?|usage|usecases?|applicability|applicationscope|applicationfield|applicationscene|scenarios?)$|^technicalscope$|^(?:产品|服务|主要|典型|适用|核心|行业|目标|下游)?(?:用途|应用|应用场景|应用领域|应用范围|应用行业|应用方向|技术范围|使用场景|使用领域|适用领域|场景|典型应用|适用对象与场景)$/.test(
+  /^(?:product|service|technical|intended|industry|target|typical|main|primary|core|downstream)?(?:applications?|applicationscenarios?|uses?|usage|usecases?|applicability|applicationscope|applicationfield|applicationscene|scenarios?|applicationmarkets?)$|^technicalscope$|^(?:产品|服务|主要|典型|适用|核心|行业|目标|下游)?(?:用途|应用|应用场景|应用领域|应用范围|应用行业|应用方向|应用市场|应用场合|应用对象|主要应用|下游应用|终端应用|技术范围|使用场景|使用领域|使用范围|适用领域|适用场景|适用范围|场景|典型应用|适用对象与场景)$/.test(
     category(claim),
   ) &&
   statesUse(claim.claimText) &&
@@ -64,6 +64,10 @@ export function profileProducts(facts: Claim[], profile?: ProfileVersion): strin
 export const hasFactSource = (claim: Claim) => Boolean(claim.evidenceSourceId && claim.evidenceExcerpt?.trim());
 
 const GENERIC_PRODUCT_LABEL = /^(?:通用|企业通用|全系列|全部产品|主营产品|公司产品|all|general|company[-_\s]?wide)$/i;
+
+// 中文品类词的通用名词尾：热敏电阻「器」/排刀「机」/传感「器」/检测「设备」等。
+// 仅用于品类归集比较，不改写任何存储文本。
+const GENERIC_NOUN_SUFFIX = /(?:设备|装置|系统|器|机|仪)+$/u;
 
 function isCompanyLevelFact(claim: Claim): boolean {
   const prod = claim.product?.trim();
@@ -115,7 +119,17 @@ export function useFactsForProduct(facts: Claim[], product: string): Claim[] {
     const claimProductKey = normalizedFactText(claim.product!);
     // 如用途主张标在品类总称（如「钢化玻璃绝缘子」），而主营产品拆成具体型号（如「钢化玻璃绝缘子 U120B」），
     // 且总称本身并非另一条独立主营产品时，视为该子型号的有效用途。
-    return claimProductKey.length >= 2 && key.startsWith(claimProductKey) && !coreProductKeys.has(claimProductKey);
+    if (claimProductKey.length >= 2 && key.startsWith(claimProductKey) && !coreProductKeys.has(claimProductKey)) return true;
+    // 中文产品名更多以品类词收尾而非开头（「MZ21型过流保护类热敏电阻器」属品类「热敏电阻」），
+    // 且品类词常带「器/机/设备」等通用名词后缀。两侧剥除后缀后做词尾归集——
+    // 温度传感器/热敏电阻器 得以归入 传感器/热敏电阻 的品类用途主张。
+    // 词尾归集门槛高于前缀（原词≥3 字），防止「电阻」类超短泛称过度归并。
+    if (claimProductKey.length >= 3 && !coreProductKeys.has(claimProductKey)) {
+      const strippedKey = key.replace(GENERIC_NOUN_SUFFIX, '');
+      const strippedClaimKey = claimProductKey.replace(GENERIC_NOUN_SUFFIX, '');
+      if (strippedClaimKey.length >= 2 && (key.endsWith(claimProductKey) || strippedKey.endsWith(strippedClaimKey))) return true;
+    }
+    return false;
   });
 }
 

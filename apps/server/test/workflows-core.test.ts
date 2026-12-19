@@ -196,6 +196,95 @@ describe('跨行业的产品和买家范围', () => {
     expect(profileReadiness([pump, compressor, compressorOnlyUse], '循环泵')).toMatchObject({ hasProduct: true, hasUse: false });
   });
 
+  // 实证来源：遂宁批次 dev 端到端——真实模型把企业级用途归为「应用市场」，
+  // 词表缺该变体导致企业确认后不计数，一字补齐全产品一轮就绪。
+  it('中文类目变体（应用市场/适用场景等）的用途主张同样计入就绪度', () => {
+    const product = {
+      id: 'v1',
+      category: 'CORE_PRODUCT',
+      product: 'MZ21型过流保护类热敏电阻器',
+      claimText: '供应MZ21型过流保护类热敏电阻器',
+      evidenceSourceId: 'src-1',
+      evidenceExcerpt: '供应MZ21型过流保护类热敏电阻器',
+    } as Claim;
+    for (const cat of ['应用市场', '适用场景', '下游应用', '使用范围', 'APPLICATION_MARKET']) {
+      const use = {
+        id: 'v2',
+        category: cat,
+        product: null,
+        claimText: '产品广泛应用于新能源汽车、智能家电、通讯、照明及电源等领域',
+        evidenceSourceId: 'src-1',
+        evidenceExcerpt: '产品广泛应用于新能源汽车、智能家电、通讯、照明及电源等领域',
+      } as unknown as Claim;
+      expect(profileReadiness([product, use], 'MZ21型过流保护类热敏电阻器'), cat).toMatchObject({ hasProduct: true, hasUse: true });
+    }
+    // 反例：非用途类目不得混入——「目标市场」是市场事实不是用途事实
+    const market = {
+      id: 'v3',
+      category: '目标市场',
+      product: null,
+      claimText: '产品广泛应用于新能源汽车、智能家电、通讯、照明及电源等领域',
+      evidenceSourceId: 'src-1',
+      evidenceExcerpt: '产品广泛应用于新能源汽车等领域',
+    } as unknown as Claim;
+    expect(profileReadiness([product, market], 'MZ21型过流保护类热敏电阻器').hasUse).toBe(false);
+  });
+
+  // 实证来源：中文产品名以品类词收尾是常态（XX热敏电阻器），
+  // 仅前缀归集会漏掉整条后缀式命名线；词尾归集须防超短泛称过度匹配。
+  it('后缀式品类用途主张覆盖具体型号，且不串扰异类、不放行超短泛称', () => {
+    const mz21 = {
+      id: 's1',
+      category: 'CORE_PRODUCT',
+      product: 'MZ21型过流保护类热敏电阻器',
+      claimText: '供应MZ21型过流保护类热敏电阻器',
+      evidenceSourceId: 'src-1',
+      evidenceExcerpt: '供应MZ21型过流保护类热敏电阻器',
+    } as Claim;
+    const ntc = {
+      id: 's2',
+      category: 'CORE_PRODUCT',
+      product: '负温度系数热敏电阻',
+      claimText: '供应负温度系数热敏电阻',
+      evidenceSourceId: 'src-1',
+      evidenceExcerpt: '供应负温度系数热敏电阻',
+    } as Claim;
+    const capacitor = {
+      id: 's3',
+      category: 'CORE_PRODUCT',
+      product: '陶瓷贴片电容',
+      claimText: '供应陶瓷贴片电容',
+      evidenceSourceId: 'src-1',
+      evidenceExcerpt: '供应陶瓷贴片电容',
+    } as Claim;
+    const familyUse = {
+      id: 's4',
+      category: 'APPLICATION',
+      product: '热敏电阻',
+      claimText: '热敏电阻主要用于开关电源、充电器和电机控制器的过流保护',
+      evidenceSourceId: 'src-1',
+      evidenceExcerpt: '热敏电阻主要用于开关电源的过流保护',
+    } as unknown as Claim;
+    // 品类词收尾（含「器」后缀）与直接词尾两种形态都归集
+    expect(profileReadiness([mz21, ntc, capacitor, familyUse], 'MZ21型过流保护类热敏电阻器')).toMatchObject({ hasUse: true });
+    expect(profileReadiness([mz21, ntc, capacitor, familyUse], '负温度系数热敏电阻')).toMatchObject({ hasUse: true });
+    // 异类不串扰
+    expect(profileReadiness([mz21, ntc, capacitor, familyUse], '陶瓷贴片电容')).toMatchObject({ hasUse: false });
+    // 超短泛称（电阻，2 字）不做词尾归集，防过度匹配
+    const shortUse = { ...familyUse, id: 's5', product: '电阻' } as Claim;
+    expect(profileReadiness([mz21, ntc, capacitor, shortUse], 'MZ21型过流保护类热敏电阻器').hasUse).toBe(false);
+    // 品类本身是独立主营产品时，仍按原守卫不作品类归集
+    const familyProduct = {
+      id: 's6',
+      category: 'CORE_PRODUCT',
+      product: '热敏电阻',
+      claimText: '供应热敏电阻',
+      evidenceSourceId: 'src-1',
+      evidenceExcerpt: '供应热敏电阻',
+    } as Claim;
+    expect(profileReadiness([mz21, ntc, capacitor, familyProduct, familyUse], 'MZ21型过流保护类热敏电阻器').hasUse).toBe(false);
+  });
+
   it('审批前以本方核准原名拆出用途，不合并不同产品', () => {
     const names = ['软件本地化服务', '技术写作'];
     const input = { product: '软件本地化服务：用户界面翻译', countries: ['DE'], applications: ['语言测试'] };
