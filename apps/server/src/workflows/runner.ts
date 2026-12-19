@@ -20,6 +20,16 @@ export type WorkflowProgressEvent = {
   detail?: string;
   at: string;
 };
+/** 任务分解单步投影（BE-09 深化）：durable 引擎原生透出，memory 执行器由完成序列合成。 */
+export type WorkflowRunStep = {
+  seq: number;
+  name: string;
+  status: 'completed' | 'failed' | 'running' | 'pending';
+  attempts: number;
+  error: string | null;
+  internal?: boolean;
+};
+
 export type WorkflowRunSnapshot = {
   runId: string;
   workflow: string;
@@ -30,6 +40,7 @@ export type WorkflowRunSnapshot = {
   error: string | null;
   currentStep: string | null;
   completedSteps: string[];
+  steps?: WorkflowRunStep[];
   createdAt: string;
   updatedAt: string;
 };
@@ -105,6 +116,14 @@ export class DurableWorkflowRunner implements WorkflowRunner {
       error: row.error ?? null,
       currentStep: row.currentStep ?? null,
       completedSteps: row.completedSteps,
+      steps: (row.steps ?? []).map((st) => ({
+        seq: st.seq,
+        name: st.name,
+        status: st.status === 'completed' ? 'completed' : st.status === 'failed' ? 'failed' : 'running',
+        attempts: st.attempts,
+        error: st.error ?? null,
+        internal: st.internal,
+      })),
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
     };
@@ -380,7 +399,16 @@ export class MemoryWorkflowRunner implements WorkflowRunner {
     const record = this.runs.get(runId);
     if (!record) throw new Error('工作流运行不存在');
     const { checkpoints: _checkpoints, signals: _signals, waiter: _waiter, ...snapshot } = record;
-    return { ...snapshot, completedSteps: [...record.completedSteps] };
+    // memory 执行器无逐步落库——由完成序列合成步骤分解投影（仅 completed 状态可见）。
+    const steps = record.completedBySequence.map((step, i) => ({
+      seq: i + 1,
+      name: step.name,
+      status: 'completed' as const,
+      attempts: 1,
+      error: null,
+      ...(step.name.startsWith('__durable:') ? { internal: true } : {}),
+    }));
+    return { ...snapshot, completedSteps: [...record.completedSteps], steps };
   }
 
   async readCheckpoint(runId: string, name: string): Promise<unknown> {

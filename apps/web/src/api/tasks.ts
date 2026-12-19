@@ -16,15 +16,33 @@ export type TaskItem = {
   updatedAt: string;
   cancellable: boolean;
   retryable: boolean;
+  deadLetter?: boolean;
 };
 
 export type TaskList = {
   tasks: TaskItem[];
-  counts: { active: number; failed: number; total: number };
+  counts: { active: number; failed: number; deadLetter?: number; total: number };
 };
 
 export function fetchTasks(limit = 50): Promise<TaskList> {
   return apiRequest<TaskList>(`/tasks?limit=${limit}`);
+}
+
+export type TaskStep = {
+  seq: number;
+  name: string;
+  status: 'completed' | 'failed' | 'running' | 'pending';
+  attempts: number;
+  error: string | null;
+};
+
+export type TaskDetail = TaskItem & {
+  currentStep: string | null;
+  steps: TaskStep[];
+};
+
+export function fetchTaskDetail(runId: string): Promise<TaskDetail> {
+  return apiRequest<TaskDetail>(`/tasks/${encodeURIComponent(runId)}`);
 }
 
 export function cancelTask(runId: string): Promise<{ runId: string; status: string; alreadyTerminal: boolean; message: string }> {

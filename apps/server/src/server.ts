@@ -104,6 +104,7 @@ import { registerCompanyMemoryRoutes } from './routes/company-memory.js';
 import { registerProductSpecRoutes } from './routes/product-specs.js';
 import { registerAiDossierRoutes } from './routes/ai-dossiers.js';
 import { createMemoryDataSourceHealthStore, createPostgresDataSourceHealthStore } from './workflows/data-source-probes.js';
+import { startFailureEscalation } from './workflows/escalation.js';
 import { flushMemoryFromEvents, formatCompanyMemoryForPrompt, getCompanyMemory } from './workflows/company-memory.js';
 import { formatProductSpecsForAiPrompt, listProductAiSpecs } from './workflows/product-ai-spec.js';
 import { formatCompanyAiProfileCompact, getCompanyAiProfile } from './workflows/company-ai-profile.js';
@@ -1036,6 +1037,12 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
   const unsubscribeResume = workflowRunner.onEvent((event) => {
     if (['run.completed', 'run.failed', 'run.cancelled'].includes(event.type)) resume();
   });
+  // BE-09 escalation：无对话归属的后台任务失败升级为主对话告警（有 threadId 的由完成回灌覆盖）。
+  const unsubscribeEscalation = startFailureEscalation({
+    runner: workflowRunner,
+    ...(announceDeps ? { announce: announceDeps } : {}),
+    onLog: (msg) => app.log.info(msg),
+  });
   const stopAutopilotWatchdog =
     pool && durableEngine && env.NODE_ENV !== 'test'
       ? startAutopilotWatchdog({
@@ -1051,6 +1058,7 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
     clearInterval(resumeTimer);
     clearInterval(watchdogTimer);
     unsubscribeResume();
+    unsubscribeEscalation();
     await workflowUiBinder.stop();
     await workflowRunner.stop?.();
     await initialRecovery;
