@@ -155,6 +155,7 @@ export function WorkflowProgressBlock(props: {
         />
       </div>
       <div className="rg-workflow-meta">
+        {props.runId ? <span className="rg-workflow-runid">任务 {props.runId.slice(0, 8)}</span> : null}
         {props.currentStep && active ? <span>当前步骤：{props.currentStep}</span> : null}
         {doneCount > 0 ? <span>已完成 {doneCount} 个步骤</span> : null}
         {props.detail ? <span className="rg-workflow-detail">{props.detail}</span> : null}

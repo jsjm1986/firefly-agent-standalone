@@ -197,8 +197,12 @@ describe('通用组件冒烟', () => {
       status: 'running',
       currentStep: '拉取数据',
       detail: '正在比对',
+      runId: 'dc1765a8-dda0-4488-82c2-15f3f8521ad3',
     });
     expect(textOf(wf.container)).toContain('市场研究');
+    // FE-01④ 任务号上屏：短号（前 8 位）可见，与中央任务列表/文本引用对照
+    expect(textOf(wf.container)).toContain('任务 dc1765a8');
+    expect(textOf(wf.container)).not.toContain('dda0');
     await wf.unmount();
 
     const approval = await renderBlock('ApprovalCard', {

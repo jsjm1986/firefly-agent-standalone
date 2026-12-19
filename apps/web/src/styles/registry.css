@@ -496,6 +496,12 @@
   color: var(--muted);
   font-size: 11px;
 }
+.rg-workflow-runid {
+  color: var(--rg-muted, #94a3b8);
+  font-family: ui-monospace, monospace;
+  font-size: 10.5px;
+}
+
 .rg-workflow-detail {
   color: var(--ink-soft);
 }
