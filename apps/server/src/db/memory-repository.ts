@@ -27,6 +27,10 @@ import type {
   Company,
   ContentAsset,
   ContentProject,
+  SocialAccount,
+  SocialPost,
+  CreateSocialAccountInput,
+  CreateSocialPostInput,
   Conversation,
   ConversationMessage,
   CreateBillingOrderInput,
@@ -143,6 +147,8 @@ export class MemoryRepository implements Repository {
   reviewActions = new Map<string, ReviewAction>();
   contentAssets = new Map<string, ContentAsset>();
   contentProjects = new Map<string, ContentProject>();
+  socialAccounts = new Map<string, SocialAccount>();
+  socialPosts = new Map<string, SocialPost>();
   audits: AuditEvent[] = [];
 
   private queued = Promise.resolve();
@@ -1889,6 +1895,134 @@ export class MemoryRepository implements Repository {
     };
     this.contentProjects.set(id, updated);
     return updated;
+  }
+
+  async createSocialAccount(principal: Principal, input: CreateSocialAccountInput): Promise<SocialAccount> {
+    const timestamp = now();
+    const row: SocialAccount = {
+      id: randomUUID(),
+      tenantId: principal.tenantId,
+      companyId: input.companyId,
+      platform: input.platform,
+      displayName: input.displayName,
+      externalPageId: input.externalPageId,
+      connectionPath: input.connectionPath,
+      tokenEncrypted: input.tokenEncrypted,
+      tokenExpiresAt: input.tokenExpiresAt,
+      capabilities: input.capabilities,
+      status: 'ACTIVE',
+      lastError: '',
+      lastVerifiedAt: timestamp,
+      createdBy: input.createdBy,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+    this.socialAccounts.set(row.id, row);
+    return row;
+  }
+
+  async listSocialAccounts(principal: Principal, companyId: string): Promise<SocialAccount[]> {
+    return [...this.socialAccounts.values()].filter((row) => row.tenantId === principal.tenantId && row.companyId === companyId);
+  }
+
+  async getSocialAccount(principal: Principal, id: string): Promise<SocialAccount | null> {
+    const row = this.socialAccounts.get(id);
+    return row && row.tenantId === principal.tenantId ? row : null;
+  }
+
+  async updateSocialAccount(
+    principal: Principal,
+    id: string,
+    patch: Partial<
+      Pick<SocialAccount, 'status' | 'lastError' | 'lastVerifiedAt' | 'capabilities' | 'tokenEncrypted' | 'tokenExpiresAt' | 'displayName'>
+    >,
+  ): Promise<SocialAccount | null> {
+    const row = this.socialAccounts.get(id);
+    if (!row || row.tenantId !== principal.tenantId) return null;
+    const updated: SocialAccount = { ...row, ...patch, updatedAt: now() };
+    this.socialAccounts.set(id, updated);
+    return updated;
+  }
+
+  async deleteSocialAccount(principal: Principal, id: string): Promise<boolean> {
+    const row = this.socialAccounts.get(id);
+    if (!row || row.tenantId !== principal.tenantId) return false;
+    this.socialAccounts.delete(id);
+    for (const [postId, post] of this.socialPosts) if (post.accountId === id) this.socialPosts.delete(postId);
+    return true;
+  }
+
+  async createSocialPost(principal: Principal, input: CreateSocialPostInput): Promise<SocialPost> {
+    const timestamp = now();
+    const row: SocialPost = {
+      id: randomUUID(),
+      tenantId: principal.tenantId,
+      companyId: input.companyId,
+      accountId: input.accountId,
+      contentProjectId: input.contentProjectId,
+      body: input.body,
+      linkUrl: input.linkUrl,
+      mediaAssetIds: [...input.mediaAssetIds],
+      scheduledAt: null,
+      timezone: input.timezone,
+      status: 'DRAFT',
+      reviewedBy: null,
+      reviewedAt: null,
+      publishAttempts: 0,
+      lastError: '',
+      externalPostId: '',
+      publishedAt: null,
+      createdBy: input.createdBy,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+    this.socialPosts.set(row.id, row);
+    return row;
+  }
+
+  async getSocialPost(principal: Principal, id: string): Promise<SocialPost | null> {
+    const row = this.socialPosts.get(id);
+    return row && row.tenantId === principal.tenantId ? row : null;
+  }
+
+  async listSocialPosts(principal: Principal, companyId: string): Promise<SocialPost[]> {
+    return [...this.socialPosts.values()]
+      .filter((row) => row.tenantId === principal.tenantId && row.companyId === companyId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  async updateSocialPost(
+    principal: Principal,
+    id: string,
+    patch: Partial<
+      Pick<
+        SocialPost,
+        | 'body'
+        | 'linkUrl'
+        | 'mediaAssetIds'
+        | 'scheduledAt'
+        | 'timezone'
+        | 'status'
+        | 'reviewedBy'
+        | 'reviewedAt'
+        | 'publishAttempts'
+        | 'lastError'
+        | 'externalPostId'
+        | 'publishedAt'
+      >
+    >,
+  ): Promise<SocialPost | null> {
+    const row = this.socialPosts.get(id);
+    if (!row || row.tenantId !== principal.tenantId) return null;
+    const updated: SocialPost = { ...row, ...patch, updatedAt: now() };
+    this.socialPosts.set(id, updated);
+    return updated;
+  }
+
+  async listDueSocialPosts(principal: Principal, nowIso: string): Promise<SocialPost[]> {
+    return [...this.socialPosts.values()].filter(
+      (row) => row.tenantId === principal.tenantId && row.status === 'SCHEDULED' && row.scheduledAt !== null && row.scheduledAt <= nowIso,
+    );
   }
 
   async getTenantEmergencyStop(principal: Principal): Promise<TenantEmergencyStop | null> {

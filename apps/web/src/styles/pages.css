@@ -4264,3 +4264,127 @@
     font-size: 12px;
   }
 }
+
+/* ---------- BE-08 社媒发布链面板 ---------- */
+.sp-block {
+  padding: 12px 0;
+  border-top: 1px solid rgba(15, 23, 42, 0.08);
+}
+.sp-block:first-of-type {
+  border-top: none;
+}
+.sp-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.sp-block-head h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.sp-connect-form,
+.sp-compose-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 560px;
+  margin-bottom: 10px;
+}
+.sp-note {
+  color: rgba(15, 23, 42, 0.55);
+  font-size: 12px;
+}
+.sp-empty {
+  color: rgba(15, 23, 42, 0.55);
+  font-size: 13px;
+  margin: 8px 0;
+}
+.sp-error {
+  color: #b7392f;
+  font-size: 12px;
+}
+.sp-account-list,
+.sp-post-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sp-account-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  border-radius: 8px;
+  flex-wrap: wrap;
+}
+.sp-account-name {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 180px;
+}
+.sp-account-name small {
+  color: rgba(15, 23, 42, 0.55);
+}
+.sp-account-actions {
+  display: flex;
+  gap: 6px;
+}
+.sp-post-item {
+  display: flex;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  border-radius: 8px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+.sp-post-item.sp-status-failed {
+  border-color: rgba(183, 57, 47, 0.4);
+  background: rgba(183, 57, 47, 0.03);
+}
+.sp-post-main {
+  flex: 1;
+  min-width: 240px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.sp-post-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.sp-post-meta small {
+  color: rgba(15, 23, 42, 0.55);
+}
+.sp-post-body {
+  margin: 0;
+  font-size: 13px;
+  white-space: pre-wrap;
+}
+.sp-published-note {
+  color: #2e6b3f;
+  font-size: 12px;
+}
+.sp-post-actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.sp-schedule-input {
+  padding: 4px 8px;
+  border: 1px solid rgba(15, 23, 42, 0.2);
+  border-radius: 6px;
+  font-size: 12px;
+}
+.rg-btn-danger {
+  color: #b7392f;
+}

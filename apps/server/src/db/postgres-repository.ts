@@ -50,6 +50,8 @@ import {
   mapCompany,
   mapContentAsset,
   mapContentProject,
+  mapSocialAccount,
+  mapSocialPost,
   mapConversation,
   mapConversationMessage,
   mapCustomer,
@@ -95,6 +97,10 @@ import type {
   CreateCompanyInput,
   CreateContentAssetInput,
   CreateContentProjectInput,
+  CreateSocialAccountInput,
+  CreateSocialPostInput,
+  SocialAccount,
+  SocialPost,
   CreateConversationMessageInput,
   CreateCustomerChannelInput,
   CreateDiscoveryJobInput,
@@ -2905,6 +2911,171 @@ export class PostgresRepository implements Repository {
     return this.tenantTx(principal.tenantId, async (c) => {
       const r = await c.query('SELECT * FROM content_projects WHERE tenant_id=$1 AND id=$2', [principal.tenantId, id]);
       return r.rows[0] ? mapContentProject(r.rows[0]) : null;
+    });
+  }
+
+  async createSocialAccount(principal: Principal, input: CreateSocialAccountInput): Promise<SocialAccount> {
+    return this.tenantTx(principal.tenantId, async (c) => {
+      const r = await c.query(
+        `INSERT INTO social_accounts (tenant_id,company_id,platform,display_name,external_page_id,connection_path,token_encrypted,token_expires_at,capabilities,created_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+        [
+          principal.tenantId,
+          input.companyId,
+          input.platform,
+          input.displayName,
+          input.externalPageId,
+          input.connectionPath,
+          input.tokenEncrypted,
+          input.tokenExpiresAt,
+          JSON.stringify(input.capabilities),
+          input.createdBy,
+        ],
+      );
+      return mapSocialAccount(r.rows[0]);
+    });
+  }
+
+  async listSocialAccounts(principal: Principal, companyId: string): Promise<SocialAccount[]> {
+    return this.tenantTx(principal.tenantId, async (c) => {
+      const r = await c.query('SELECT * FROM social_accounts WHERE tenant_id=$1 AND company_id=$2 ORDER BY created_at DESC', [
+        principal.tenantId,
+        companyId,
+      ]);
+      return r.rows.map(mapSocialAccount);
+    });
+  }
+
+  async getSocialAccount(principal: Principal, id: string): Promise<SocialAccount | null> {
+    return this.tenantTx(principal.tenantId, async (c) => {
+      const r = await c.query('SELECT * FROM social_accounts WHERE tenant_id=$1 AND id=$2', [principal.tenantId, id]);
+      return r.rows[0] ? mapSocialAccount(r.rows[0]) : null;
+    });
+  }
+
+  async updateSocialAccount(
+    principal: Principal,
+    id: string,
+    patch: Partial<
+      Pick<SocialAccount, 'status' | 'lastError' | 'lastVerifiedAt' | 'capabilities' | 'tokenEncrypted' | 'tokenExpiresAt' | 'displayName'>
+    >,
+  ): Promise<SocialAccount | null> {
+    return this.tenantTx(principal.tenantId, async (c) => {
+      const sets: string[] = ['updated_at=now()'];
+      const values: unknown[] = [principal.tenantId, id];
+      const push = (column: string, value: unknown) => {
+        values.push(value);
+        sets.push(`${column}=$${values.length}`);
+      };
+      if (patch.status !== undefined) push('status', patch.status);
+      if (patch.lastError !== undefined) push('last_error', patch.lastError);
+      if (patch.lastVerifiedAt !== undefined) push('last_verified_at', patch.lastVerifiedAt);
+      if (patch.capabilities !== undefined) push('capabilities', JSON.stringify(patch.capabilities));
+      if (patch.tokenEncrypted !== undefined) push('token_encrypted', patch.tokenEncrypted);
+      if (patch.tokenExpiresAt !== undefined) push('token_expires_at', patch.tokenExpiresAt);
+      if (patch.displayName !== undefined) push('display_name', patch.displayName);
+      const r = await c.query(`UPDATE social_accounts SET ${sets.join(',')} WHERE tenant_id=$1 AND id=$2 RETURNING *`, values);
+      return r.rows[0] ? mapSocialAccount(r.rows[0]) : null;
+    });
+  }
+
+  async deleteSocialAccount(principal: Principal, id: string): Promise<boolean> {
+    return this.tenantTx(principal.tenantId, async (c) => {
+      const r = await c.query('DELETE FROM social_accounts WHERE tenant_id=$1 AND id=$2', [principal.tenantId, id]);
+      return (r.rowCount ?? 0) > 0;
+    });
+  }
+
+  async createSocialPost(principal: Principal, input: CreateSocialPostInput): Promise<SocialPost> {
+    return this.tenantTx(principal.tenantId, async (c) => {
+      const r = await c.query(
+        `INSERT INTO social_posts (tenant_id,company_id,account_id,content_project_id,body,link_url,media_asset_ids,timezone,created_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
+        [
+          principal.tenantId,
+          input.companyId,
+          input.accountId,
+          input.contentProjectId,
+          input.body,
+          input.linkUrl,
+          JSON.stringify(input.mediaAssetIds),
+          input.timezone,
+          input.createdBy,
+        ],
+      );
+      return mapSocialPost(r.rows[0]);
+    });
+  }
+
+  async getSocialPost(principal: Principal, id: string): Promise<SocialPost | null> {
+    return this.tenantTx(principal.tenantId, async (c) => {
+      const r = await c.query('SELECT * FROM social_posts WHERE tenant_id=$1 AND id=$2', [principal.tenantId, id]);
+      return r.rows[0] ? mapSocialPost(r.rows[0]) : null;
+    });
+  }
+
+  async listSocialPosts(principal: Principal, companyId: string): Promise<SocialPost[]> {
+    return this.tenantTx(principal.tenantId, async (c) => {
+      const r = await c.query('SELECT * FROM social_posts WHERE tenant_id=$1 AND company_id=$2 ORDER BY created_at DESC', [
+        principal.tenantId,
+        companyId,
+      ]);
+      return r.rows.map(mapSocialPost);
+    });
+  }
+
+  async updateSocialPost(
+    principal: Principal,
+    id: string,
+    patch: Partial<
+      Pick<
+        SocialPost,
+        | 'body'
+        | 'linkUrl'
+        | 'mediaAssetIds'
+        | 'scheduledAt'
+        | 'timezone'
+        | 'status'
+        | 'reviewedBy'
+        | 'reviewedAt'
+        | 'publishAttempts'
+        | 'lastError'
+        | 'externalPostId'
+        | 'publishedAt'
+      >
+    >,
+  ): Promise<SocialPost | null> {
+    return this.tenantTx(principal.tenantId, async (c) => {
+      const sets: string[] = ['updated_at=now()'];
+      const values: unknown[] = [principal.tenantId, id];
+      const push = (column: string, value: unknown) => {
+        values.push(value);
+        sets.push(`${column}=$${values.length}`);
+      };
+      if (patch.body !== undefined) push('body', patch.body);
+      if (patch.linkUrl !== undefined) push('link_url', patch.linkUrl);
+      if (patch.mediaAssetIds !== undefined) push('media_asset_ids', JSON.stringify(patch.mediaAssetIds));
+      if (patch.scheduledAt !== undefined) push('scheduled_at', patch.scheduledAt);
+      if (patch.timezone !== undefined) push('timezone', patch.timezone);
+      if (patch.status !== undefined) push('status', patch.status);
+      if (patch.reviewedBy !== undefined) push('reviewed_by', patch.reviewedBy);
+      if (patch.reviewedAt !== undefined) push('reviewed_at', patch.reviewedAt);
+      if (patch.publishAttempts !== undefined) push('publish_attempts', patch.publishAttempts);
+      if (patch.lastError !== undefined) push('last_error', patch.lastError);
+      if (patch.externalPostId !== undefined) push('external_post_id', patch.externalPostId);
+      if (patch.publishedAt !== undefined) push('published_at', patch.publishedAt);
+      const r = await c.query(`UPDATE social_posts SET ${sets.join(',')} WHERE tenant_id=$1 AND id=$2 RETURNING *`, values);
+      return r.rows[0] ? mapSocialPost(r.rows[0]) : null;
+    });
+  }
+
+  async listDueSocialPosts(principal: Principal, nowIso: string): Promise<SocialPost[]> {
+    return this.tenantTx(principal.tenantId, async (c) => {
+      const r = await c.query(
+        `SELECT * FROM social_posts WHERE tenant_id=$1 AND status='SCHEDULED' AND scheduled_at IS NOT NULL AND scheduled_at <= $2 ORDER BY scheduled_at ASC`,
+        [principal.tenantId, nowIso],
+      );
+      return r.rows.map(mapSocialPost);
     });
   }
 

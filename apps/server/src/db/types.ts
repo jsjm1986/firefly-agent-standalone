@@ -1130,6 +1130,71 @@ export type CreateContentProjectInput = {
   modelMode: string;
 };
 
+export type SocialAccount = {
+  id: string;
+  tenantId: string;
+  companyId: string;
+  platform: string; // FACEBOOK / LINKEDIN
+  displayName: string;
+  externalPageId: string;
+  connectionPath: string; // MANUAL_TOKEN / OFFICIAL_APP / ZERNIO / META_IMPORT
+  tokenEncrypted: string;
+  tokenExpiresAt: string | null;
+  capabilities: Record<string, boolean>;
+  status: string; // ACTIVE / ERROR / EXPIRED / REVOKED
+  lastError: string;
+  lastVerifiedAt: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type CreateSocialAccountInput = {
+  companyId: string;
+  platform: string;
+  displayName: string;
+  externalPageId: string;
+  connectionPath: string;
+  tokenEncrypted: string;
+  tokenExpiresAt: string | null;
+  capabilities: Record<string, boolean>;
+  createdBy: string;
+};
+
+export type SocialPost = {
+  id: string;
+  tenantId: string;
+  companyId: string;
+  accountId: string;
+  contentProjectId: string | null;
+  body: string;
+  linkUrl: string;
+  mediaAssetIds: string[];
+  scheduledAt: string | null;
+  timezone: string;
+  status: string; // DRAFT / REVIEWED / SCHEDULED / PUBLISHING / PUBLISHED / FAILED / CANCELLED
+  reviewedBy: string | null;
+  reviewedAt: string | null;
+  publishAttempts: number;
+  lastError: string;
+  externalPostId: string;
+  publishedAt: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type CreateSocialPostInput = {
+  companyId: string;
+  accountId: string;
+  contentProjectId: string | null;
+  body: string;
+  linkUrl: string;
+  mediaAssetIds: string[];
+  timezone: string;
+  createdBy: string;
+};
+
 // ---------------------------------------------------------------------------
 // 审计 / 工作区记录 / 报价 / 贸易单据
 // ---------------------------------------------------------------------------
@@ -1506,6 +1571,43 @@ export interface Repository {
   getContentProject(principal: Principal, id: string): Promise<ContentProject | null>;
   listContentProjects(principal: Principal, companyId: string): Promise<ContentProject[]>;
   transitionContentProject(principal: Principal, id: string, status: string): Promise<ContentProject | null>;
+  createSocialAccount(principal: Principal, input: CreateSocialAccountInput): Promise<SocialAccount>;
+  listSocialAccounts(principal: Principal, companyId: string): Promise<SocialAccount[]>;
+  getSocialAccount(principal: Principal, id: string): Promise<SocialAccount | null>;
+  updateSocialAccount(
+    principal: Principal,
+    id: string,
+    patch: Partial<
+      Pick<SocialAccount, 'status' | 'lastError' | 'lastVerifiedAt' | 'capabilities' | 'tokenEncrypted' | 'tokenExpiresAt' | 'displayName'>
+    >,
+  ): Promise<SocialAccount | null>;
+  deleteSocialAccount(principal: Principal, id: string): Promise<boolean>;
+  createSocialPost(principal: Principal, input: CreateSocialPostInput): Promise<SocialPost>;
+  getSocialPost(principal: Principal, id: string): Promise<SocialPost | null>;
+  listSocialPosts(principal: Principal, companyId: string): Promise<SocialPost[]>;
+  updateSocialPost(
+    principal: Principal,
+    id: string,
+    patch: Partial<
+      Pick<
+        SocialPost,
+        | 'body'
+        | 'linkUrl'
+        | 'mediaAssetIds'
+        | 'scheduledAt'
+        | 'timezone'
+        | 'status'
+        | 'reviewedBy'
+        | 'reviewedAt'
+        | 'publishAttempts'
+        | 'lastError'
+        | 'externalPostId'
+        | 'publishedAt'
+      >
+    >,
+  ): Promise<SocialPost | null>;
+  /** 排期执行扫描：到期 SCHEDULED 帖子（跨企业，守护进程用）。systemPrincipal 语义同看门狗。 */
+  listDueSocialPosts(principal: Principal, nowIso: string): Promise<SocialPost[]>;
 
   // ---- 全租户急停（BE-06）----
   getTenantEmergencyStop(principal: Principal): Promise<TenantEmergencyStop | null>;

@@ -93,6 +93,8 @@ import { registerConversationRoutes } from './routes/conversations.js';
 import { registerMailCenterRoutes } from './routes/mail-center.js';
 import { registerOperationRoutes } from './routes/operations.js';
 import { registerTaskRoutes } from './routes/tasks.js';
+import { registerSocialRoutes } from './routes/social.js';
+import { scanDueSocialPosts } from './social/publish-chain.js';
 import { registerWhatsApp } from './routes/whatsapp-cloud.js';
 import { registerIntegrationRoutes } from './routes/integrations.js';
 import { registerMarketRoutes } from './routes/market.js';
@@ -892,6 +894,7 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
   await registerConversationRoutes(app, { repository, workflowRunner, storage: (options.uploadStorage as never) ?? uploadStorage });
   await registerOperationRoutes(app, { env, repository });
   await registerTaskRoutes(app, { workflowRunner, repository });
+  await registerSocialRoutes(app, { env, repository, ...(options.fetchFn ? { fetcher: options.fetchFn as never } : {}) });
   registerWhatsApp(app, repository, env, options.fetchFn);
   await registerIntegrationRoutes(app, { env, repository });
   await registerMarketRoutes(app, { repository });
@@ -1027,6 +1030,30 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
     });
   }, 30_000);
   watchdogTimer.unref();
+  // BE-08 社媒发布守护：每分钟扫描到期 SCHEDULED 帖并逐条发布（瞬态失败留重试路径）。
+  const socialScan = async () => {
+    if (closing) return;
+    try {
+      // 守护仅在 PG 模式有意义（内存模式仅供测试直调 scanDueSocialPosts）。
+      if (!pool) return;
+      const rows = await pool.query<{ id: string }>('SELECT id FROM tenants');
+      const tenantIds = rows.rows.map((row) => row.id);
+      if (!tenantIds.length) return;
+      const res = await scanDueSocialPosts(
+        repository,
+        tenantIds,
+        env as unknown as Record<string, string | undefined>,
+        (options.fetchFn as never) ?? undefined,
+      );
+      if (res.due > 0) app.log.info(`社媒发布扫描：到期 ${res.due} 帖，发布成功 ${res.published}、失败 ${res.failed}`);
+    } catch (error) {
+      if (!closing) app.log.warn({ err: error }, '社媒发布守护扫描失败');
+    }
+  };
+  const socialScanTimer = setInterval(() => void socialScan(), 60_000);
+  socialScanTimer.unref();
+  const socialScanBoot = setTimeout(() => void socialScan(), 8_000);
+  socialScanBoot.unref();
   const resume = () => {
     if (closing) return;
     void runtime.resumeDeferredTools().catch((error) => {
@@ -1057,6 +1084,8 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
     closing = true;
     stopAutopilotWatchdog?.();
     clearInterval(resumeTimer);
+    clearInterval(socialScanTimer);
+    clearTimeout(socialScanBoot);
     clearInterval(watchdogTimer);
     unsubscribeResume();
     unsubscribeEscalation();

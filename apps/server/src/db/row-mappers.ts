@@ -18,6 +18,8 @@ import type {
   Company,
   ContentAsset,
   ContentProject,
+  SocialAccount,
+  SocialPost,
   Conversation,
   ConversationMessage,
   Customer,
@@ -743,6 +745,52 @@ export function mapEmailConnection(row: PgRow): EmailConnection {
     syncCursor: strOrNull(row.sync_cursor),
     lastSyncAt: isoOrNull(row.last_sync_at),
     lastInboundCount: row.last_inbound_count === null || row.last_inbound_count === undefined ? null : Number(row.last_inbound_count),
+    createdAt: iso(row.created_at),
+    updatedAt: iso(row.updated_at),
+  };
+}
+
+export function mapSocialAccount(row: PgRow): SocialAccount {
+  return {
+    id: str(row.id),
+    tenantId: str(row.tenant_id),
+    companyId: str(row.company_id),
+    platform: str(row.platform),
+    displayName: str(row.display_name),
+    externalPageId: str(row.external_page_id),
+    connectionPath: str(row.connection_path),
+    tokenEncrypted: str(row.token_encrypted),
+    tokenExpiresAt: row.token_expires_at ? iso(row.token_expires_at) : null,
+    capabilities: (row.capabilities ?? {}) as Record<string, boolean>,
+    status: str(row.status),
+    lastError: str(row.last_error),
+    lastVerifiedAt: row.last_verified_at ? iso(row.last_verified_at) : null,
+    createdBy: str(row.created_by),
+    createdAt: iso(row.created_at),
+    updatedAt: iso(row.updated_at),
+  };
+}
+
+export function mapSocialPost(row: PgRow): SocialPost {
+  return {
+    id: str(row.id),
+    tenantId: str(row.tenant_id),
+    companyId: str(row.company_id),
+    accountId: str(row.account_id),
+    contentProjectId: strOrNull(row.content_project_id),
+    body: str(row.body),
+    linkUrl: str(row.link_url),
+    mediaAssetIds: strArray(row.media_asset_ids),
+    scheduledAt: row.scheduled_at ? iso(row.scheduled_at) : null,
+    timezone: str(row.timezone),
+    status: str(row.status),
+    reviewedBy: strOrNull(row.reviewed_by),
+    reviewedAt: row.reviewed_at ? iso(row.reviewed_at) : null,
+    publishAttempts: Number(row.publish_attempts ?? 0),
+    lastError: str(row.last_error),
+    externalPostId: str(row.external_post_id),
+    publishedAt: row.published_at ? iso(row.published_at) : null,
+    createdBy: str(row.created_by),
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
   };

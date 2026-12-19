@@ -33,6 +33,7 @@ import { ApiError, apiRequest, getToken } from '../api/client';
 import { asArray, asNumber, asString, asStringOrUndefined, isRecord, pick } from '../utils/parse';
 import { formatFullTime } from '../utils/time';
 import { PageShell } from './PageShell';
+import { SocialPublishPanel } from '../components/SocialPublishPanel';
 
 /* ---------- 类型与解析 ---------- */
 
@@ -193,6 +194,7 @@ export function ContentPage() {
   const canWrite = !['VIEWER', 'REVIEWER'].includes(role);
   const { message } = App.useApp();
   const [companyId, setCompanyId] = useState('');
+  const [publishPrefill, setPublishPrefill] = useState<{ body: string; contentProjectId: string } | null>(null);
   const [companyName, setCompanyName] = useState('');
   const [boot, setBoot] = useState<'loading' | 'ready' | 'error'>('loading');
   const [bootError, setBootError] = useState('');
@@ -402,11 +404,22 @@ export function ContentPage() {
               </ul>
             ) : null}
           </section>
+
+          {companyId ? <SocialPublishPanel companyId={companyId} prefill={publishPrefill} /> : null}
         </>
       ) : null}
 
       {detailProject ? (
-        <ProjectDetailDrawer project={detailProject} onClose={() => setDetailId('')} onTransition={handleProjectTransition} />
+        <ProjectDetailDrawer
+          project={detailProject}
+          onClose={() => setDetailId('')}
+          onTransition={handleProjectTransition}
+          onSchedulePublish={(body, contentProjectId) => {
+            setPublishPrefill({ body, contentProjectId });
+            setDetailId('');
+            message.success('已带入发布拟稿区——审核通过后方可排期');
+          }}
+        />
       ) : null}
 
       {uploadOpen && companyId ? (
@@ -478,10 +491,12 @@ function ProjectDetailDrawer({
   project,
   onClose,
   onTransition,
+  onSchedulePublish,
 }: {
   project: ContentProject;
   onClose: () => void;
   onTransition: (updated: unknown) => void;
+  onSchedulePublish?: (body: string, contentProjectId: string) => void;
 }) {
   const { message } = App.useApp();
   const [busy, setBusy] = useState<'review' | 'export' | null>(null);
@@ -567,6 +582,16 @@ function ProjectDetailDrawer({
           ) : null}
           {project.status === 'EXPORTED' ? (
             <small className="ct-done-note">已导出：请勿重复发布；如需修改请回对话让助手出新版本。</small>
+          ) : null}
+          {['REVIEWED', 'EXPORTED'].includes(project.status) && ['FACEBOOK', 'LINKEDIN'].includes(project.platform) && onSchedulePublish ? (
+            <button
+              type="button"
+              className="rg-btn rg-btn-sm"
+              onClick={() => onSchedulePublish(project.localizedBody || project.chineseBody, project.id)}
+              title="将本地化正文带入社媒发布链拟稿区——发前必审、可排期可重试"
+            >
+              <SendOutlined /> 排期发布到{project.platform === 'FACEBOOK' ? ' Facebook' : ' LinkedIn'}
+            </button>
           ) : null}
           {project.status === 'SUPERSEDED' ? <small className="ct-done-note">已被新版本替代，仅供存档查看。</small> : null}
         </div>
