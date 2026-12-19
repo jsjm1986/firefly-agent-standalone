@@ -195,6 +195,14 @@ export type BuyerIntelligenceSummaryItem = {
   topRiskAlert?: string;
 };
 
+/**
+ * 数据源接入形态（与 tier 权威层级正交）：
+ * - KEY_MISSING：需要授权密钥而服务端未配置，功能等同不可用；
+ * - CONFIGURED：免 Key 或密钥已配置，但连通实测从未通过（含从未实测与最近一次实测失败）；
+ * - VERIFIED：最近一次连通实测通过，可认定真实可用。
+ */
+export type DataSourceAccessState = 'KEY_MISSING' | 'CONFIGURED' | 'VERIFIED';
+
 export type IntelligenceDataSourceStatus = {
   key: string;
   name: string;
@@ -205,6 +213,24 @@ export type IntelligenceDataSourceStatus = {
   configured: boolean;
   coverage: string;
   description: string;
+  /** 接入形态三态（叠加连通实测结果推导，见上）。 */
+  accessState?: DataSourceAccessState;
+  /** 公开限频约束说明（注册元数据，便于成本与节奏评估）。 */
+  rateLimit?: string;
+  /** 是否支持连通实测探针（能力型源无固定端点时为 false）。 */
+  probeSupported?: boolean;
+  /** 连通实测累计次数。 */
+  probeCount?: number;
+  /** 最近一次探测时间（ISO）。 */
+  lastProbeAt?: string;
+  /** 最近一次实测通过时间（ISO），从未通过则缺省。 */
+  lastSuccessAt?: string;
+  /** 最近一次实测失败时间（ISO）。 */
+  lastErrorAt?: string;
+  /** 最近一次失败原因摘要。 */
+  lastError?: string;
+  /** 最近一次探测耗时毫秒。 */
+  lastLatencyMs?: number;
 };
 
 export const buyerIntelRefreshBatchSchema = z.object({

@@ -103,6 +103,7 @@ import { registerTradeAssessmentRoutes } from './routes/trade-assessment.js';
 import { registerCompanyMemoryRoutes } from './routes/company-memory.js';
 import { registerProductSpecRoutes } from './routes/product-specs.js';
 import { registerAiDossierRoutes } from './routes/ai-dossiers.js';
+import { createMemoryDataSourceHealthStore, createPostgresDataSourceHealthStore } from './workflows/data-source-probes.js';
 import { flushMemoryFromEvents, formatCompanyMemoryForPrompt, getCompanyMemory } from './workflows/company-memory.js';
 import { formatProductSpecsForAiPrompt, listProductAiSpecs } from './workflows/product-ai-spec.js';
 import { formatCompanyAiProfileCompact, getCompanyAiProfile } from './workflows/company-ai-profile.js';
@@ -909,6 +910,7 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
   await registerAiDossierRoutes(app, {
     repository,
     env,
+    dataSourceHealth: pool ? createPostgresDataSourceHealthStore(pool) : createMemoryDataSourceHealthStore(),
     workflowRunner: workflowRunner!,
     websiteReader: websiteSourceFetcher,
     announce: announceDeps,

@@ -154,6 +154,7 @@ export function listIntelligenceDataSources(env: ServerEnv): IntelligenceDataSou
       configured: Boolean(env?.DEEPSEEK_API_KEY),
       coverage: '全球 200+ 国家当地语种官网直查与网页正文解析',
       description: '直连 DeepSeek 官方 Search / Fetch 工具接口，按细分产品当地词定位目标国真实分销商、整机厂与 EPC 官网。',
+      rateLimit: '按 DeepSeek 账户计费与速率限制；批量研判受每次调用 token 成本约束',
     },
     {
       key: 'gleif_lei',
@@ -164,6 +165,7 @@ export function listIntelligenceDataSources(env: ServerEnv): IntelligenceDataSou
       configured: true,
       coverage: '全球 200+ 国家 / 260 万+ 法人与母子公司关系',
       description: '免费官方接口，实时核验企业法定全称、注册地址、存续状态及控股集团关系。',
+      rateLimit: '官方建议每秒不超过 60 次；批量核验按客户逐个发起',
     },
     {
       key: 'procurement_official',
@@ -174,6 +176,7 @@ export function listIntelligenceDataSources(env: ServerEnv): IntelligenceDataSou
       configured: true,
       coverage: '欧盟 27 国 + 全球 100+ 发展中国家 + 巴/英/越',
       description: '免 Key 直连各国政府及多边银行公开招采与授标 API，按客户名反向追踪最新招标与项目。',
+      rateLimit: '各官方门户公共接口，建议每秒不超过 5 次；TED 批量下载另有日限额',
     },
     {
       key: 'sec_edgar',
@@ -184,6 +187,7 @@ export function listIntelligenceDataSources(env: ServerEnv): IntelligenceDataSou
       configured: true,
       coverage: '美国及在美上市跨国集团（10-K / 20-F 年报）',
       description: '免 Key 核验上市公司 CIK、股票代码、SIC 行业分类与官方披露网址。',
+      rateLimit: 'SEC 公平访问纪律每秒不超过 10 次，须带可识别 User-Agent',
     },
     {
       key: 'wikidata',
@@ -194,6 +198,7 @@ export function listIntelligenceDataSources(env: ServerEnv): IntelligenceDataSou
       configured: true,
       coverage: '全球主流能源、电力、制造及工程企业',
       description: '免 Key 补全官方认证网站、成立年份、员工规模、代码及集团归属。',
+      rateLimit: '公共端点建议每秒不超过 5 次，须带可识别 User-Agent',
     },
     {
       key: 'rdap_dns',
@@ -204,6 +209,7 @@ export function listIntelligenceDataSources(env: ServerEnv): IntelligenceDataSou
       configured: true,
       coverage: '全球所有带官网域名客户',
       description: '免 Key 实时检测域名建站年限（排雷空壳新域）、邮局服务商与可收信状态、官网跳转异常。',
+      rateLimit: '公共 RDAP 无硬性公布限额，按客户逐个查询并缓存结果',
     },
     {
       key: 'official_website_probe',
@@ -214,6 +220,7 @@ export function listIntelligenceDataSources(env: ServerEnv): IntelligenceDataSou
       configured: true,
       coverage: '全球所有公开可访问企业官网',
       description: 'SSRF 安全同域深抓供应商注册门户、公开采购邮箱、官方 LinkedIn 及最新官网动态。',
+      rateLimit: '同一官网逐轮深抓页数受既有抓取纪律约束（安全同域限速）',
     },
     {
       key: 'public_news_rss',
@@ -224,6 +231,7 @@ export function listIntelligenceDataSources(env: ServerEnv): IntelligenceDataSou
       configured: true,
       coverage: '全球公开新闻媒体（带发布日期与出处）',
       description: '免 Key 追踪买方新中标、新工厂扩建、战略合作与采购动向，反哺 AI 开发信切入抓手。',
+      rateLimit: '公共 RSS 按源逐个拉取，无硬性公布限额',
     },
     {
       key: 'uk_companies_house',
@@ -235,6 +243,7 @@ export function listIntelligenceDataSources(env: ServerEnv): IntelligenceDataSou
       configured: Boolean(env.COMPANIES_HOUSE_API_KEY),
       coverage: '英国全部注册公司',
       description: '免费申请 API Key 后即可直接核验英国企业注册号、存续状态与工商登记地址。',
+      rateLimit: '免费档每 5 分钟 600 次',
     },
     {
       key: 'sam_gov',
@@ -246,6 +255,7 @@ export function listIntelligenceDataSources(env: ServerEnv): IntelligenceDataSou
       configured: Boolean(env.SAM_GOV_API_KEY),
       coverage: '美国联邦采购实体与机会',
       description: '免费申请 SAM.gov API Key 后自动开启美国政府/公共项目实体验证。',
+      rateLimit: '免费档每天 1000 次',
     },
     {
       key: 'apollo',
@@ -257,6 +267,7 @@ export function listIntelligenceDataSources(env: ServerEnv): IntelligenceDataSou
       configured: Boolean(env.APOLLO_API_KEY),
       coverage: '欧美及全球 B2B 采购/工程岗位',
       description: '配置后自动补全目标买家的采购经理、供应链总监与已核验个人工作邮箱。',
+      rateLimit: '按订阅套餐分钟/日双层限额，搜索接口消耗配额',
     },
     {
       key: 'hunter',
@@ -268,6 +279,7 @@ export function listIntelligenceDataSources(env: ServerEnv): IntelligenceDataSou
       configured: Boolean(env.HUNTER_API_KEY),
       coverage: '全球企业域名邮箱核验',
       description: '配置后在商业联系人补全与发信前提供可投递性二次校验。',
+      rateLimit: '按订阅套餐月度配额，域名搜索与逐封核验分别计费',
     },
     {
       key: 'panjiva',
@@ -279,6 +291,40 @@ export function listIntelligenceDataSources(env: ServerEnv): IntelligenceDataSou
       configured: licensedConfigured(env),
       coverage: '美/拉美/亚太等主要海关真实提单',
       description: '配置企业授权凭据后，直接匹配目标买家的真实进口频次与现有供应商。',
+      rateLimit: '按企业授权合同限额',
+    },
+    {
+      key: 'un_comtrade',
+      name: '联合国 Comtrade 全球贸易统计库',
+      tier: 'T1_OFFICIAL',
+      category: 'TRADE',
+      requiresKey: false,
+      configured: true,
+      coverage: '全球 200+ 国家进出口货值与货量（HS 编码级）',
+      description: '免 Key 公共预览接口，核验目标市场规模、进口增速与主要供应国，支撑市场优先级排序。',
+      rateLimit: '公共预览每秒 1 次、每天 100 次（注册密钥可提升）',
+    },
+    {
+      key: 'uk_trade_info',
+      name: '英国 HMRC 进口商名录（UK Trade Info）',
+      tier: 'T1_OFFICIAL',
+      category: 'TRADE',
+      requiresKey: false,
+      configured: true,
+      coverage: '英国全部海关申报进口商（按 HS 税号月度更新）',
+      description: '免 Key 官方 OData 接口，反向圈定真实进口过同类产品的英国买家并核对进口频次。',
+      rateLimit: '公共 OData 接口无硬性公布限额，按月度文件粒度查询',
+    },
+    {
+      key: 'ror_registry',
+      name: 'ROR 全球研究机构登记册',
+      tier: 'T1_OFFICIAL',
+      category: 'LEGAL_ENTITY',
+      requiresKey: false,
+      configured: true,
+      coverage: '全球 10 万+ 高校、科研院所与公共机构',
+      description: '免 Key 核验机构类买方的官方身份、在用官网与母机构关系，排除同名噪声。',
+      rateLimit: '公共接口建议每秒不超过 5 次',
     },
   ];
 }

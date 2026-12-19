@@ -82,6 +82,12 @@ import {
 } from '../workflows/discovery-frontier.js';
 import { recommendCrossIndustryMarketsWithAi } from '../workflows/ai-demand-discovery.js';
 import {
+  createMemoryDataSourceHealthStore,
+  mergeSourceHealth,
+  probeDataSource,
+  type DataSourceHealthStore,
+} from '../workflows/data-source-probes.js';
+import {
   REGION_PRESET_PACKS,
   getGlobalMarketPortfolio,
   listPortfolioCountryStats,
@@ -91,6 +97,7 @@ import {
 export type AiDossierRouteDeps = {
   repository: Repository;
   env: ServerEnv;
+  dataSourceHealth?: DataSourceHealthStore;
   workflowRunner?: WorkflowRunner;
   chatProvider?: ChatProvider;
   websiteReader?: BuyerWebsiteReader;
@@ -318,11 +325,31 @@ export async function registerAiDossierRoutes(app: FastifyInstance, deps: AiDoss
     ...(deps.announce ? { announce: deps.announce } : {}),
   };
 
+  const healthStore = deps.dataSourceHealth ?? createMemoryDataSourceHealthStore();
+
   app.get('/api/v1/companies/:companyId/intelligence/sources', { preHandler: authenticate }, async (request) => {
     const { companyId } = companyParam.parse(request.params);
     await requireCompany(request.user, companyId);
-    return { sources: listIntelligenceDataSources(deps.env) };
+    const health = await healthStore.listAll().catch(() => []);
+    return { sources: mergeSourceHealth(listIntelligenceDataSources(deps.env), health) };
   });
+
+  // BE-02 连通实测：对单个数据源执行零成本探针并落健康记录。失败也是事实，按 200 返回结果体。
+  app.post(
+    '/api/v1/companies/:companyId/intelligence/sources/:sourceKey/probe',
+    { preHandler: requireRole(...writeRoles) },
+    async (request) => {
+      const { companyId } = companyParam.parse(request.params);
+      await requireCompany(request.user, companyId);
+      const { sourceKey } = z.object({ sourceKey: z.string().min(1).max(60) }).parse(request.params);
+      const known = listIntelligenceDataSources(deps.env).find((src) => src.key === sourceKey);
+      if (!known) throw new AppError(404, 'NOT_FOUND', '未注册的数据源');
+      const fetcher = (deps.fetchFn ?? fetch) as never;
+      const outcome = await probeDataSource(sourceKey, deps.env, fetcher);
+      const record = await healthStore.recordProbe(sourceKey, outcome, new Date().toISOString());
+      return { outcome, health: record };
+    },
+  );
 
   app.get('/api/v1/companies/:companyId/customers/intelligence/summary', { preHandler: authenticate }, async (request) => {
     const { companyId } = companyParam.parse(request.params);

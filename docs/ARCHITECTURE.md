@@ -249,6 +249,8 @@ type RetryPolicy = { maximumAttempts: number, initialIntervalMs: number, backoff
 - `BUYER_AI_BRIEF`：按客户维护作业摘要、切入抓手、绑定产品、单客报价覆盖、客户记忆、人工批注与风险红线；
 - `ASSESSMENT_AI_DIRECTIVES`：把外贸能力评估转换为合规闸门、市场导向、付款底线与日发信节流；
 - `BUYER_INTELLIGENCE`：按客户沉淀 T1 官方注册/招采、T2 域名与官网、T3 商业数据源、T4 公开新闻的权威核验证据、评分、新鲜度与变更 diff；
+
+  数据源注册表（`listIntelligenceDataSources`，16 项在册）叠加系统级连通实测：接入形态三态（KEY_MISSING/CONFIGURED/VERIFIED）与 tier 权威层级正交——configured 仅是密钥存在性，VERIFIED 要求最近一次实测通过，最近失败压倒历史成功回落 CONFIGURED。`POST /intelligence/sources/:key/probe` 手动触发零成本探针（商业源优先账户/健康检查端点不耗配额，Panjiva/SAM.gov 等无此类端点的用最小化真实请求并标注消耗），结果落 `data_source_health` 系统表（无租户维度）；不做后台定时外呼。能力型源（官网深抓）无固定端点标记 probeSupported=false。设置页矩阵展示三态、限频元数据、最近通过/失败时间与错误摘要。
 - `DISCOVERY_FRONTIER` + `PROSPECT_POOL`：按「国家 × 产品」持久化非重复勘探图谱、AI 需求蓝图、检索切片和宽网候选池；
 - `AI_MARKET_OPPORTUNITIES`：保存 AI 跨行业选国推荐与推荐依据；
 - `GLOBAL_MARKET_PORTFOLIO`：统一全球目标市场清单、优先级、暂停/排除状态与 `FOCUSED` / `GLOBAL_AUTO` 滚动拓展模式。

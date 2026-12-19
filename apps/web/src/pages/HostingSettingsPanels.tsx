@@ -1561,6 +1561,7 @@ export function NotificationsAndDataTab({ companyId, isAdmin }: { companyId: str
   const [intelSources, setIntelSources] = useState<IntelligenceDataSourceStatus[]>([]);
   const [loadError, setLoadError] = useState('');
   const [busy, setBusy] = useState<'save' | 'test' | null>(null);
+  const [probingKey, setProbingKey] = useState<string | null>(null);
 
   const loadConfig = useCallback(async () => {
     setLoadError('');
@@ -1613,6 +1614,27 @@ export function NotificationsAndDataTab({ companyId, isAdmin }: { companyId: str
       message.error(err instanceof Error ? err.message : '测试发送失败');
     } finally {
       setBusy(null);
+    }
+  };
+
+  const probeSource = async (key: string) => {
+    if (probingKey) return;
+    setProbingKey(key);
+    try {
+      const res = await apiRequest<{ outcome: { ok: boolean; detail: string; consumesQuota: boolean } }>(
+        `/companies/${encodeURIComponent(companyId)}/intelligence/sources/${encodeURIComponent(key)}/probe`,
+        { method: 'POST', body: {} },
+      );
+      if (res.outcome.ok) message.success(`连通实测通过：${res.outcome.detail}`);
+      else message.warning(`实测未通过：${res.outcome.detail}`);
+      const srcRes = await apiRequest<{ sources: IntelligenceDataSourceStatus[] }>(
+        `/companies/${encodeURIComponent(companyId)}/intelligence/sources`,
+      ).catch(() => null);
+      if (srcRes) setIntelSources(srcRes.sources ?? []);
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '连通测试发起失败');
+    } finally {
+      setProbingKey(null);
     }
   };
 
@@ -1756,6 +1778,7 @@ export function NotificationsAndDataTab({ companyId, isAdmin }: { companyId: str
               <p>
                 内置 {intelSources.filter((s) => !s.requiresKey).length} 项免 Key 全球权威官方与一手数据源开箱即用；另有{' '}
                 {intelSources.filter((s) => s.requiresKey).length} 项可插拔商业/专业官方数据源，配置对应环境变量后自动生效。
+                「测试连通」对数据源发起零成本实测——只有实测通过的源才能确认为真实可用。
               </p>
             </div>
           </div>
@@ -1786,11 +1809,42 @@ export function NotificationsAndDataTab({ companyId, isAdmin }: { companyId: str
                     <td>
                       <div>{src.coverage}</div>
                       <div className="hs-sub-cell">{src.description}</div>
+                      {src.rateLimit ? <div className="hs-sub-cell">限频：{src.rateLimit}</div> : null}
                     </td>
                     <td>
-                      <span className={`aid-badge ${src.configured ? 'aid-badge-ok' : ''}`}>
-                        {src.configured ? (src.requiresKey ? '已接入 · 生效中' : '已启用 · 免 Key') : '可插槽扩展'}
+                      <span
+                        className={`aid-badge ${
+                          src.accessState === 'VERIFIED' ? 'aid-badge-ok' : src.accessState === 'CONFIGURED' ? 'aid-badge-indigo' : ''
+                        }`}
+                      >
+                        {src.accessState === 'VERIFIED'
+                          ? '连通实测通过'
+                          : src.accessState === 'CONFIGURED'
+                            ? src.lastErrorAt
+                              ? '最近实测失败'
+                              : '已配置 · 未实测'
+                            : '可插槽扩展'}
                       </span>
+                      {src.probeSupported !== false && src.accessState !== 'KEY_MISSING' ? (
+                        <button
+                          type="button"
+                          className="rg-btn rg-btn-sm"
+                          style={{ marginLeft: 8 }}
+                          disabled={probingKey !== null}
+                          onClick={() => void probeSource(src.key)}
+                        >
+                          {probingKey === src.key ? '测试中…' : '测试连通'}
+                        </button>
+                      ) : null}
+                      {src.lastSuccessAt ? (
+                        <div className="hs-sub-cell">最近通过：{new Date(src.lastSuccessAt).toLocaleString('zh-CN')}</div>
+                      ) : null}
+                      {src.lastErrorAt && (!src.lastSuccessAt || new Date(src.lastErrorAt) > new Date(src.lastSuccessAt)) ? (
+                        <div className="hs-sub-cell" style={{ color: 'var(--rg-danger, #b42318)' }}>
+                          最近失败：{new Date(src.lastErrorAt).toLocaleString('zh-CN')}
+                          {src.lastError ? ` · ${src.lastError}` : ''}
+                        </div>
+                      ) : null}
                     </td>
                   </tr>
                 ))}
