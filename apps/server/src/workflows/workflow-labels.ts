@@ -21,6 +21,9 @@ export const WORKFLOW_ZH: Record<string, string> = {
   autopilot_cycle_once: '手动托管巡检',
   autopilot_cycle: '托管巡检守护',
   frontier_explore_round: '公开渠道勘探',
+  profile_clarification: '企业资料核对',
+  procurement_watch: '采购线索监测',
+  relationship_care: '客户关系养护',
 };
 
 export function workflowLabel(workflow: string): string {
