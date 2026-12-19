@@ -26,6 +26,7 @@ import { authenticate, writeRoles, reviewRoles, requireRole } from '../auth/inde
 import { resolveCompanyScope, soleWorkspaceCompany } from '../tools/company-scope.js';
 import type { ServerToolContext } from '../tools/index.js';
 import type { ServerEnv } from '../env.js';
+import { rateLimitErrorBuilder, rateLimitIdentityKey } from '../rate-limit.js';
 import type { WorkflowCompletionUiBinder } from '../tools/workflow-completion.js';
 import { deterministicUiActionHandlers } from './deterministic-ui-actions.js';
 import {
@@ -1169,34 +1170,50 @@ export async function registerThreadRoutes(app: FastifyInstance, ctx: ThreadRout
     return { events: await ctx.runtime.listEvents(threadId) };
   });
 
-  app.post('/api/v1/threads/:threadId/messages', { preHandler: requireRole(...writeRoles) }, async (request, reply) => {
-    const { threadId } = z.object({ threadId: z.string().uuid() }).parse(request.params);
-    const body = z
-      .object({ content: z.string().trim().min(1, '请输入消息内容').max(20_000), page: pageReferenceSchema.optional() })
-      .parse(request.body);
-    const currentThread = await requireThread(ctx, threadId, request.user.tenantId);
-    await assertThreadWriteAuthority(request.user, currentThread);
-    await bindDefaultCompany(ctx, request.user, threadId);
-    const refreshedThread = (await ctx.runtime.getThread(threadId)) ?? currentThread;
-    const reference = body.page ? await pageReference(ctx.repository, request.user, refreshedThread.companyId, body.page) : undefined;
-    const result = await ctx.runtime.postMessage(threadId, body.content, reference);
-    if (ctx.harnessStore) {
-      const category = inferThreadCategory(body.content);
-      const patch: Partial<Pick<Thread, 'title' | 'category'>> = {};
-      if (refreshedThread.kind !== 'page_assist') {
-        if (isGenericTitle(refreshedThread.title)) {
-          patch.title = refreshedThread.kind === 'main' ? '外贸主对话' : deriveAutoTitle(body.content);
+  // AI 成本放大闸（安全终审 Wave 1）：每条消息驱动一个 agent 回合（多次模型调用）——
+  // 被盗票根无限制发消息=无限烧费。20 条/分/票根对人类会话极宽限，对脚本放大是硬顶。
+  app.post(
+    '/api/v1/threads/:threadId/messages',
+    {
+      preHandler: requireRole(...writeRoles),
+      config: {
+        rateLimit: {
+          max: ctx.env?.RATE_LIMIT_MESSAGES_MAX ?? 20,
+          timeWindow: '1 minute',
+          keyGenerator: rateLimitIdentityKey,
+          errorResponseBuilder: rateLimitErrorBuilder('发送过于频繁，请稍候片刻再继续'),
+        },
+      },
+    },
+    async (request, reply) => {
+      const { threadId } = z.object({ threadId: z.string().uuid() }).parse(request.params);
+      const body = z
+        .object({ content: z.string().trim().min(1, '请输入消息内容').max(20_000), page: pageReferenceSchema.optional() })
+        .parse(request.body);
+      const currentThread = await requireThread(ctx, threadId, request.user.tenantId);
+      await assertThreadWriteAuthority(request.user, currentThread);
+      await bindDefaultCompany(ctx, request.user, threadId);
+      const refreshedThread = (await ctx.runtime.getThread(threadId)) ?? currentThread;
+      const reference = body.page ? await pageReference(ctx.repository, request.user, refreshedThread.companyId, body.page) : undefined;
+      const result = await ctx.runtime.postMessage(threadId, body.content, reference);
+      if (ctx.harnessStore) {
+        const category = inferThreadCategory(body.content);
+        const patch: Partial<Pick<Thread, 'title' | 'category'>> = {};
+        if (refreshedThread.kind !== 'page_assist') {
+          if (isGenericTitle(refreshedThread.title)) {
+            patch.title = refreshedThread.kind === 'main' ? '外贸主对话' : deriveAutoTitle(body.content);
+          }
+          if (category !== 'general' || !refreshedThread.category) {
+            patch.category = category;
+          }
         }
-        if (category !== 'general' || !refreshedThread.category) {
-          patch.category = category;
+        if (Object.keys(patch).length > 0) {
+          await ctx.harnessStore.updateThread(threadId, patch).catch(() => undefined);
         }
       }
-      if (Object.keys(patch).length > 0) {
-        await ctx.harnessStore.updateThread(threadId, patch).catch(() => undefined);
-      }
-    }
-    return reply.code(result.steered ? 200 : 202).send(result);
-  });
+      return reply.code(result.steered ? 200 : 202).send(result);
+    },
+  );
 
   app.post('/api/v1/threads/:threadId/steer', { preHandler: requireRole(...writeRoles) }, async (request) => {
     const { threadId } = z.object({ threadId: z.string().uuid() }).parse(request.params);

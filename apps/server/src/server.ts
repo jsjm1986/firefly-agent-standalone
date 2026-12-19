@@ -17,6 +17,7 @@ import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import jwt from '@fastify/jwt';
 import multipart from '@fastify/multipart';
+import rateLimit from '@fastify/rate-limit';
 import fastifyStatic from '@fastify/static';
 import { Pool } from 'pg';
 import { ZodError } from 'zod';
@@ -974,6 +975,9 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
   await app.register(cors, { origin: true, credentials: true });
   await app.register(jwt, { secret: env.JWT_SECRET });
   await app.register(multipart);
+  // 速率限制（安全终审 Wave 1）：global:false——逐路由配置，SSE 长连接与常规浏览不受影响。
+  // 限流面：登录/注册/邀请接受（爆破与批量注册）+ 对话消息（AI 成本放大）。
+  await app.register(rateLimit, { global: false });
 
   app.get('/health', async () => ({ ok: true, service: 'firefly-server' }));
   // 详细健康视图属部署侦察信息（供应商拓扑/降级状态/上下文调参）——

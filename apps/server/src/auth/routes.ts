@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { AppError } from '@firefly/shared';
 import { hashPassword, verifyPassword } from '@firefly/domain';
 import type { ServerEnv } from '../env.js';
+import { rateLimitErrorBuilder, rateLimitKey } from '../rate-limit.js';
 import type { Repository } from '../db/types.js';
 import { ANBO_DEMO_EMAIL, ANBO_DEMO_TENANT_NAME, anboDemoPrincipal, type AnboDemoSeed } from '../db/seed.js';
 import { authenticate } from './index.js';
@@ -59,105 +60,144 @@ export type AuthRoutesContext = {
 export async function registerAuthRoutes(app: FastifyInstance, context: AuthRoutesContext): Promise<void> {
   app.get('/api/v1/auth/config', async () => ({ selfRegistrationEnabled: context.env.SELF_REGISTRATION_ENABLED }));
 
-  app.post('/api/v1/auth/register', async (request, reply) => {
-    if (!context.env.SELF_REGISTRATION_ENABLED) {
-      throw new AppError(403, 'REGISTRATION_DISABLED', '当前仅开放邀请注册');
-    }
-    const body = registerSchema.parse(request.body);
-    try {
-      const created = await context.repository.registerTenantOwner({
-        workspace: { seedWorkspace: true },
-        displayName: body.displayName,
-        tenantName: body.tenantName,
-        email: body.email.toLowerCase(),
-        passwordHash: await hashPassword(body.password),
-      });
-      if (!created.workspace) throw new AppError(500, 'WORKSPACE_REQUIRED', '企业开通失败');
-      // 新租户种子额度（拍板：注册送种子余额，TRIAL_DAYS 安慰剂链已退役）——
-      // 幂等键天然防重：同租户种子入账至多一次。种子失败不击沉注册（账户已成立，可事后补登）。
-      const seedCents = context.env.NEW_TENANT_CREDIT_CENTS;
-      if (seedCents > 0 && context.metering) {
-        await context.metering
-          .adjustBalance(
-            created.tenant.id,
-            seedCents,
-            'ADJUSTMENT',
-            '新租户启用额度（$' + (seedCents / 100).toFixed(2) + '）',
-            undefined,
-            'tenant-seed:' + created.tenant.id,
-          )
-          .catch(() => undefined);
+  app.post(
+    '/api/v1/auth/register',
+    {
+      config: {
+        rateLimit: {
+          max: context.env.RATE_LIMIT_REGISTER_MAX,
+          timeWindow: '1 hour',
+          keyGenerator: rateLimitKey,
+          errorResponseBuilder: rateLimitErrorBuilder('注册请求过于频繁，请稍后再试'),
+        },
+      },
+    },
+    async (request, reply) => {
+      if (!context.env.SELF_REGISTRATION_ENABLED) {
+        throw new AppError(403, 'REGISTRATION_DISABLED', '当前仅开放邀请注册');
       }
-      const { company } = created.workspace;
-      return reply.code(201).send({
-        token: app.jwt.sign(created.principal, { expiresIn: '12h' }),
-        principal: created.principal,
-        tenant: created.tenant,
-        member: created.member,
-        company,
-      });
-    } catch (error) {
-      if (isConflict(error)) throw new AppError(409, 'EMAIL_ALREADY_REGISTERED', '该邮箱已注册');
-      throw error;
-    }
-  });
+      const body = registerSchema.parse(request.body);
+      try {
+        const created = await context.repository.registerTenantOwner({
+          workspace: { seedWorkspace: true },
+          displayName: body.displayName,
+          tenantName: body.tenantName,
+          email: body.email.toLowerCase(),
+          passwordHash: await hashPassword(body.password),
+        });
+        if (!created.workspace) throw new AppError(500, 'WORKSPACE_REQUIRED', '企业开通失败');
+        // 新租户种子额度（拍板：注册送种子余额，TRIAL_DAYS 安慰剂链已退役）——
+        // 幂等键天然防重：同租户种子入账至多一次。种子失败不击沉注册（账户已成立，可事后补登）。
+        const seedCents = context.env.NEW_TENANT_CREDIT_CENTS;
+        if (seedCents > 0 && context.metering) {
+          await context.metering
+            .adjustBalance(
+              created.tenant.id,
+              seedCents,
+              'ADJUSTMENT',
+              '新租户启用额度（$' + (seedCents / 100).toFixed(2) + '）',
+              undefined,
+              'tenant-seed:' + created.tenant.id,
+            )
+            .catch(() => undefined);
+        }
+        const { company } = created.workspace;
+        return reply.code(201).send({
+          token: app.jwt.sign(created.principal, { expiresIn: '12h' }),
+          principal: created.principal,
+          tenant: created.tenant,
+          member: created.member,
+          company,
+        });
+      } catch (error) {
+        if (isConflict(error)) throw new AppError(409, 'EMAIL_ALREADY_REGISTERED', '该邮箱已注册');
+        throw error;
+      }
+    },
+  );
 
-  app.post('/api/v1/auth/login', async (request) => {
-    const body = loginSchema.parse(request.body);
-    const loginName = (body.login ?? body.email ?? '').toLowerCase();
-    if (
-      context.env.NODE_ENV !== 'production' &&
-      context.env.DEMO_LOGIN_PASSWORD &&
-      loginName === 'egoint' &&
-      body.password === context.env.DEMO_LOGIN_PASSWORD
-    ) {
-      const principal = anboDemoPrincipal();
-      await context.repository.bootstrapPrincipal(principal, ANBO_DEMO_TENANT_NAME);
-      if (context.seedAnboDemo) await context.seedAnboDemo(context.repository, principal);
+  app.post(
+    '/api/v1/auth/login',
+    {
+      config: {
+        rateLimit: {
+          max: context.env.RATE_LIMIT_LOGIN_MAX,
+          timeWindow: '5 minutes',
+          keyGenerator: rateLimitKey,
+          errorResponseBuilder: rateLimitErrorBuilder('尝试过于频繁，请 5 分钟后再试'),
+        },
+      },
+    },
+    async (request) => {
+      const body = loginSchema.parse(request.body);
+      const loginName = (body.login ?? body.email ?? '').toLowerCase();
+      if (
+        context.env.NODE_ENV !== 'production' &&
+        context.env.DEMO_LOGIN_PASSWORD &&
+        loginName === 'egoint' &&
+        body.password === context.env.DEMO_LOGIN_PASSWORD
+      ) {
+        const principal = anboDemoPrincipal();
+        await context.repository.bootstrapPrincipal(principal, ANBO_DEMO_TENANT_NAME);
+        if (context.seedAnboDemo) await context.seedAnboDemo(context.repository, principal);
+        return {
+          token: app.jwt.sign(principal, { expiresIn: '12h' }),
+          principal,
+          displayName: 'Egoint 测试账号',
+        };
+      }
+
+      const identity = await context.repository.findAuthIdentity(loginName);
+      if (!identity || identity.status !== 'ACTIVE' || !(await verifyPassword(body.password, identity.passwordHash))) {
+        throw new AppError(401, 'INVALID_CREDENTIALS', '账号或密码不正确');
+      }
+      // 平台吊销闸：租户被停用即全租户拒登（成员停用已由 identity.status 拦截）。
+      const account = await context.repository.getAuthAccountStatus(identity.userId).catch(() => null);
+      if (account && (account.userStatus !== 'ACTIVE' || account.tenantStatus !== 'ACTIVE')) {
+        throw new AppError(403, 'ACCOUNT_DISABLED', '账号已停用，请联系平台运营方');
+      }
+      void context.repository.touchLastLogin(identity.userId);
+      const principal = { tenantId: identity.tenantId, userId: identity.userId, email: identity.email, role: identity.role };
       return {
-        token: app.jwt.sign(principal, { expiresIn: '12h' }),
+        token: app.jwt.sign({ ...principal, credentialSession: true }, { expiresIn: '12h' }),
         principal,
-        displayName: 'Egoint 测试账号',
+        displayName: identity.displayName,
       };
-    }
+    },
+  );
 
-    const identity = await context.repository.findAuthIdentity(loginName);
-    if (!identity || identity.status !== 'ACTIVE' || !(await verifyPassword(body.password, identity.passwordHash))) {
-      throw new AppError(401, 'INVALID_CREDENTIALS', '账号或密码不正确');
-    }
-    // 平台吊销闸：租户被停用即全租户拒登（成员停用已由 identity.status 拦截）。
-    const account = await context.repository.getAuthAccountStatus(identity.userId).catch(() => null);
-    if (account && (account.userStatus !== 'ACTIVE' || account.tenantStatus !== 'ACTIVE')) {
-      throw new AppError(403, 'ACCOUNT_DISABLED', '账号已停用，请联系平台运营方');
-    }
-    void context.repository.touchLastLogin(identity.userId);
-    const principal = { tenantId: identity.tenantId, userId: identity.userId, email: identity.email, role: identity.role };
-    return {
-      token: app.jwt.sign({ ...principal, credentialSession: true }, { expiresIn: '12h' }),
-      principal,
-      displayName: identity.displayName,
-    };
-  });
-
-  app.post('/api/v1/auth/accept-invitation', async (request, reply) => {
-    const body = acceptSchema.parse(request.body);
-    const hash = tokenHash(body.token);
-    const invitation = await context.repository.findInvitationByTokenHash(hash);
-    if (!invitation || invitation.status !== 'PENDING') throw new AppError(410, 'INVITATION_INVALID', '邀请链接无效或已过期');
-    try {
-      const accepted = await context.repository.acceptInvitation({
-        tokenHash: hash,
-        displayName: body.displayName,
-        passwordHash: await hashPassword(body.password),
-      });
-      return reply
-        .code(201)
-        .send({ token: app.jwt.sign({ ...accepted.principal, credentialSession: true }, { expiresIn: '12h' }), ...accepted });
-    } catch (error) {
-      if (isConflict(error)) throw new AppError(409, 'EMAIL_ALREADY_REGISTERED', '该邮箱已注册');
-      throw new AppError(410, 'INVITATION_INVALID', '邀请链接无效或已过期');
-    }
-  });
+  app.post(
+    '/api/v1/auth/accept-invitation',
+    {
+      config: {
+        rateLimit: {
+          max: context.env.RATE_LIMIT_REGISTER_MAX,
+          timeWindow: '1 hour',
+          keyGenerator: rateLimitKey,
+          errorResponseBuilder: rateLimitErrorBuilder('请求过于频繁，请稍后再试'),
+        },
+      },
+    },
+    async (request, reply) => {
+      const body = acceptSchema.parse(request.body);
+      const hash = tokenHash(body.token);
+      const invitation = await context.repository.findInvitationByTokenHash(hash);
+      if (!invitation || invitation.status !== 'PENDING') throw new AppError(410, 'INVITATION_INVALID', '邀请链接无效或已过期');
+      try {
+        const accepted = await context.repository.acceptInvitation({
+          tokenHash: hash,
+          displayName: body.displayName,
+          passwordHash: await hashPassword(body.password),
+        });
+        return reply
+          .code(201)
+          .send({ token: app.jwt.sign({ ...accepted.principal, credentialSession: true }, { expiresIn: '12h' }), ...accepted });
+      } catch (error) {
+        if (isConflict(error)) throw new AppError(409, 'EMAIL_ALREADY_REGISTERED', '该邮箱已注册');
+        throw new AppError(410, 'INVITATION_INVALID', '邀请链接无效或已过期');
+      }
+    },
+  );
 
   app.post('/api/v1/tenant/invitations', { preHandler: authenticate }, async (request, reply) => {
     if (!['OWNER', 'ADMIN'].includes(request.user.role)) throw new AppError(403, 'FORBIDDEN', '无权执行此操作');

@@ -53,6 +53,11 @@ const envSchema = z
     // 自助注册开放下任何租户 OWNER 都不应染指全局计费事实源——空名册=写禁用（纯运维注入）。
     PLATFORM_OPERATOR_EMAILS: z.string().default(''),
     NEW_TENANT_CREDIT_CENTS: z.coerce.number().int().min(0).max(1_000_000).default(5000),
+    // 速率限制（安全终审 Wave 1）：此前全平台零限流——登录可在线爆破、AI 端点无成本放大防护。
+    // 键维度见 server.ts rateLimitKey：cloudflared 隧道拓扑下真实客户端 IP 在 cf-connecting-ip。
+    RATE_LIMIT_LOGIN_MAX: z.coerce.number().int().min(1).max(100_000).default(10),
+    RATE_LIMIT_REGISTER_MAX: z.coerce.number().int().min(1).max(100_000).default(8),
+    RATE_LIMIT_MESSAGES_MAX: z.coerce.number().int().min(1).max(100_000).default(20),
     PORT: z.coerce.number().int().min(1).max(65535).default(8787),
     HOST: z.string().default('127.0.0.1'),
     UPLOAD_DIR: z.string().default('.local/uploads'),
@@ -132,6 +137,9 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
     'BILLING_ENFORCEMENT_ENABLED',
     'PLATFORM_OPERATOR_EMAILS',
     'NEW_TENANT_CREDIT_CENTS',
+    'RATE_LIMIT_LOGIN_MAX',
+    'RATE_LIMIT_REGISTER_MAX',
+    'RATE_LIMIT_MESSAGES_MAX',
     'PORT',
     'HOST',
     'UPLOAD_DIR',
@@ -210,6 +218,11 @@ export function testEnv(overrides: Partial<ServerEnv> = {}): ServerEnv {
     AGENT_COMPACTION_KEEP_RECENT_TURNS: 16,
     AGENT_SLIM_TOOL_AFTER_TURNS: 12,
     AGENT_SLIM_TOOL_MAX_CHARS: 2_000,
+    // 测试默认高位宽限——既有测试在同实例上多次登录/注册/发消息不应被限流误伤；
+    // 限流语义本身由专项测试以低限额覆盖验证。
+    RATE_LIMIT_LOGIN_MAX: 10_000,
+    RATE_LIMIT_REGISTER_MAX: 10_000,
+    RATE_LIMIT_MESSAGES_MAX: 10_000,
     UPLOAD_DIR: '.local/uploads',
     EMAIL_TOKEN_ENCRYPTION_KEY: undefined,
     FIREFLY_PRIVATE_TENANT_ID: undefined,
