@@ -150,11 +150,13 @@ export const STEP_ZH: Record<string, string> = {
 
 /** 步骤 ID 解析为中文：先精确匹配，再逐级削尾匹配动态后缀（inspect-buyer-007 → inspect-buyer → inspect）。 */
 export function resolveStepZh(stepId: string): string {
-  if (STEP_ZH[stepId]) return STEP_ZH[stepId];
+  const exact = STEP_ZH[stepId] as string | undefined;
+  if (exact) return exact;
   let cursor = stepId;
   while (cursor.includes('-')) {
     cursor = cursor.slice(0, cursor.lastIndexOf('-'));
-    if (STEP_ZH[cursor]) return STEP_ZH[cursor];
+    const hit = STEP_ZH[cursor] as string | undefined;
+    if (hit) return hit;
   }
   return stepId;
 }
