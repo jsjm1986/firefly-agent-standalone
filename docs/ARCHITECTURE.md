@@ -205,7 +205,7 @@ type RetryPolicy = { maximumAttempts: number, initialIntervalMs: number, backoff
 - 测试：内存/SQLite 不实现，直接 Postgres（docker）；但引擎核心逻辑可单测（用 testcontainers 或 docker compose pg，测试脚本自动起停或跳过）。
 
 **v1 工作流清单**（对应旧业务能力）：
-`profile_analysis`、`market_research`（支持 official、archive、live、procurement）、`buyer_discovery`、`buyer_development`、`buyer_enrichment`、`outreach_generate`、`outreach_batch`、`conversation_reply`、`mailbox_triage`、`followup_refresh`、`opportunity_assess`、`prepare_rfq`、`review_generate`、`content_generate`、`source_extraction`、`profile_clarification`、`profile_gap_reminder`、`daily_buyers`、`procurement_watch`、`relationship_care`、`screenshot_parse`、`email_sync`、`autopilot_cycle`。
+`profile_analysis`、`market_research`（支持 official、archive、live、procurement）、`buyer_discovery`、`buyer_development`、`buyer_enrichment`、`outreach_generate`、`outreach_batch`、`conversation_reply`、`mailbox_triage`、`followup_refresh`、`opportunity_assess`、`prepare_rfq`、`review_generate`、`content_generate`、`source_extraction`、`profile_clarification`、`profile_gap_reminder`、`daily_buyers`、`procurement_watch`、`relationship_care`、`screenshot_parse`、`email_sync`、`autopilot_cycle`、`autopilot_cycle_once`、`frontier_explore_round`。
 
 `POST /api/v1/threads/:threadId/materials` 接收单文件或 ZIP。官网可通过同一路径下的 `/url` 或 `profile_add_website` 进入相同的资料整理流程。`source_extraction` 保存每份资料的检查点，以有版本的信号接收补件或归属确认，再复用画像工作流。新用户可先提供资料，再确认企业。
 
@@ -222,6 +222,13 @@ type RetryPolicy = { maximumAttempts: number, initialIntervalMs: number, backoff
 - `prepare_rfq` 根据真实询盘评估或读取商机，并准备或复用回复草稿。商机入口向报价构建器传入客户和商机，报价版本固化关联。
 - 订单履约基于正式报价、真实订单编号和双方确认依据。调整单项承诺日时保留其他日期，按订单原币显示实收与差额。工作区待办聚合来信、客户跟进以及到期出运、收款和复购。单证可引用登记凭据，分批出运按实际批次核算。经营复盘按币种分别统计期内登记订单金额与实际到账。
 - `autopilot_cycle` 是 B2B 外贸全自动托管总控工作流，统筹收信意图路由（退订 / 硬退信熔断 / 休假延后 / 转介建联 / 常规要目录 / RFQ 询盘）、商业联系人补全（Apollo + Hunter）与高置信买家自动入池核验、多步开发序列（D0/D4/D10/D21）及每日离屏战报推送（企微/飞书/钉钉/ntfy/邮件）。支持 `SUPERVISED_BATCH`（稳健批示包一键放行）与 `FULL_AUTOPILOT`（全自动外发，RFQ 与熔断仍属 L3 红线拦截）两级自治，配套通用 SMTP/IMAP 邮箱连接（含 MIME 附件、4 周渐进预热、买家当地时间工作时段调度与硬退信自动熔断）、企业基础价目表（RFQ 确定性 BigInt 报价试算）、正式 PDF 贸易单证导出以及一屏式《企业托管档案确认单》（`POST /profile/quick-confirm`）。
+
+**执行平面统一纪律（BE-00，2026-12-19 起）**：所有分钟级长任务一律经 durable 执行承载，严禁会话内或 HTTP 请求内同步内联执行——原三处绕行平面（UI「立即巡检」同步端点、`autopilot_run_cycle` 会话工具内联执行、`frontier_explore_next` 会话内联勘探）已分别转为 `autopilot_cycle_once` 与 `frontier_explore_round` 持久化工作流：启动即得任务身份、进度卡可见、取消可传导。具体语义：
+
+- 手动巡检（UI run-once 端点与 `autopilot_run_cycle` 工具共用 `autopilot_cycle_once`）经 Postgres 会话级咨询锁互斥，同一企业同一时刻只执行一轮，抢锁失败如实跳过而非叠加；幂等键按分钟桶防连击。完成后在同一 durable 步骤内向主对话 system_announce 如实汇报（汇报与副作用同步骤，取消无法抑制汇报）。
+- 全球勘探三条独立内联路径（`frontier_explore_next` 工具、`prepare_market_buyers` 组合路径、REST `/discovery/frontier/explore` 端点）统一进 `frontier_explore_round`；第四条路径——托管巡检内的低水位自动补池——本就在 durable 步骤内执行，改为透传同一 `shouldAbort` 探针获得中途取消能力。工作流内调勘探轮时传 `shouldAbort` 探针：取消命中即在**最终落库前**中止，已研判候选全部丢弃、候选池零写入（勘探轮唯一业务写操作集中在末尾一次落库）；完成或中止都在同步骤内如实汇报。REST 端点转为立即返回任务身份，前端按图谱轮次轮询感知完成。
+- 托管巡检周期（`autopilot_cycle` 守护与单轮共用同一实现）在各阶段边界与内嵌勘探调用中主动探测 `ctx.isCancelled()`——取消命中即带已完成部分的如实汇总提前返回，后续阶段（含发信/入池写操作）不再执行。`WorkflowContext.isCancelled()` 是长步骤内部的主动探测点；跨进程取消仍以步骤边界为准。
+- 取消只停止当前执行实例，不等于停用托管：托管看门狗在 `enabled=true` 时仍会拉起新一轮——这是有意语义（取消 ≠ 停用），停用须走 `autopilot_configure`。
 
 ### 6.1 AI-first 作业档案与全球勘探扩展
 

@@ -315,6 +315,10 @@ export async function runMarketFrontierExploreRound(
   p: Principal,
   companyId: string,
   req: FrontierExploreRequest,
+  control?: {
+    /** 协作式取消探测：在 AI 追加调用与最终落库前检查；命中则放弃全部写入（BE-00 取消纪律）。 */
+    shouldAbort?: () => boolean;
+  },
 ): Promise<{
   frontier: MarketDiscoveryFrontier;
   prospects: ProspectPoolItem[];
@@ -322,6 +326,8 @@ export async function runMarketFrontierExploreRound(
   filteredOut: Array<{ prospect: ProspectPoolItem; verdict: AiBuyerVerdict; reason: string }>;
   executedSlices: MarketDiscoveryFrontier['slices'];
   roundLog: MarketDiscoveryFrontier['recentRounds'][number];
+  /** 协作式取消命中：本轮在落库前被中止，候选与勘探状态均未写入（调用方应如实告知用户）。 */
+  aborted?: boolean;
 }> {
   const { frontier, prospects, planInput, dossier } = await getMarketDiscoveryFrontier(
     deps.repository,
@@ -353,6 +359,20 @@ export async function runMarketFrontierExploreRound(
       : {}),
   });
 
+  // 协作式取消探测点①：切片勘探（网络检索+AI 研判，无副作用）完成后、自适应 AI 调用前。
+  // 命中即放弃后续 AI 成本与全部写入——BE-00 纪律：取消后不得有任何业务副作用静默落库。
+  if (control?.shouldAbort?.()) {
+    return {
+      frontier,
+      prospects,
+      newProspects: result.newProspects,
+      filteredOut: result.filteredOut,
+      executedSlices: result.executedSlices,
+      roundLog: result.roundLog,
+      aborted: true,
+    };
+  }
+
   // 按本轮真实命中与同行拦截反馈，动态让 AI 追加 1–2 个更精准的下一轮切口
   let finalFrontier = result.frontier;
   let finalRoundLog = result.roundLog;
@@ -372,6 +392,19 @@ export async function runMarketFrontierExploreRound(
         recentRounds: [finalRoundLog, ...result.frontier.recentRounds.slice(1)],
       };
     }
+  }
+
+  // 协作式取消探测点②：全轮唯一业务写操作（saveFrontierAndPool）之前的最后防线。
+  if (control?.shouldAbort?.()) {
+    return {
+      frontier,
+      prospects,
+      newProspects: result.newProspects,
+      filteredOut: result.filteredOut,
+      executedSlices: result.executedSlices,
+      roundLog: finalRoundLog,
+      aborted: true,
+    };
   }
 
   const mergedProspects = [...result.newProspects, ...prospects];
@@ -757,4 +790,105 @@ export async function updateFrontierBlueprint(
 
   await saveFrontierAndPool(repo, p, companyId, nextFrontier, prospects);
   return { frontier: nextFrontier, prospects };
+}
+
+/* ---------- frontier_explore_round 持久化工作流（BE-00 三平面统一 · 勘探平面） ---------- */
+
+import { z } from 'zod';
+import { defineWorkflow, type WorkflowDefinition } from '@firefly/durable';
+import { announceToMainThread } from './announce.js';
+
+export const FRONTIER_EXPLORE_WORKFLOW = 'frontier_explore_round';
+
+const frontierExploreWorkflowInput = z.object({
+  companyId: z.string().uuid(),
+  userId: z.string().uuid(),
+  threadId: z.string().uuid().optional(),
+  countryCode: z.string().trim().min(2).max(3),
+  productName: z.string().trim().max(160).optional(),
+  offeringMode: z.enum(['STANDARD_GOODS', 'CUSTOM_OEM', 'ENGINEERING_PROJECT', 'CONSUMER_GOODS', 'SOFTWARE_SERVICE']).optional(),
+  industryLabel: z.string().trim().max(100).optional(),
+  sliceCount: z.number().int().min(1).max(3).default(2),
+  sliceId: z.string().trim().max(120).optional(),
+  refreshBlueprint: z.boolean().optional(),
+  snowballTarget: z
+    .object({
+      mode: z.enum(['SNOWBALL_BRAND', 'SNOWBALL_AWARD', 'SNOWBALL_LOOKALIKE']),
+      companyName: z.string().trim().min(2).max(160),
+      domain: z.string().trim().max(160).optional(),
+      hint: z.string().trim().max(240).optional(),
+    })
+    .optional(),
+});
+
+/**
+ * 单轮全球勘探持久化工作流：替代会话内同步内联执行（BE-00 事故平面——取消后仍在跑、
+ * 副作用静默落库）。durable 化后具备任务身份、进度可见、协作式取消：
+ * 取消经 ctx.isCancelled() 探针在最终落库前拦截，候选绝不静默写入；
+ * 无论完成还是中止，都在同一 durable 步骤内向主对话如实汇报。
+ */
+export function defineFrontierExploreWorkflow(deps: DiscoveryFrontierDeps): WorkflowDefinition<unknown, unknown> {
+  return defineWorkflow({
+    name: FRONTIER_EXPLORE_WORKFLOW,
+    inputSchema: frontierExploreWorkflowInput,
+    run: async (ctx, input) => {
+      const principal: Principal = { tenantId: ctx.tenantId, userId: input.userId, email: 'frontier@firefly.local', role: 'OWNER' };
+      const report = await ctx.step('explore-round', async () => {
+        const result = await runMarketFrontierExploreRound(
+          deps,
+          principal,
+          input.companyId,
+          {
+            countryCode: input.countryCode.toUpperCase(),
+            ...(input.productName ? { productName: input.productName } : {}),
+            ...(input.offeringMode ? { offeringMode: input.offeringMode } : {}),
+            ...(input.industryLabel ? { industryLabel: input.industryLabel } : {}),
+            sliceCount: input.sliceCount ?? 2,
+            ...(input.sliceId ? { sliceId: input.sliceId } : {}),
+            ...(input.refreshBlueprint ? { refreshBlueprint: true } : {}),
+            ...(input.snowballTarget ? { snowballTarget: input.snowballTarget } : {}),
+          },
+          { shouldAbort: () => ctx.isCancelled() },
+        );
+        const countryLabel = result.frontier.countryNameZh || input.countryCode.toUpperCase();
+        // 如实汇报与落库在同一 durable 步骤：取消只能停在步骤边界，汇报绝不被抑制。
+        if (deps.announce) {
+          await announceToMainThread(deps.announce, principal, input.companyId, {
+            dedupeKey: `frontier-explore:${ctx.runId}`,
+            category: 'workflow',
+            title: result.aborted ? '勘探已按要求停止' : `「${countryLabel}」勘探完成`,
+            summary: result.aborted
+              ? `本轮「${countryLabel}」勘探在写入前已停止：已研判的 ${result.newProspects.length} 家候选按要求全部丢弃，候选池未发生任何变化。`
+              : `第 ${result.roundLog.round} 轮勘探完成：新发现 ${result.newProspects.length} 家候选买家已进入「${countryLabel}」候选池${result.filteredOut.length > 0 ? `，AI 拦截同行/噪声 ${result.filteredOut.length} 家` : ''}。可直接对我说「查看候选池」或「把高分买家入池」。`,
+          }).catch(() => undefined);
+        }
+        // 步骤结果只保留精简投影——完整候选对象体积大且不重现业务状态（落库为准）。
+        return {
+          aborted: result.aborted ?? false,
+          round: result.roundLog.round,
+          countryCode: result.frontier.countryCode,
+          countryNameZh: result.frontier.countryNameZh,
+          newCount: result.newProspects.length,
+          filteredOutCount: result.filteredOut.length,
+          poolTotal: result.prospects.length,
+          roundLog: {
+            duplicateSkippedCount: result.roundLog.duplicateSkippedCount,
+            negativeDomainsApplied: result.roundLog.negativeDomainsApplied,
+          },
+          executedSlices: result.executedSlices.map((s) => ({ id: s.id, label: s.label })),
+          newProspects: result.newProspects.slice(0, 20).map((prospect) => ({
+            id: prospect.id,
+            legalName: prospect.legalName,
+            domain: prospect.domain,
+            countryCode: prospect.countryCode,
+            buyerRole: prospect.buyerRole,
+            matchScore: prospect.matchScore,
+            sliceLabel: prospect.sliceLabel,
+            ...(prospect.snowballFrom ? { snowballFrom: prospect.snowballFrom } : {}),
+          })),
+        };
+      });
+      return report;
+    },
+  }) as unknown as WorkflowDefinition<unknown, unknown>;
 }

@@ -257,6 +257,9 @@ export class MemoryWorkflowRunner implements WorkflowRunner {
       stepIdempotencyKey(name: string): string {
         return `${record.runId}:${name}:${(counters.get(name) ?? 0) + 1}`;
       },
+      isCancelled(): boolean {
+        return record.status === 'cancelled';
+      },
     };
     const this_emit_step = (type: string, step: string, detail: string) => {
       this.emit({

@@ -84,6 +84,13 @@ export interface WorkflowContext {
    * （此时 seq 即该步骤序号，重跑同一尝试序列时键值稳定）。
    */
   stepIdempotencyKey(name: string): string;
+  /**
+   * 协作式取消探测：本进程内该运行是否已被请求取消。
+   * 供长步骤内部在关键业务写操作前主动探测并提前退出（如勘探轮在最终落库前放弃写入），
+   * 避免「已取消但副作用静默落库」。与步骤边界的取消检查同语义：覆盖本进程取消路径，
+   * 跨进程取消仍以步骤边界检查为准。
+   */
+  isCancelled(): boolean;
 }
 
 /** 工作流定义（defineWorkflow 的产物）。 */
@@ -285,6 +292,10 @@ class PassContext implements WorkflowContext {
   stepIdempotencyKey(name: string): string {
     const seq = this.executingStepSeq ?? this.seqCounter + 1;
     return `${this.runId}:${seq}:${name}`;
+  }
+
+  isCancelled(): boolean {
+    return this.controller.aborted || this.engine.isCancelledInProcess(this.runId);
   }
 
   signalHandled(name: string): boolean {

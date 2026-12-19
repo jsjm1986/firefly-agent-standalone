@@ -313,10 +313,12 @@ export function GlobalProspectExplorer({
     const key = opts?.snowballTarget ? `snow:${opts.snowballTarget.companyName}` : opts?.sliceId ? `slice:${opts.sliceId}` : 'next';
     setExploringKey(key);
     try {
-      const res = await apiRequest<{
-        frontier: MarketDiscoveryFrontier;
-        prospects: ProspectPoolItem[];
-        newProspects: ProspectPoolItem[];
+      // 勘探已 durable 化：接口立即返回，执行在后台持久化工作流中进行（可取消、进度可见）。
+      // 前端按图谱轮次轮询感知完成；中止/取消时轮次不推进，超时后如实引导去主对话看汇报。
+      const baseline = frontier?.totalRounds ?? 0;
+      await apiRequest<{
+        started: boolean;
+        runId: string;
         message?: string;
       }>(`/companies/${encodeURIComponent(companyId)}/discovery/frontier/explore`, {
         method: 'POST',
@@ -328,12 +330,37 @@ export function GlobalProspectExplorer({
           ...(opts?.snowballTarget ? { snowballTarget: opts.snowballTarget } : {}),
         },
       });
-      setFrontier(res.frontier);
-      setProspects(res.prospects);
-      setStatusFilter('ACTIVE');
-      message.success(res.message || `本轮勘探新发现 ${res.newProspects.length} 家唯一潜在客户`);
+      const deadline = Date.now() + 8 * 60_000;
+      let completed: { frontier: MarketDiscoveryFrontier; prospects: ProspectPoolItem[] } | null = null;
+      while (Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 5000));
+        try {
+          const qs = new URLSearchParams({
+            countryCode,
+            ...(productName.trim() ? { productName: productName.trim() } : {}),
+          });
+          const polled = await apiRequest<{ frontier: MarketDiscoveryFrontier; prospects: ProspectPoolItem[] }>(
+            `/companies/${encodeURIComponent(companyId)}/discovery/frontier?${qs.toString()}`,
+          );
+          if (polled.frontier && polled.frontier.totalRounds > baseline) {
+            completed = polled;
+            break;
+          }
+        } catch {
+          /* 瞬时网络错误忽略，继续轮询 */
+        }
+      }
+      if (completed) {
+        setFrontier(completed.frontier);
+        setProspects(completed.prospects);
+        setStatusFilter('ACTIVE');
+        const fresh = completed.prospects.filter((p) => p.status !== 'DISMISSED' && p.status !== 'PROMOTED').length;
+        message.success(`本轮勘探完成：候选池已更新（待处理候选 ${fresh} 家，结果已在主对话如实汇报）`);
+      } else {
+        message.info('勘探仍在进行中或已按要求停止：完成后将在主对话如实汇报，候选池会自动更新');
+      }
     } catch (cause) {
-      message.error(cause instanceof Error ? cause.message : '勘探执行失败');
+      message.error(cause instanceof Error ? cause.message : '勘探启动失败');
     } finally {
       setExploringKey(null);
     }

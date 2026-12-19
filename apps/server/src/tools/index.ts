@@ -136,7 +136,7 @@ import {
   batchFrontierProspectAction,
   getMarketDiscoveryFrontier,
   listCompanyDiscoveryFrontiers,
-  runMarketFrontierExploreRound,
+  FRONTIER_EXPLORE_WORKFLOW,
 } from '../workflows/discovery-frontier.js';
 import { recommendCrossIndustryMarketsWithAi } from '../workflows/ai-demand-discovery.js';
 import { getGlobalMarketPortfolio, listPortfolioCountryStats, updateGlobalMarketPortfolio } from '../workflows/global-market-portfolio.js';
@@ -2436,66 +2436,19 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
               (e) => e.status === 'EXCLUDED' && e.countryCode === input.countryCode,
             );
             if ((activeInPortfolio || portfolio?.rolloutMode === 'GLOBAL_AUTO') && !excludedInPortfolio) {
-              const res = await runMarketFrontierExploreRound(
-                {
-                  repository: ctx.repository,
-                  env: ctx.env,
-                  ...(ctx.chatProvider ? { chatProvider: ctx.chatProvider } : {}),
-                  ...(ctx.autopilotDeps?.fetchFn ? { fetchFn: ctx.autopilotDeps.fetchFn } : {}),
-                  ...(ctx.autopilotDeps?.dnsResolver ? { dnsResolver: ctx.autopilotDeps.dnsResolver } : {}),
-                  ...(ctx.autopilotDeps?.websiteReader ? { websiteReader: ctx.autopilotDeps.websiteReader } : {}),
-                  ...(ctx.autopilotDeps?.deepseekWebTools ? { deepseekWebTools: ctx.autopilotDeps.deepseekWebTools } : {}),
-                },
-                ctx.principal,
-                companyId,
+              // durable 勘探（frontier_explore_round）：替代原同步内联执行——BE-00 事故平面，
+              // 取消后仍在跑、副作用静默落库。deferred 挂起后完成投影回灌结果。
+              return start(
+                ctx,
+                FRONTIER_EXPLORE_WORKFLOW,
                 {
                   countryCode: input.countryCode.toUpperCase(),
                   ...(input.product ? { productName: input.product } : {}),
                   sliceCount: 2,
+                  companyId,
                 },
+                `已启动「${input.countryCode.toUpperCase()}」全球勘探：后台持久化执行、进度可见、可随时取消，完成后如实汇报`,
               );
-              const doneSlices = res.frontier.slices.filter((s) => s.status !== 'PENDING').length;
-              const blocks: UiBlock[] = [
-                uiBlock(
-                  'MetricRow',
-                  {
-                    metrics: [
-                      { label: '勘探轮次 / 进度', value: `第 ${res.roundLog.round} 轮 · ${doneSlices}/${res.frontier.slices.length}` },
-                      { label: 'AI 研判净新增', value: `${res.newProspects.length} 家` },
-                      { label: '累计唯一候选池', value: `${res.frontier.totalUniqueProspects} 家` },
-                    ],
-                  },
-                  '展示本轮全球三维非重复勘探汇总指标',
-                ),
-              ];
-              if (res.newProspects.length) {
-                blocks.push(
-                  uiBlock(
-                    'DataTable',
-                    {
-                      title: `${res.frontier.countryNameZh} · 第 ${res.roundLog.round} 轮潜在需求客户`,
-                      columns: [
-                        { key: 'legalName', title: '企业名称' },
-                        { key: 'role', title: 'AI 买方角色' },
-                        { key: 'demandReason', title: 'AI 需求依据' },
-                        { key: 'domain', title: '官网 / 核验状态' },
-                      ],
-                      rows: res.newProspects.slice(0, 12).map((p) => ({
-                        legalName: p.legalName,
-                        role: p.aiBuyerCategory || p.buyerRole || p.sliceLabel,
-                        demandReason: p.aiDemandReason || p.summary,
-                        domain: `${p.domain ?? '待深挖'}｜匹配 ${p.matchScore}`,
-                      })),
-                    },
-                    '展示本轮发现的潜在客户',
-                  ),
-                );
-              }
-              return {
-                output: res,
-                summary: `已通过全球三维勘探完成 ${res.frontier.countryNameZh}（${res.frontier.countryCode}）第 ${res.roundLog.round} 轮找客：净新增 ${res.newProspects.length} 家潜在客户（累计 ${res.frontier.totalUniqueProspects} 家）`,
-                ui: blocks,
-              };
             }
           }
           return start(ctx, BUYER_MATCH_WORKFLOW, { ...input, resumeMatching: true }, '正在准备目标市场的候选买家');
@@ -6274,19 +6227,14 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
           snowballHint?: string;
         };
         const companyId = await companyIdOf(ctx, parsed);
-        const res = await runMarketFrontierExploreRound(
+        // durable 勘探（frontier_explore_round）：替代原会话内同步内联执行——BE-00 事故平面
+        // （取消后仍在跑、3 家候选静默写入候选池）。deferred 挂起后取消可传导至工作流，
+        // 协作式探针在最终落库前拦截，副作用绝不静默发生；完成/中止都如实汇报。
+        return start(
+          ctx,
+          FRONTIER_EXPLORE_WORKFLOW,
           {
-            repository: ctx.repository,
-            env: ctx.env,
-            ...(ctx.chatProvider ? { chatProvider: ctx.chatProvider } : {}),
-            ...(ctx.autopilotDeps?.fetchFn ? { fetchFn: ctx.autopilotDeps.fetchFn } : {}),
-            ...(ctx.autopilotDeps?.dnsResolver ? { dnsResolver: ctx.autopilotDeps.dnsResolver } : {}),
-            ...(ctx.autopilotDeps?.websiteReader ? { websiteReader: ctx.autopilotDeps.websiteReader } : {}),
-            ...(ctx.autopilotDeps?.deepseekWebTools ? { deepseekWebTools: ctx.autopilotDeps.deepseekWebTools } : {}),
-          },
-          ctx.principal,
-          companyId,
-          {
+            companyId,
             countryCode: parsed.countryCode.toUpperCase(),
             ...(parsed.productName ? { productName: parsed.productName } : {}),
             ...(parsed.offeringMode ? { offeringMode: parsed.offeringMode } : {}),
@@ -6303,92 +6251,8 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
                 }
               : {}),
           },
+          `已启动「${parsed.countryCode.toUpperCase()}」全球勘探：后台持久化执行、进度可见、可随时取消，完成后如实汇报`,
         );
-        const doneSlices = res.frontier.slices.filter((s) => s.status !== 'PENDING').length;
-        const aiFiltered = res.filteredOut.length;
-        const blocks: UiBlock[] = [
-          uiBlock(
-            'MetricRow',
-            {
-              metrics: [
-                { label: '勘探轮次 / 进度', value: `第 ${res.roundLog.round} 轮 · ${doneSlices}/${res.frontier.slices.length}` },
-                {
-                  label: 'AI 研判净新增',
-                  value: `${res.newProspects.length} 家`,
-                  hint: `排重 ${res.roundLog.duplicateSkippedCount}${aiFiltered > 0 ? ` · AI拦截同行/无关 ${aiFiltered}` : ''}`,
-                },
-                { label: '累计唯一候选池', value: `${res.frontier.totalUniqueProspects} 家` },
-                { label: '已见域名避重', value: `${res.roundLog.negativeDomainsApplied} 域名` },
-              ],
-            },
-            '展示本轮 AI 需求研判与非重复全球勘探汇总指标',
-          ),
-        ];
-        if (res.newProspects.length) {
-          blocks.push(
-            uiBlock(
-              'DataTable',
-              {
-                title: `${res.frontier.countryNameZh} · 第 ${res.roundLog.round} 轮 AI 研判通过的潜在需求客户`,
-                columns: [
-                  { key: 'legalName', title: '企业名称' },
-                  { key: 'role', title: 'AI 买方角色' },
-                  { key: 'demandReason', title: 'AI 需求依据（为什么需要我们）' },
-                  { key: 'domain', title: '官网 / 核验状态' },
-                ],
-                rows: res.newProspects.slice(0, 12).map((p) => ({
-                  legalName: p.legalName,
-                  role: p.aiBuyerCategory || p.buyerRole || p.sliceLabel,
-                  demandReason: p.aiDemandReason || p.summary,
-                  domain: `${[p.domain ?? '', p.lei ? `法人码 ${p.lei}` : ''].filter(Boolean).join(' · ') || '待深挖'}｜匹配 ${p.matchScore}${p.mxVerified ? ' · 邮局可收信' : ''}`,
-                })),
-              },
-              '展示本轮通过 AI 需求研判的唯一潜在客户',
-            ),
-          );
-        }
-        const pendingSlices = res.frontier.slices.filter((s) => s.status === 'PENDING').length;
-        const quickActions: Array<{
-          action: string;
-          label: string;
-          style?: 'primary' | 'default' | 'danger';
-          payload?: Record<string, unknown>;
-        }> = [];
-        if (pendingSlices > 0) {
-          quickActions.push({
-            action: 'agent-choice',
-            label: `继续勘探下一批切片（余 ${pendingSlices} 个）`,
-            style: 'primary',
-            payload: {
-              choiceKey: 'frontier_next_round',
-              choiceLabel: `继续勘探 ${res.frontier.countryNameZh}（${res.frontier.countryCode}）下一批未探索切片`,
-              countryCode: res.frontier.countryCode,
-              productName: res.frontier.productName,
-            },
-          });
-        }
-        const topProspect = res.newProspects[0];
-        if (topProspect) {
-          quickActions.push({
-            action: 'agent-choice',
-            label: `围绕「${topProspect.legalName.slice(0, 18)}」做雪球裂变`,
-            style: 'default',
-            payload: {
-              choiceKey: 'frontier_snowball',
-              choiceLabel: `围绕「${topProspect.legalName}」在 ${res.frontier.countryNameZh}（${res.frontier.countryCode}）做同类与代理雪球裂变`,
-              countryCode: res.frontier.countryCode,
-              companyName: topProspect.legalName,
-            },
-          });
-        }
-        if (quickActions.length > 0) {
-          blocks.push(uiBlock('ActionBar', { actions: quickActions }, '提供下一轮非重复勘探或雪球裂变的快捷触发入口'));
-        }
-        return {
-          output: res,
-          summary: `第 ${res.roundLog.round} 轮非重复勘探完成（${res.executedSlices.map((s) => s.label).join(' + ')}）：新发现 ${res.newProspects.length} 家唯一潜在客户，累计候选池 ${res.frontier.totalUniqueProspects} 家`,
-          ui: blocks,
-        };
       },
     },
 

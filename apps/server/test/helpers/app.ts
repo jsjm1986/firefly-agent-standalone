@@ -3,7 +3,6 @@ import { MemoryHarnessStore, FakeChatProvider } from '@firefly/harness';
 import { FakeModelGateway, hashPassword } from '@firefly/domain';
 import { MemoryRepository } from '../../src/db/memory-repository.js';
 import { MemoryWorkflowRunner } from '../../src/workflows/runner.js';
-import { createWorkflowDefinitions } from '../../src/workflows/definitions.js';
 import { buildServer, type BuiltServer } from '../../src/server.js';
 import { testEnv, type ServerEnv } from '../../src/env.js';
 
@@ -16,19 +15,19 @@ export type TestApp = {
 export async function createTestApp(envOverrides: Partial<ServerEnv> = {}, overrides?: Record<string, unknown>): Promise<TestApp> {
   const repository = new MemoryRepository();
   const modelGateway = new FakeModelGateway();
-  const workflowRunner = new MemoryWorkflowRunner();
-  for (const definition of createWorkflowDefinitions({ repository, modelGateway })) workflowRunner.register(definition);
+  // 不在此预注册裸定义、也不把 runner 传给 buildServer：server 内部装配才会用完整依赖
+  // （autopilot/discoveryFrontier 等）注册全部工作流——预注册裸定义的 runner 会导致
+  // frontier_explore_round / autopilot_cycle_once 等条件注册的工作流在测试中根本不存在。
   const app = await buildServer({
     env: testEnv(envOverrides),
     repository,
     harnessStore: new MemoryHarnessStore(),
     chatProvider: new FakeChatProvider(),
     modelGateway,
-    workflowRunner,
     runMigrations: false,
     ...(overrides ?? {}),
   });
-  return { app, repository, workflowRunner };
+  return { app, repository, workflowRunner: app.workflowRunner as unknown as MemoryWorkflowRunner };
 }
 
 /** 仅复现升级前还没有企业的租户。自助注册始终使用下面的真实注册接口。 */

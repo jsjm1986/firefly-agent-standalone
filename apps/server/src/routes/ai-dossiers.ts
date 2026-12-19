@@ -46,6 +46,7 @@ import type { ChatProvider } from '@firefly/harness';
 import type { Repository } from '../db/types.js';
 import type { ServerEnv } from '../env.js';
 import type { EnrichmentClient } from '../workflows/enrichment-pipeline.js';
+import type { WorkflowRunner } from '../workflows/runner.js';
 import type { AnnounceDeps } from '../workflows/announce.js';
 import { authenticate, requireRole, writeRoles } from '../auth/index.js';
 import { getCompanyAiProfile, updateCompanyAiProfile } from '../workflows/company-ai-profile.js';
@@ -76,7 +77,7 @@ import {
   promoteFrontierPoolProspect,
   replanMarketDiscoveryFrontier,
   restoreFrontierPoolProspect,
-  runMarketFrontierExploreRound,
+  FRONTIER_EXPLORE_WORKFLOW,
   updateFrontierBlueprint,
 } from '../workflows/discovery-frontier.js';
 import { recommendCrossIndustryMarketsWithAi } from '../workflows/ai-demand-discovery.js';
@@ -90,6 +91,7 @@ import {
 export type AiDossierRouteDeps = {
   repository: Repository;
   env: ServerEnv;
+  workflowRunner?: WorkflowRunner;
   chatProvider?: ChatProvider;
   websiteReader?: BuyerWebsiteReader;
   dnsResolver?: BuyerDnsResolver;
@@ -604,12 +606,19 @@ export async function registerAiDossierRoutes(app: FastifyInstance, deps: AiDoss
     const { companyId } = companyParam.parse(request.params);
     await requireCompany(request.user, companyId);
     const body = frontierExploreRequestSchema.parse(request.body ?? {});
-    const res = await runMarketFrontierExploreRound(frontierDeps, request.user, companyId, body);
-    const aiFilterNote = res.filteredOut.length > 0 ? `，AI 自动拦截同行/无关 ${res.filteredOut.length} 家` : '';
+    // durable 勘探（frontier_explore_round）：替代原同步内联执行——原路径 HTTP 长连分钟级等待、
+    // 无任务身份、无法取消、关闭浏览器后执行沦为孤儿继续写库。前端轮询图谱轮次感知完成。
+    if (!deps.workflowRunner) throw new AppError(503, 'WORKFLOW_UNAVAILABLE', '后台任务引擎不可用');
+    const started = await deps.workflowRunner.startWorkflow(
+      FRONTIER_EXPLORE_WORKFLOW,
+      { ...body, companyId, userId: request.user.userId },
+      { tenantId: request.user.tenantId },
+    );
     return {
       ok: true,
-      ...res,
-      message: `第 ${res.roundLog.round} 轮勘探完成（${res.executedSlices.map((s) => s.label).join(' + ')}）：AI 研判通过净新增 ${res.newProspects.length} 家潜在客户（跳过重复 ${res.roundLog.duplicateSkippedCount} 家${aiFilterNote}）`,
+      started: true,
+      runId: started.runId,
+      message: '勘探已在后台启动：进度可见、可随时取消，完成后候选池自动更新并在主对话如实汇报',
     };
   });
 

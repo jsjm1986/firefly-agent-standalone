@@ -119,6 +119,7 @@ import {
   startAutopilotWatchdog,
   type AutopilotDeps,
 } from './workflows/autopilot.js';
+import type { DiscoveryFrontierDeps } from './workflows/discovery-frontier.js';
 
 export type BuildServerOptions = {
   env: ServerEnv;
@@ -412,12 +413,28 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
     sendZohoEmail: (principal, draftId, kind, companyId, expected) =>
       sendReviewedCompanyEmail(emailContext, principal, draftId, kind, undefined, companyId, expected),
   };
+  // 全球勘探依赖：与原会话工具内联装配同源（网络检索/验真能力复用托管依赖），
+  // 供 frontier_explore_round durable 工作流替代原同步内联执行平面。
+  const discoveryFrontierDeps: DiscoveryFrontierDeps = {
+    env,
+    repository,
+    // AI 提供商与原路由内联装配严格同源：任何非 fake 的 chatProvider（含测试注入的 mock）
+    // 都要参与勘探研判——realCompactionProvider 排除了显式 override，直接用会把测试与
+    // 定制部署的 AI 能力静默降级成无研判（同行/噪声全部入池）。
+    ...(!(chatProvider instanceof FakeChatProvider) ? { chatProvider } : {}),
+    ...(autopilotDeps.fetchFn ? { fetchFn: autopilotDeps.fetchFn } : {}),
+    ...(autopilotDeps.dnsResolver ? { dnsResolver: autopilotDeps.dnsResolver } : {}),
+    ...(autopilotDeps.websiteReader ? { websiteReader: autopilotDeps.websiteReader } : {}),
+    ...(autopilotDeps.deepseekWebTools ? { deepseekWebTools: autopilotDeps.deepseekWebTools } : {}),
+    ...(autopilotDeps.enrichmentClient ? { enrichmentClient: autopilotDeps.enrichmentClient } : {}),
+  };
   const definitions = createWorkflowDefinitions({
     repository,
     modelGateway,
     uploadStorage,
     websiteSourceFetcher,
     autopilot: autopilotDeps,
+    discoveryFrontier: discoveryFrontierDeps,
     enableLiveGlobalDiscovery: env.NODE_ENV !== 'test' && env.MODEL_PROVIDER !== 'fake',
     ...(deepseekWebTools ? { deepseekWebTools } : {}),
     ...(realCompactionProvider ? { chatProvider: realCompactionProvider } : {}),
@@ -480,25 +497,29 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
     syncInbox: (principal, companyId, requestId) => syncCompanyInbox(emailContext, principal, companyId, requestId),
     scheduleInbox: (principal, companyId, subscription, dueAt) =>
       scheduleCompanyInbox(workflowRunner!, principal, companyId, subscription, dueAt),
+    // fake 模型模式（测试/本地无密钥）不装配真实视觉解析器——否则截图解析会带着空密钥
+    // 打真实 DeepSeek/OpenAI 端点。缺省后工作流回退到模型网关自带能力（fake 网关有确定性实现）。
     screenshotParser:
-      env.MODEL_PROVIDER === 'deepseek' || !env.OPENAI_API_KEY
-        ? new ConversationScreenshotParser(
-            env.DEEPSEEK_API_KEY,
-            env.DEEPSEEK_BASE_URL ?? 'https://api.deepseek.com/v1',
-            env.DEEPSEEK_MODEL_VISION ?? env.DEEPSEEK_MODEL ?? 'deepseek-chat',
-          )
-        : new ConversationScreenshotParser(
-            env.OPENAI_API_KEY,
-            env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1',
-            env.OPENAI_MODEL_VISION ?? 'gpt-4.1-mini',
-            env.DEEPSEEK_API_KEY
-              ? {
-                  apiKey: env.DEEPSEEK_API_KEY,
-                  baseUrl: env.DEEPSEEK_BASE_URL ?? 'https://api.deepseek.com/v1',
-                  model: env.DEEPSEEK_MODEL_VISION ?? env.DEEPSEEK_MODEL ?? 'deepseek-chat',
-                }
-              : undefined,
-          ),
+      env.MODEL_PROVIDER === 'fake'
+        ? undefined
+        : env.MODEL_PROVIDER === 'deepseek' || !env.OPENAI_API_KEY
+          ? new ConversationScreenshotParser(
+              env.DEEPSEEK_API_KEY,
+              env.DEEPSEEK_BASE_URL ?? 'https://api.deepseek.com/v1',
+              env.DEEPSEEK_MODEL_VISION ?? env.DEEPSEEK_MODEL ?? 'deepseek-chat',
+            )
+          : new ConversationScreenshotParser(
+              env.OPENAI_API_KEY,
+              env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1',
+              env.OPENAI_MODEL_VISION ?? 'gpt-4.1-mini',
+              env.DEEPSEEK_API_KEY
+                ? {
+                    apiKey: env.DEEPSEEK_API_KEY,
+                    baseUrl: env.DEEPSEEK_BASE_URL ?? 'https://api.deepseek.com/v1',
+                    model: env.DEEPSEEK_MODEL_VISION ?? env.DEEPSEEK_MODEL ?? 'deepseek-chat',
+                  }
+                : undefined,
+            ),
   });
   // DATABASE_URL 缺失时回落内存仓储仅限非生产环境（生产 fail-fast 见函数入口）。
   let durableEngine: DurableEngine | undefined;
@@ -736,6 +757,7 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
   // 回填托管与后台长任务的 Announce & Dreaming 依赖，使后台事件主动回传至企业唯一主对话。
   const announceDeps = { runtime, harnessStore };
   autopilotDeps.announce = announceDeps;
+  discoveryFrontierDeps.announce = announceDeps;
   autopilotDeps.harnessStore = harnessStore;
   if (realCompactionProvider) autopilotDeps.compactionProvider = realCompactionProvider;
 
@@ -885,6 +907,7 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
   await registerAiDossierRoutes(app, {
     repository,
     env,
+    workflowRunner: workflowRunner!,
     websiteReader: websiteSourceFetcher,
     announce: announceDeps,
     ...(deepseekWebTools ? { deepseekWebTools } : {}),

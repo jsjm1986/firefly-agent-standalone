@@ -9,6 +9,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildNegativeExcludedQuery, type DeepSeekWebTools } from '@firefly/domain';
 import { createTestApp, registerUser, auth } from './helpers/app.js';
+import { waitForWorkflow } from './helpers/workflows.js';
 import { createServerTools } from '../src/tools/index.js';
 import { testEnv } from '../src/env.js';
 
@@ -193,11 +194,32 @@ describe('全球三维非重复勘探图谱与潜在客户候选池', () => {
       return new Response('ok', { status: 200 });
     }) as typeof fetch;
 
-    const { app, repository } = await createTestApp({}, { fetchFn: mockFetch, deepseekWebTools: mockDeepSeekTools });
+    const { app, repository, workflowRunner } = await createTestApp({}, { fetchFn: mockFetch, deepseekWebTools: mockDeepSeekTools });
 
     try {
       const user = await registerUser(app, 'frontier-e2e@firefly.test', '便携彩超测试工厂');
       const companyId = user.company.id;
+
+      // durable 勘探契约：POST 立即返回任务身份，轮次结果在工作流输出中如实投影。
+      const exploreAndWait = async (payload: Record<string, unknown>) => {
+        const res = await app.inject({
+          method: 'POST',
+          url: `/api/v1/companies/${companyId}/discovery/frontier/explore`,
+          headers: auth(user.token),
+          payload,
+        });
+        expect(res.statusCode).toBe(200);
+        const startBody = res.json() as { started: boolean; runId: string };
+        expect(startBody.started).toBe(true);
+        const snap = await waitForWorkflow(workflowRunner, startBody.runId);
+        expect(snap.status).toBe('completed');
+        return snap.output as {
+          round: number;
+          newCount: number;
+          roundLog: { duplicateSkippedCount: number; negativeDomainsApplied: number };
+          newProspects: Array<{ id: string; legalName: string; domain?: string; snowballFrom?: string }>;
+        };
+      };
 
       // 1) 初始化德国勘探图谱
       const initRes = await app.inject({
@@ -214,33 +236,13 @@ describe('全球三维非重复勘探图谱与潜在客户候选池', () => {
       const frontierKey = initBody.frontier.frontierKey;
 
       // 2) 第 1 轮探索（自动领取不同维度切片）
-      const r1 = await app.inject({
-        method: 'POST',
-        url: `/api/v1/companies/${companyId}/discovery/frontier/explore`,
-        headers: auth(user.token),
-        payload: { countryCode: 'DE', productName: '便携式医用彩超', offeringMode: 'STANDARD_GOODS', sliceCount: 2 },
-      });
-      expect(r1.statusCode).toBe(200);
-      const b1 = r1.json() as {
-        newProspects: Array<{ id: string; legalName: string; domain?: string }>;
-        frontier: { totalRounds: number; seenDomains: string[] };
-      };
-      expect(b1.frontier.totalRounds).toBe(1);
+      const b1 = await exploreAndWait({ countryCode: 'DE', productName: '便携式医用彩超', offeringMode: 'STANDARD_GOODS', sliceCount: 2 });
+      expect(b1.round).toBe(1);
       expect(b1.newProspects.some((p) => p.domain === 'dormed.de')).toBe(true);
       expect(b1.newProspects.some((p) => p.domain === 'ksmedizintechnik.de')).toBe(true);
 
       // 3) 第 2 轮探索：验证查询自动注入了 -site:dormed.de / -site:ksmedizintechnik.de，且返回的新买家与第 1 轮完全 0 重复！
-      const r2 = await app.inject({
-        method: 'POST',
-        url: `/api/v1/companies/${companyId}/discovery/frontier/explore`,
-        headers: auth(user.token),
-        payload: { countryCode: 'DE', productName: '便携式医用彩超', offeringMode: 'STANDARD_GOODS', sliceCount: 2 },
-      });
-      expect(r2.statusCode).toBe(200);
-      const b2 = r2.json() as {
-        newProspects: Array<{ id: string; domain?: string }>;
-        roundLog: { duplicateSkippedCount: number; negativeDomainsApplied: number };
-      };
+      const b2 = await exploreAndWait({ countryCode: 'DE', productName: '便携式医用彩超', offeringMode: 'STANDARD_GOODS', sliceCount: 2 });
       expect(b2.roundLog.negativeDomainsApplied).toBeGreaterThanOrEqual(2);
       expect(b2.roundLog.duplicateSkippedCount).toBeGreaterThanOrEqual(1);
       expect(capturedSearchQueries.some((q) => q.includes('-site:dormed.de'))).toBe(true);
@@ -252,37 +254,29 @@ describe('全球三维非重复勘探图谱与潜在客户候选池', () => {
 
       // 4) 定向运行「展会/协会名录整页收割」切片（验证 /v1/tools/fetch 批量提取出 bavariasono.de & nordicmedtech.de，跳过 alibaba.com）
       const dirSlice = initBody.frontier.slices.find((s) => s.dimension === 'DIRECTORY_HARVEST')!;
-      const rDir = await app.inject({
-        method: 'POST',
-        url: `/api/v1/companies/${companyId}/discovery/frontier/explore`,
-        headers: auth(user.token),
-        payload: { countryCode: 'DE', productName: '便携式医用彩超', offeringMode: 'STANDARD_GOODS', sliceId: dirSlice.id, sliceCount: 1 },
+      const bDir = await exploreAndWait({
+        countryCode: 'DE',
+        productName: '便携式医用彩超',
+        offeringMode: 'STANDARD_GOODS',
+        sliceId: dirSlice.id,
+        sliceCount: 1,
       });
-      expect(rDir.statusCode).toBe(200);
-      const bDir = rDir.json() as { newProspects: Array<{ domain?: string }> };
       expect(bDir.newProspects.some((p) => p.domain === 'bavariasono.de')).toBe(true);
       expect(bDir.newProspects.some((p) => p.domain === 'nordicmedtech.de')).toBe(true);
       expect(bDir.newProspects.some((p) => p.domain === 'alibaba.com')).toBe(false);
 
       // 5) 以 DORMED 为种子执行雪球裂变（SNOWBALL_BRAND）→ 发现全新代理商 sonopro-de.de 且自动跳过重复的 dormed.de
-      const rSnow = await app.inject({
-        method: 'POST',
-        url: `/api/v1/companies/${companyId}/discovery/frontier/explore`,
-        headers: auth(user.token),
-        payload: {
-          countryCode: 'DE',
-          productName: '便携式医用彩超',
-          offeringMode: 'STANDARD_GOODS',
-          snowballTarget: {
-            mode: 'SNOWBALL_BRAND',
-            companyName: 'SONORING DORMED',
-            domain: 'dormed.de',
-            hint: 'Chison portable ultrasound',
-          },
+      const bSnow = await exploreAndWait({
+        countryCode: 'DE',
+        productName: '便携式医用彩超',
+        offeringMode: 'STANDARD_GOODS',
+        snowballTarget: {
+          mode: 'SNOWBALL_BRAND',
+          companyName: 'SONORING DORMED',
+          domain: 'dormed.de',
+          hint: 'Chison portable ultrasound',
         },
       });
-      expect(rSnow.statusCode).toBe(200);
-      const bSnow = rSnow.json() as { newProspects: Array<{ domain?: string; snowballFrom?: string }> };
       expect(bSnow.newProspects.some((p) => p.domain === 'sonopro-de.de' && p.snowballFrom === 'SONORING DORMED')).toBe(true);
       expect(bSnow.newProspects.some((p) => p.domain === 'dormed.de')).toBe(false);
 
@@ -331,7 +325,8 @@ describe('全球三维非重复勘探图谱与潜在客户候选池', () => {
       expect(dismissBody.prospect.status).toBe('DISMISSED');
       expect(dismissBody.frontier.seenDomains).toContain('ksmedizintechnik.de');
 
-      // 9) 对话工具 frontier_explore_next 端到端验证（输出合规 AI2UI MetricRow + DataTable）
+      // 9) 对话工具 frontier_explore_next 端到端验证：deferred durable 契约——
+      // 工具立即返回任务身份与进度卡（不再同步阻塞），后台完成后候选如实落池。
       const tools = createServerTools();
       const tool = tools.find((t) => t.name === 'frontier_explore_next');
       expect(tool).toBeTruthy();
@@ -345,6 +340,7 @@ describe('全球三维非重复勘探图谱与潜在客户候选池', () => {
           },
           repository,
           env: testEnv(),
+          workflowRunner,
           autopilotDeps: {
             repository,
             env: testEnv(),
@@ -360,8 +356,16 @@ describe('全球三维非重复勘探图谱与潜在客户候选池', () => {
           sliceCount: 1,
         },
       );
-      expect(toolRes.summary).toContain('非重复勘探完成');
-      expect(toolRes.ui?.some((b) => b.component === 'MetricRow')).toBe(true);
+      expect(toolRes.summary).toContain('已启动');
+      expect(toolRes.summary).toContain('可随时取消');
+      const toolOutput = toolRes.output as { runId: string; workflow: string };
+      expect(toolOutput.workflow).toBe('frontier_explore_round');
+      // 后台工作流真实完成：候选池新增如实发生（不再是静默副作用）
+      const toolSnap = await waitForWorkflow(workflowRunner, toolOutput.runId);
+      expect(toolSnap.status).toBe('completed');
+      const toolRound = toolSnap.output as { aborted: boolean; newCount: number };
+      expect(toolRound.aborted).toBe(false);
+      expect(toolRound.newCount).toBeGreaterThanOrEqual(0);
     } finally {
       await app.close();
     }

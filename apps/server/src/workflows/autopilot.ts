@@ -803,8 +803,9 @@ export async function runAutopilotCycle(
   p: Principal,
   companyId: string,
   runId: string = randomUUID(),
+  control?: { shouldAbort?: () => boolean },
 ): Promise<AutopilotCycleSummary> {
-  if (!deps.pool) return runAutopilotCycleInner(deps, p, companyId, runId);
+  if (!deps.pool) return runAutopilotCycleInner(deps, p, companyId, runId, control);
   const client = await deps.pool.connect();
   try {
     const lockKey = `autopilot-cycle:${companyId}`;
@@ -827,7 +828,7 @@ export async function runAutopilotCycle(
       };
     }
     try {
-      return await runAutopilotCycleInner(deps, p, companyId, runId);
+      return await runAutopilotCycleInner(deps, p, companyId, runId, control);
     } finally {
       await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [lockKey]).catch(() => undefined);
     }
@@ -841,6 +842,7 @@ async function runAutopilotCycleInner(
   p: Principal,
   companyId: string,
   runId: string = randomUUID(),
+  control?: { shouldAbort?: () => boolean },
 ): Promise<AutopilotCycleSummary> {
   const { repository: repo, modelGateway } = deps;
   const company = await repo.getCompany(p, companyId);
@@ -865,7 +867,19 @@ async function runAutopilotCycleInner(
     notes: [],
   };
 
+  // 取消探针：巡检是分钟级长任务且整体作为 durable 单步执行，步骤边界取消粒度过粗。
+  // 各阶段开头主动探测——命中即带着已完成部分的如实汇总提前返回，后续阶段（含发信/入池写操作）不再执行。
+  const abortIfCancelled = (): AutopilotCycleSummary | null => {
+    if (!control?.shouldAbort?.()) return null;
+    summary.notes.push('巡检已按要求中止：后续阶段未执行，以上仅为中止前已完成部分的如实汇总。');
+    return summary;
+  };
+
   // ========== 阶段 1：同步收件箱（Zoho + IMAP）与智能意图路由 ==========
+  {
+    const early = abortIfCancelled();
+    if (early) return early;
+  }
   const inboundBatch: Array<{ customerId: string; conversationId: string; channelId: string; text: string; messageId?: string }> = [];
 
   const zohoConn = await repo.getEmailConnection(p, companyId).catch(() => null);
@@ -1372,6 +1386,10 @@ async function runAutopilotCycleInner(
   }
 
   // ========== 阶段 2：商业补全 + 自动入池核验 + 无候选时自动按已选市场找买家（L1） ==========
+  {
+    const early = abortIfCancelled();
+    if (early) return early;
+  }
   if (policy.autoEnrichAndImport && policy.dailyEnrichCap > 0) {
     const hasCommercialEnricher = Boolean(deps.enrichmentClient || deps.env.APOLLO_API_KEY || deps.env.HUNTER_API_KEY);
     const enricher = hasCommercialEnricher ? (deps.enrichmentClient ?? createEnrichmentClient(deps.env, deps.fetchFn)) : null;
@@ -1681,11 +1699,17 @@ async function runAutopilotCycleInner(
             : undefined;
           if (picked) {
             try {
-              const exp = await runMarketFrontierExploreRound(frontierDepsForAuto, p, companyId, {
-                countryCode: picked.countryCode,
-                ...(matchedFr?.productName ? { productName: matchedFr.productName } : {}),
-                sliceCount: 1,
-              });
+              const exp = await runMarketFrontierExploreRound(
+                frontierDepsForAuto,
+                p,
+                companyId,
+                {
+                  countryCode: picked.countryCode,
+                  ...(matchedFr?.productName ? { productName: matchedFr.productName } : {}),
+                  sliceCount: 1,
+                },
+                { ...(control?.shouldAbort ? { shouldAbort: control.shouldAbort } : {}) },
+              );
               // 当轮新发现的高潜候选立即做最多 2 家邮箱补齐与入池，避免拖到下一轮巡检才可写信
               let immediateImported = 0;
               const freshCandidates = exp.newProspects
@@ -1906,6 +1930,10 @@ async function runAutopilotCycleInner(
   }
 
   // ========== 阶段 3：多步自动开发序列推进（OUTREACH_SEQUENCE） ==========
+  {
+    const early = abortIfCancelled();
+    if (early) return early;
+  }
   if (policy.autoFollowUpSequence && profile && publicClaimsAll.length > 0) {
     const sales = await salesContext(repo, p, companyId);
     const freshCustomers = await repo.listCustomers(p, companyId);
@@ -2554,7 +2582,9 @@ export function defineAutopilotOnceWorkflow(deps: AutopilotDeps): WorkflowDefini
     run: async (ctx, input) => {
       const principal: Principal = { tenantId: ctx.tenantId, userId: input.userId, email: 'autopilot@firefly.local', role: 'OWNER' };
       const summary = await ctx.step('run-cycle', async () => {
-        const result = await runAutopilotCycle(deps, principal, input.companyId, `${ctx.runId}:once`);
+        const result = await runAutopilotCycle(deps, principal, input.companyId, `${ctx.runId}:once`, {
+          shouldAbort: () => ctx.isCancelled(),
+        });
         if (deps.announce) {
           const skipped = result.notes.some((note) => note.includes('另一轮巡检正在执行'));
           await announceToMainThread(deps.announce, principal, input.companyId, {
@@ -2593,7 +2623,11 @@ export function defineAutopilotWorkflow(deps: AutopilotDeps): WorkflowDefinition
         });
         if (!policy) return { stopped: true, rounds: i };
 
-        await ctx.step(`run-cycle-${round}`, () => runAutopilotCycle(deps, principal, input.companyId, `${ctx.runId}:r${round}`));
+        await ctx.step(`run-cycle-${round}`, () =>
+          runAutopilotCycle(deps, principal, input.companyId, `${ctx.runId}:r${round}`, {
+            shouldAbort: () => ctx.isCancelled(),
+          }),
+        );
 
         await ctx.step(`maybe-digest-${round}`, async () => {
           const zone = await businessZone(deps.repository, principal, input.companyId);

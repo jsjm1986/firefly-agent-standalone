@@ -50,6 +50,7 @@ import {
 } from './buyer-matching.js';
 import { defineOutreachBatch } from './outreach-batch.js';
 import { defineAutopilotOnceWorkflow, defineAutopilotWorkflow, type AutopilotDeps } from './autopilot.js';
+import { defineFrontierExploreWorkflow, type DiscoveryFrontierDeps } from './discovery-frontier.js';
 import { assertReplyCurrent, replyDraftId, reusableReply } from './reply-basis.js';
 /**
  * v1 核心业务工作流定义。
@@ -140,6 +141,7 @@ function scopedSteps(ctx: WorkflowContext, prefix: string): WorkflowContext {
     sleep: (ms) => ctx.sleep(ms),
     waitSignal: (name, options) => ctx.waitSignal(`${prefix}-${name}`, options),
     signalHandled: (name) => ctx.signalHandled(`${prefix}-${name}`),
+    isCancelled: () => ctx.isCancelled(),
   };
 }
 const base = z.object({ companyId: z.string().uuid(), userId: z.string().uuid(), threadId: z.string().uuid().optional() });
@@ -227,6 +229,8 @@ export type WorkflowDeps = {
   billingEnforcementEnabled?: boolean;
   /** 全自动外贸托管依赖（提供时注册 autopilot_cycle 工作流）。 */
   autopilot?: AutopilotDeps;
+  /** 全球勘探依赖（提供时注册 frontier_explore_round 工作流）。 */
+  discoveryFrontier?: DiscoveryFrontierDeps;
   /** 可选真实大模型：供事件驱动的 AI 作业档案自动深度编译使用。 */
   chatProvider?: ChatProvider;
   /** 是否启用生产态跨行业全球权威种子扫描与发现期 DNS/HTTPS 验真（测试默认关闭，除非显式注入 fetcher/dns）。 */
@@ -3403,5 +3407,6 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
     screenshotParse,
     emailSync,
     ...(deps.autopilot ? [defineAutopilotWorkflow(deps.autopilot), defineAutopilotOnceWorkflow(deps.autopilot)] : []),
+    ...(deps.discoveryFrontier ? [defineFrontierExploreWorkflow(deps.discoveryFrontier)] : []),
   ] as Array<WorkflowDefinition<unknown, unknown>>;
 }

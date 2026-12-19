@@ -4,6 +4,7 @@ import type { ChatProvider } from '@firefly/harness';
 import type { DeepSeekWebTools } from '@firefly/domain';
 import { createServerTools } from '../src/tools/index.js';
 import { auth, createTestApp, registerUser } from './helpers/app.js';
+import { waitForWorkflow } from './helpers/workflows.js';
 
 function createMockAiDemandProvider(): ChatProvider {
   return {
@@ -232,7 +233,7 @@ describe('全行业 AI 需求推演、同行拦截与跨行业选国闭环', () 
     const mockFetch: typeof fetch = async () =>
       new Response('<html><body>ThermoLogistik GmbH GDP Pharma Logistics</body></html>', { status: 200 });
 
-    const { app, repository } = await createTestApp(
+    const { app, repository, workflowRunner } = await createTestApp(
       {},
       {
         chatProvider: createMockAiDemandProvider(),
@@ -292,17 +293,46 @@ describe('全行业 AI 需求推演、同行拦截与跨行业选国闭环', () 
         },
       });
       expect(expRes.statusCode).toBe(200);
-      const expBody = expRes.json();
+      // durable 勘探契约：接口立即返回任务身份，等待后台工作流完成后校验真实落库状态
+      const expStart = expRes.json() as { started: boolean; runId: string };
+      expect(expStart.started).toBe(true);
+      const expSnap = await waitForWorkflow(workflowRunner, expStart.runId);
+      expect(expSnap.status).toBe('completed');
+      const expRound = expSnap.output as { newCount: number; filteredOutCount: number };
+      // 3 家搜回结果中，同行（pcm-maker.de）与资讯站（coldnews.de）被 AI 精准拦截，仅 1 家真买家入池！
+      expect(expRound.newCount).toBe(1);
+      expect(expRound.filteredOutCount).toBe(2);
+      const stateRes = await app.inject({
+        method: 'GET',
+        url: `/api/v1/companies/${companyId}/discovery/frontier?countryCode=DE&productName=${encodeURIComponent('冷链相变蓄冷板')}`,
+        headers: auth(user.token),
+      });
+      expect(stateRes.statusCode).toBe(200);
+      const expBody = stateRes.json() as {
+        frontier: {
+          frontierKey: string;
+          aiBlueprint?: { generatedBy: string; buyerArchetypes: unknown[] };
+          aiFilteredOutCount: number;
+          seenDomains: string[];
+        };
+        prospects: Array<Record<string, unknown>>;
+      };
       expect(expBody.frontier.aiBlueprint?.generatedBy).toBe('AI');
       expect(expBody.frontier.aiBlueprint?.buyerArchetypes.length).toBe(2);
-      // 3 家搜回结果中，同行（pcm-maker.de）与资讯站（coldnews.de）被 AI 精准拦截，仅 1 家真买家入池！
-      expect(expBody.newProspects).toHaveLength(1);
-      expect(expBody.filteredOut).toHaveLength(2);
       expect(expBody.frontier.aiFilteredOutCount).toBe(2);
       expect(expBody.frontier.seenDomains).toContain('pcm-maker.de');
       expect(expBody.frontier.seenDomains).toContain('bavaria-sofa.de');
+      expect(expBody.prospects).toHaveLength(1);
 
-      const qualified = expBody.newProspects[0];
+      const qualified = expBody.prospects[0] as {
+        id: string;
+        legalName: string;
+        aiVerdict: string;
+        aiQualificationStage: string;
+        aiBuyerCategory: string;
+        aiDemandReason: string;
+        aiOutreachAngle: string;
+      };
       expect(qualified.legalName).toBe('ThermoLogistik GmbH');
       expect(qualified.aiVerdict).toBe('QUALIFIED_BUYER');
       expect(qualified.aiQualificationStage).toBe('SNIPPET_AI');
