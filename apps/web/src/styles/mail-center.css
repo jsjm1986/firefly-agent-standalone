@@ -1408,3 +1408,348 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* ========== 渠道一级导航（原型意图：渠道即一级筛选，各带实时计数） ========== */
+.mc-channelbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 6px 16px;
+  background: var(--surface-raised);
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.mc-channeltabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-wrap: wrap;
+}
+
+.mc-chtab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border: none;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  font-family: inherit;
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    color 0.15s ease;
+}
+
+.mc-chtab:hover {
+  background: var(--accent-faint);
+}
+
+.mc-chtab.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.mc-chtab-count {
+  font-size: 11px;
+  opacity: 0.72;
+  font-variant-numeric: tabular-nums;
+}
+
+.mc-chtab.has-unclaimed .mc-chtab-count {
+  color: var(--warning, #a36705);
+  font-weight: 700;
+  opacity: 1;
+}
+
+.mc-chtab.is-wanum {
+  border: 1px solid var(--line);
+  font-size: 12px;
+  padding: 3px 9px;
+}
+
+.mc-channelbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.mc-chbar-btn {
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: var(--surface-raised);
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    color 0.15s ease;
+  white-space: nowrap;
+}
+
+.mc-chbar-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.mc-chbar-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* ========== 会话内 AI 推进顾问（实况判断 + 编号步骤 + 快捷动作） ========== */
+.mc-nba-dock {
+  padding: 0 20px 10px;
+  background: var(--canvas);
+}
+
+.mc-nba {
+  border: 1px solid var(--accent-line);
+  background: var(--accent-faint);
+  border-radius: 6px;
+  padding: 12px 16px 12px;
+}
+
+.mc-nba-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.mc-nba-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.mc-nba-action {
+  padding: 3px 10px;
+  border: 1px solid var(--accent-line);
+  border-radius: 2px;
+  background: var(--surface-raised);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.mc-nba-action:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.mc-nba-situation {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--ink-soft);
+}
+
+.mc-nba-situation strong {
+  color: var(--ink);
+}
+
+.mc-nba-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.mc-nba-steps li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ink);
+}
+
+.mc-nba-num {
+  flex-shrink: 0;
+  width: 17px;
+  height: 17px;
+  margin-top: 1px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ========== 未归属渠道视图 ========== */
+.mc-unclaimed-view {
+  padding: 14px 16px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.mc-unclaimed-intro {
+  margin: 0 0 12px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--muted);
+}
+
+.mc-unclaimed-cards {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mc-unclaimed-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  background: var(--surface-raised);
+  transition: border-color 0.15s ease;
+}
+
+.mc-unclaimed-card:hover {
+  border-color: var(--accent-line);
+}
+
+.mc-unclaimed-card-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mc-unclaimed-card-main strong {
+  font-size: 13px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.mc-unclaimed-count {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+/* ========== 右栏全渠道触达台胶囊 ========== */
+.mc-touchblock {
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.mc-touchpills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mc-touchpill {
+  padding: 5px 12px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: var(--surface-raised);
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    color 0.15s ease,
+    background 0.15s ease;
+}
+
+.mc-touchpill:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-faint);
+}
+
+.mc-touchpill.is-whatsapp:hover {
+  border-color: var(--success);
+  color: var(--success);
+  background: color-mix(in srgb, var(--success) 7%, transparent);
+}
+
+.mc-touch-hint {
+  margin: 8px 0 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+/* 移动端渠道行：tab 单行横滑不换行，动作件次行横滑——保住内容首屏 */
+@media (max-width: 768px) {
+  .mc-channelbar {
+    padding: 4px 0 4px 10px;
+    gap: 2px;
+    flex-wrap: nowrap;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .mc-channeltabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+
+  .mc-channeltabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .mc-chtab {
+    padding: 4px 9px;
+    font-size: 12px;
+    flex-shrink: 0;
+  }
+
+  .mc-channelbar-actions {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .mc-channelbar-actions::-webkit-scrollbar {
+    display: none;
+  }
+
+  .mc-channelbar-actions > * {
+    flex-shrink: 0;
+  }
+
+  .mc-channelbar-actions .mc-chbar-btn {
+    font-size: 11.5px;
+    padding: 4px 8px;
+  }
+
+  .mc-nba-dock {
+    padding: 0 12px 8px;
+  }
+}

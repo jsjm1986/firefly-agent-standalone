@@ -242,7 +242,7 @@ export type Bench = {
   refresh: () => void;
   go: (to: string, prefill?: string, runResearch?: boolean) => void;
   takeResearch?: (key: string, company: string, text: string) => boolean;
-  open: (buyer: Buyer) => void;
+  open: (buyer: Buyer, studioTab?: string) => void;
   prospectCount: number;
   loadFailed?: boolean;
   prospects: Buyer[];

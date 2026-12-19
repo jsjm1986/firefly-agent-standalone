@@ -50,6 +50,7 @@ export function Workbench({ children }: { children: ReactNode }) {
   const [pilot, setPilot] = useState<AutopilotDashboard | null>(null);
   const [error, setError] = useState('');
   const [selected, select] = useState<Buyer>();
+  const [studioTab, setStudioTab] = useState<string | undefined>(undefined);
   useEffect(() => select(undefined), [id, pathname]);
   const [loadFailed, setLoadFailed] = useState(false);
   const [tick, reload] = useState(0);
@@ -226,7 +227,10 @@ export function Workbench({ children }: { children: ReactNode }) {
         updateDashboard: setPilot,
         go,
         takeResearch,
-        open: select,
+        open: (buyer, tab) => {
+          setStudioTab(tab);
+          select(buyer);
+        },
         error,
         refresh,
         prospects,
@@ -321,7 +325,17 @@ export function Workbench({ children }: { children: ReactNode }) {
             {children}
           </div>
         </div>
-        {selected && data && <Studio key={id + selected.id} buyer={selected} close={() => select(undefined)} />}
+        {selected && data && (
+          <Studio
+            key={id + selected.id + (studioTab ?? '')}
+            buyer={selected}
+            initialTab={studioTab}
+            close={() => {
+              setStudioTab(undefined);
+              select(undefined);
+            }}
+          />
+        )}
       </div>
     </Context.Provider>
   );

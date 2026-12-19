@@ -75,7 +75,7 @@ export function WebLink({ url, title }: { url?: string; title?: string }) {
   ) : null;
 }
 
-export function Studio({ buyer, close }: { buyer: Buyer; close: () => void }) {
+export function Studio({ buyer, close, initialTab }: { buyer: Buyer; close: () => void; initialTab?: string }) {
   const { id, data, write, go, refresh, prospects } = useBench();
   const { collect, busy } = useCollect();
   const { message, modal } = App.useApp();
@@ -83,7 +83,7 @@ export function Studio({ buyer, close }: { buyer: Buyer; close: () => void }) {
   const [pickedChannel, setPickedChannel] = useState('');
   const [drafting, generating] = useState(false);
   const [revision, bump] = useState(0);
-  const [tab, setTab] = useState('客户全景画像');
+  const [tab, setTab] = useState(initialTab || '客户全景画像');
   const [mail, setMail] = useState<MailCenterStatus>();
   const [error, setError] = useState('');
   const source =

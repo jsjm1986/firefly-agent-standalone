@@ -1,4 +1,5 @@
 import { useWorkspace } from '../../WorkspaceScope';
+import { useBench } from '../../workbench/state';
 /**
  * 客户操作面板（右栏）：客户信息摘要（状态/负责人/下一步）+ 操作入口。
  * 三个确定性弹窗：
@@ -438,6 +439,7 @@ export function OpsPanel({
 }) {
   const { message } = App.useApp();
   const { role } = useWorkspace();
+  const bench = useBench();
   const canWrite = !['VIEWER', 'REVIEWER'].includes(role);
   const [togglingSeq, setTogglingSeq] = useState(false);
   const [railTab, setRailTab] = useState<'overview' | 'ai'>('overview');
@@ -507,6 +509,35 @@ export function OpsPanel({
               onReady={onVerificationReady}
             />
           ) : null}
+
+          <section className="mc-rail-block mc-touchblock">
+            <div className="mc-rail-block-head">
+              <h3>全渠道触达台</h3>
+            </div>
+            <div className="mc-touchpills" role="group" aria-label="选择触达渠道打开触达台">
+              {(
+                [
+                  ['邮件', '邮件'],
+                  ['WhatsApp', 'WhatsApp'],
+                  ['LinkedIn', 'LinkedIn'],
+                  ['Facebook', 'Facebook'],
+                ] as const
+              ).map(([label, studioTab]) => (
+                <button
+                  key={studioTab}
+                  type="button"
+                  className={`mc-touchpill is-${studioTab.toLowerCase()}`}
+                  onClick={() => {
+                    const target = bench.data?.customers.find((c) => c.id === customer.id);
+                    if (target) bench.open(target, studioTab);
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <p className="mc-touch-hint">按渠道打开千人千面话术触达台——切入角度可选，AI 拟稿后人工复核发出。</p>
+          </section>
 
           <section className="mc-rail-block">
             <div className="mc-rail-block-head">

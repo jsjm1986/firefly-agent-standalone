@@ -1,20 +1,22 @@
 import { WhatsAppAccounts } from '../workbench/WhatsAppAccounts';
 import { useBench } from '../workbench/state';
 /**
- * 邮件中心（/inbox）：简洁优雅高效的 B2B 外贸邮件收发与双语回复工作台。
+ * 全渠道沟通中心（/inbox）：全渠道客户往来与双语触达工作台。
  *
- * 布局结构（统一暖白纸面 + 1px 极细纵线分栏）：
- * - 顶部：紧凑主标题 + 36px 邮箱状态细带（发件账号/配额/同步/绑定/写新邮件）；
- * - 左栏：搜索 + 仅邮件切换 + 3×2 极简邮件夹 + 3 行清爽客户列表（极简圆点状态，去 Tag 堆砌）；
- * - 中栏：精简客户头（含右栏收起开关）+ 单证信笺式双语往来阅读器 + 底部直写中文快捷回复栏 / 可展开双语编辑器；
- * - 右栏：双 Tab（客户速览 / AI 档案与情报），支持一键收起拓宽阅读写信区。
+ * 布局结构（原型信息架构 × 靛蓝印泥单证室视觉）：
+ * - 渠道一级导航行：全部/企业邮箱/WhatsApp/LinkedIn/Facebook/未归属各带实时计数，
+ *   未归属为专属视图（陌生发件人队列+认领建档）；右侧为业务号选择/邮箱管理/导入截图/全景画像；
+ * - 邮箱状态细带（发件账号/配额/同步/绑定/写新邮件）；
+ * - 左栏：搜索 + 3×2 邮件夹（工作流状态次级筛选）+ 客户往来列表；
+ * - 中栏：客户头 + 单证信笺式双语往来 + 会话内 AI 推进顾问（真实信号组构：实况判断+编号步骤+快捷动作）
+ *   + 底部直写中文快捷回复 / 可展开双语编辑器；
+ * - 右栏：双 Tab（客户速览 / AI 档案与情报）+ 全渠道触达台胶囊（深链千人千面话术触达台对应渠道页签）。
  */
 import {
   CheckCircleOutlined,
   EditOutlined,
   FileTextOutlined,
   InboxOutlined,
-  MailOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
   ReloadOutlined,
@@ -22,7 +24,7 @@ import {
   TranslationOutlined,
   UpOutlined,
 } from '@ant-design/icons';
-import { App, Button, Drawer, Input, Select } from 'antd';
+import { App, Button, Drawer, Input, Select, type InputRef } from 'antd';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import type { OutreachSequenceRecord } from '@firefly/shared';
@@ -49,7 +51,9 @@ import { ImportDrawer } from './inbox/ImportDrawer';
 import { OpsPanel, ChannelDialog, CustomerEditDialog, MemoryDialog, memberNameOf } from './inbox/OpsPanel';
 import { Timeline } from './inbox/Timeline';
 import { InboxReplyDrafts, type ComposerDraftPayload } from './inbox/InboxEmail';
+import { ClaimSenderDialog } from './inbox/ClaimSenderDialog';
 import { MailCenterBar } from './inbox/MailCenterBar';
+import { NbaAdvisor, deriveNba, type NbaAction } from './inbox/NbaAdvisor';
 import { MailComposer } from './inbox/MailComposer';
 import { CONVERSATION_STATE_ZH, channelZh, customerDisplayName, mergeMessageSources } from './inbox/inbox-common';
 import { PageShell } from './PageShell';
@@ -64,6 +68,25 @@ const FOLDER_TABS: Array<{ key: FolderKey; label: string }> = [
   { key: 'drafts', label: '草稿' },
   { key: 'closed', label: '停联' },
 ];
+
+type ChannelKey = 'ALL' | 'EMAIL' | 'WHATSAPP' | 'LINKEDIN' | 'FACEBOOK' | 'UNCLAIMED';
+
+const CHANNEL_TABS: Array<{ key: ChannelKey; label: string }> = [
+  { key: 'ALL', label: '全部渠道' },
+  { key: 'EMAIL', label: '企业邮箱' },
+  { key: 'WHATSAPP', label: 'WhatsApp' },
+  { key: 'LINKEDIN', label: 'LinkedIn' },
+  { key: 'FACEBOOK', label: 'Facebook' },
+  { key: 'UNCLAIMED', label: '未归属' },
+];
+
+/** 渠道归属判定：EMAIL 含已登记邮箱地址即可，社媒须确有该渠道往来/登记。 */
+function matchesChannel(row: { channelTypes: string[]; primaryEmail: string | null }, channel: ChannelKey): boolean {
+  if (channel === 'ALL') return true;
+  if (channel === 'UNCLAIMED') return false; // 未归属不是客户行——由专属视图承载
+  if (channel === 'EMAIL') return Boolean(row.primaryEmail) || row.channelTypes.includes('EMAIL');
+  return row.channelTypes.includes(channel);
+}
 
 function followUpDueSet(data: InboxData | null): Set<string> {
   const due = new Set<string>();
@@ -148,9 +171,8 @@ export function InboxPage() {
 
   const [search, setSearch] = useState('');
   const [folder, setFolder] = useState<FolderKey>('all');
-  const [emailOnly, setEmailOnly] = useState(false);
+  const [channel, setChannel] = useState<ChannelKey>('ALL');
   const [waNumber, setWaNumber] = useState('');
-  const [social, setSocial] = useState('');
   const bench = useBench();
   const [railVisible, setRailVisible] = useState(true);
 
@@ -165,6 +187,7 @@ export function InboxPage() {
   const [editOpen, setEditOpen] = useState(false);
   const [newMailOpen, setNewMailOpen] = useState(false);
   const [newMailCustomerId, setNewMailCustomerId] = useState<string>('');
+  const [claimSenderEmail, setClaimSenderEmail] = useState('');
 
   // 底部写信区折叠态 + 快捷直写中文输入 + 外部种子
   const [composerExpanded, setComposerExpanded] = useState(false);
@@ -309,8 +332,7 @@ export function InboxPage() {
     return allRows.filter((row) => {
       if (waNumber && !row.messages.some((m) => m.origin === 'WHATSAPP_CLOUD' && m.externalReference?.startsWith('wa:' + waNumber + ':')))
         return false;
-      if (social && !row.channelTypes.includes(social)) return false;
-      if (emailOnly && !row.primaryEmail && !row.channelTypes.includes('EMAIL')) return false;
+      if (!matchesChannel(row, channel)) return false;
       if (!matchesFolder(row.customer, row.conversation, row.messages, folder, row.sequence, row.openDrafts)) return false;
       if (!term) return true;
       const haystack = [
@@ -324,15 +346,14 @@ export function InboxPage() {
         .toLowerCase();
       return haystack.includes(term);
     });
-  }, [allRows, search, folder, emailOnly, social, waNumber]);
+  }, [allRows, search, folder, channel, waNumber]);
 
   const folderCounts = useMemo(() => {
     const counts: Record<FolderKey, number> = { all: 0, inbox: 0, reply: 0, sent: 0, drafts: 0, closed: 0 };
     for (const row of allRows) {
       if (waNumber && !row.messages.some((m) => m.origin === 'WHATSAPP_CLOUD' && m.externalReference?.startsWith('wa:' + waNumber + ':')))
         continue;
-      if (social && !row.channelTypes.includes(social)) continue;
-      if (emailOnly && !row.primaryEmail && !row.channelTypes.includes('EMAIL')) continue;
+      if (!matchesChannel(row, channel)) continue;
       for (const tab of FOLDER_TABS) {
         if (matchesFolder(row.customer, row.conversation, row.messages, tab.key, row.sequence, row.openDrafts)) {
           counts[tab.key] += 1;
@@ -340,7 +361,19 @@ export function InboxPage() {
       }
     }
     return counts;
-  }, [allRows, emailOnly, social, waNumber]);
+  }, [allRows, channel, waNumber]);
+
+  /** 渠道计数：全局口径（不受搜索/邮件夹影响），未归属取自邮箱状态真实队列。 */
+  const channelCounts = useMemo<Record<ChannelKey, number>>(() => {
+    const counts: Record<ChannelKey, number> = { ALL: allRows.length, EMAIL: 0, WHATSAPP: 0, LINKEDIN: 0, FACEBOOK: 0, UNCLAIMED: 0 };
+    for (const row of allRows) {
+      for (const key of ['EMAIL', 'WHATSAPP', 'LINKEDIN', 'FACEBOOK'] as const) {
+        if (matchesChannel(row, key)) counts[key] += 1;
+      }
+    }
+    counts.UNCLAIMED = mailStatus?.unmatchedSenders?.length ?? 0;
+    return counts;
+  }, [allRows, mailStatus]);
 
   /* ---------- 选中客户（默认选中首位） ---------- */
   const selectedId = params.get('customerId') ?? '';
@@ -553,6 +586,43 @@ export function InboxPage() {
   const selectedIsExercise = Boolean(selected && (selected.isExercise || selectedPrimaryEmail?.toLowerCase().endsWith('.invalid')));
   const selectedLastMsg = selectedMessages.at(-1);
 
+  /* 会话内推进顾问：真实信号组构，无信号即隐藏 */
+  const nbaModel = useMemo(() => {
+    if (!selected || !data) return null;
+    return deriveNba({
+      customer: selected,
+      conversation: selectedConversation ?? null,
+      messages: selectedMessages,
+      data,
+      blocked: Boolean(blocked),
+      hasEmailChannel: selectedEmailChannels.length > 0,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected?.id, selectedConversation?.state, selectedMessages.length, data, blocked, selectedEmailChannels.length]);
+
+  const quickInputRef = useRef<InputRef | null>(null);
+
+  const handleNbaAction = useCallback(
+    (action: NbaAction) => {
+      if (action.kind === 'reply') {
+        setComposerExpanded(false);
+        requestAnimationFrame(() => quickInputRef.current?.focus());
+      } else if (action.kind === 'compose') {
+        setComposerExpanded(true);
+        setComposerSeed({ nonce: Date.now(), autoAiDraft: true });
+      } else if (action.kind === 'quote') {
+        const url = action.opportunityId
+          ? quotationUrlForSelected + `&opportunityId=${encodeURIComponent(action.opportunityId)}`
+          : quotationUrlForSelected;
+        bench.go(url);
+      } else if (action.kind === 'verify') {
+        setRailVisible(true);
+        setMobilePane('ops');
+      }
+    },
+    [bench, quotationUrlForSelected],
+  );
+
   /* ---------- 左栏：清爽邮件列表 ---------- */
   const listPane = (
     <section className={`inbox-queue mc-queue${mobilePane === 'list' ? ' inbox-pane-active' : ''}`} aria-label="邮件会话列表">
@@ -566,96 +636,119 @@ export function InboxPage() {
             onChange={(event) => setSearch(event.target.value)}
             aria-label="搜索邮件往来"
           />
-          <button
-            type="button"
-            className={`mc-email-filter-btn ${emailOnly ? 'is-active' : ''}`}
-            aria-pressed={emailOnly}
-            title={emailOnly ? '当前仅看邮件往来，点击查看全部渠道' : '点击仅筛选含邮箱或邮件往来的客户'}
-            onClick={() => {
-              setWaNumber('');
-              setSocial('');
-              setEmailOnly((v) => !v);
-            }}
-          >
-            <MailOutlined />
-            <span>仅邮件</span>
-          </button>
         </div>
 
-        <nav className="mc-folders" aria-label="邮件夹分类">
-          {FOLDER_TABS.map((tab) => (
-            <button
-              key={tab.key}
-              type="button"
-              aria-pressed={folder === tab.key}
-              className={folder === tab.key ? 'is-active' : ''}
-              onClick={() => setFolder(tab.key)}
-            >
-              <span>{tab.label}</span>
-              <small className="mc-tabular">{folderCounts[tab.key]}</small>
-            </button>
-          ))}
-        </nav>
+        {channel !== 'UNCLAIMED' ? (
+          <nav className="mc-folders" aria-label="邮件夹分类">
+            {FOLDER_TABS.map((tab) => (
+              <button
+                key={tab.key}
+                type="button"
+                aria-pressed={folder === tab.key}
+                className={folder === tab.key ? 'is-active' : ''}
+                onClick={() => setFolder(tab.key)}
+              >
+                <span>{tab.label}</span>
+                <small className="mc-tabular">{folderCounts[tab.key]}</small>
+              </button>
+            ))}
+          </nav>
+        ) : null}
       </div>
 
-      <ul className="mc-list">
-        {rows.map((row) => {
-          const preview = row.lastMessage ? mailPreviewSnippet(row.lastMessage) : null;
-          const isDemo = Boolean(row.customer.isExercise || row.primaryEmail?.toLowerCase().endsWith('.invalid'));
-          const statusInfo = rowStatusMeta(row.customer, row.conversation, dueSet.has(row.customer.id), row.openDrafts, row.sequence);
-          const snippetLine = preview
-            ? preview.subject
-              ? `${preview.subject} — ${preview.snippet}`
-              : preview.snippet || '（空正文）'
-            : row.conversation?.lastMessageAt
-              ? '点击查看最新往来'
-              : '暂无邮件往来';
-
-          return (
-            <li key={row.customer.id}>
-              <button
-                type="button"
-                className={`mc-row${selectedId === row.customer.id ? ' is-active' : ''}`}
-                onClick={() => chooseCustomer(row.customer.id)}
-              >
-                <div className="mc-row-top">
-                  <span className="mc-row-name">
-                    <strong>{customerDisplayName(row.customer)}</strong>
-                    {isDemo ? <span className="mc-demo-mark">示例</span> : null}
-                  </span>
-                  {row.lastMessage || row.conversation?.lastMessageAt ? (
-                    <time className="mc-row-time mc-tabular">
-                      {formatSmartTime(row.lastMessage?.occurredAt || row.conversation?.lastMessageAt || '')}
-                    </time>
-                  ) : null}
-                </div>
-
-                <p className="mc-row-preview">{snippetLine}</p>
-
-                <div className="mc-row-foot">
-                  <span className={`mc-row-status is-${statusInfo.tone}`}>
-                    <i aria-hidden="true" />
-                    <span>{statusInfo.text}</span>
-                  </span>
-                  <span className="mc-row-right">
-                    {preview?.needsTranslation ? <span className="mc-row-untr">待译</span> : null}
-                    {row.channelTypes.length ? (
-                      <span className="mc-row-ch">{row.channelTypes.slice(0, 2).map(channelZh).join(' / ')}</span>
-                    ) : row.primaryEmail ? (
-                      <span className="mc-row-ch">邮箱</span>
+      {channel === 'UNCLAIMED' ? (
+        <div className="mc-unclaimed-view">
+          <p className="mc-unclaimed-intro">
+            这些发件人的来信已同步到收件箱，但尚未归入任何客户档案。认领后系统自动补全历史往来并译为中文。
+          </p>
+          {(mailStatus?.unmatchedSenders ?? []).length ? (
+            <ul className="mc-unclaimed-cards">
+              {(mailStatus?.unmatchedSenders ?? [])
+                .filter((sender) => !search.trim() || sender.address.toLowerCase().includes(search.trim().toLowerCase()))
+                .map((sender) => (
+                  <li key={sender.address} className="mc-unclaimed-card">
+                    <div className="mc-unclaimed-card-main">
+                      <strong>{sender.address}</strong>
+                      <span className="mc-tabular mc-unclaimed-count">{sender.count} 封来信</span>
+                    </div>
+                    {bench.write ? (
+                      <button type="button" className="rg-btn rg-btn-sm" onClick={() => setClaimSenderEmail(sender.address)}>
+                        认领建档
+                      </button>
                     ) : null}
-                  </span>
-                </div>
-              </button>
-            </li>
-          );
-        })}
-      </ul>
+                  </li>
+                ))}
+            </ul>
+          ) : (
+            <div className="inbox-empty">
+              <InboxOutlined />
+              <p>所有来信均已归属客户</p>
+              <small>新的陌生发件人来信会在下次同步收件箱后出现在这里。</small>
+            </div>
+          )}
+        </div>
+      ) : null}
 
-      {!rows.length && boot === 'ready' ? (
+      {channel !== 'UNCLAIMED' ? (
+        <ul className="mc-list">
+          {rows.map((row) => {
+            const preview = row.lastMessage ? mailPreviewSnippet(row.lastMessage) : null;
+            const isDemo = Boolean(row.customer.isExercise || row.primaryEmail?.toLowerCase().endsWith('.invalid'));
+            const statusInfo = rowStatusMeta(row.customer, row.conversation, dueSet.has(row.customer.id), row.openDrafts, row.sequence);
+            const snippetLine = preview
+              ? preview.subject
+                ? `${preview.subject} — ${preview.snippet}`
+                : preview.snippet || '（空正文）'
+              : row.conversation?.lastMessageAt
+                ? '点击查看最新往来'
+                : '暂无邮件往来';
+
+            return (
+              <li key={row.customer.id}>
+                <button
+                  type="button"
+                  className={`mc-row${selectedId === row.customer.id ? ' is-active' : ''}`}
+                  onClick={() => chooseCustomer(row.customer.id)}
+                >
+                  <div className="mc-row-top">
+                    <span className="mc-row-name">
+                      <strong>{customerDisplayName(row.customer)}</strong>
+                      {isDemo ? <span className="mc-demo-mark">示例</span> : null}
+                    </span>
+                    {row.lastMessage || row.conversation?.lastMessageAt ? (
+                      <time className="mc-row-time mc-tabular">
+                        {formatSmartTime(row.lastMessage?.occurredAt || row.conversation?.lastMessageAt || '')}
+                      </time>
+                    ) : null}
+                  </div>
+
+                  <p className="mc-row-preview">{snippetLine}</p>
+
+                  <div className="mc-row-foot">
+                    <span className={`mc-row-status is-${statusInfo.tone}`}>
+                      <i aria-hidden="true" />
+                      <span>{statusInfo.text}</span>
+                    </span>
+                    <span className="mc-row-right">
+                      {preview?.needsTranslation ? <span className="mc-row-untr">待译</span> : null}
+                      {row.channelTypes.length ? (
+                        <span className="mc-row-ch">{row.channelTypes.slice(0, 2).map(channelZh).join(' / ')}</span>
+                      ) : row.primaryEmail ? (
+                        <span className="mc-row-ch">邮箱</span>
+                      ) : null}
+                    </span>
+                  </div>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+
+      {channel !== 'UNCLAIMED' && !rows.length && boot === 'ready' ? (
         <div className="inbox-empty">
           <InboxOutlined />
-          <p>{search || folder !== 'all' || emailOnly ? '当前筛选暂无往来' : '还没有客户往来'}</p>
+          <p>{search || folder !== 'all' || channel !== 'ALL' ? '当前筛选暂无往来' : '还没有客户往来'}</p>
           <small>可通过顶部「同步收件箱」拉取来信，或在对话中寻找潜在买家。</small>
         </div>
       ) : null}
@@ -834,6 +927,12 @@ export function InboxPage() {
             />
           </div>
 
+          {nbaModel && canWrite ? (
+            <div className="mc-nba-dock">
+              <NbaAdvisor model={nbaModel} onAction={handleNbaAction} />
+            </div>
+          ) : null}
+
           {data && canWrite ? (
             <div className={`mc-composer-dock ${composerExpanded ? 'is-expanded' : 'is-collapsed'}`}>
               {composerExpanded ? (
@@ -862,6 +961,7 @@ export function InboxPage() {
                     size="small"
                     variant="borderless"
                     className="mc-quick-input"
+                    ref={quickInputRef}
                     disabled={Boolean(blocked)}
                     value={quickIntent}
                     onChange={(e) => setQuickIntent(e.target.value)}
@@ -981,66 +1081,74 @@ export function InboxPage() {
 
       {boot === 'ready' && data?.companyId ? (
         <>
-          <div className="wb-ui flex flex-wrap items-center gap-2 border-b pb-2">
-            <select
-              aria-label="按沟通渠道筛选客户"
-              className="btn-outline"
-              value={emailOnly ? 'EMAIL' : social}
-              onChange={(e) => {
-                setWaNumber('');
-                setEmailOnly(e.target.value === 'EMAIL');
-                setSocial(e.target.value === 'EMAIL' ? '' : e.target.value);
-              }}
-            >
-              <option value="">全部渠道</option>
-              <option value="EMAIL">邮件</option>
-              <option value="WHATSAPP">WhatsApp</option>
-              <option value="LINKEDIN">LinkedIn</option>
-              <option value="FACEBOOK">Facebook</option>
-            </select>
-            <WhatsAppAccounts
-              key={bench.id}
-              compact
-              selected={waNumber}
-              onChanged={() => {
-                void load(true);
-                bench.refresh();
-              }}
-              onFilter={(v) => {
-                setWaNumber(v);
-                setEmailOnly(false);
-                setSocial('WHATSAPP');
-                setFolder('all');
-              }}
-            />
-            {waNumber && (
-              <button className="btn-outline" onClick={() => setWaNumber('')}>
-                业务号 {waNumber} ×
+          {/* 渠道一级导航（原型意图）：全部/邮箱/WA/LinkedIn/FB/未归属 各带实时计数 */}
+          <div className="mc-channelbar">
+            <nav className="mc-channeltabs" aria-label="按沟通渠道筛选">
+              {CHANNEL_TABS.map((tab) => (
+                <button
+                  key={tab.key}
+                  type="button"
+                  aria-pressed={channel === tab.key}
+                  className={`mc-chtab${channel === tab.key ? ' is-active' : ''}${tab.key === 'UNCLAIMED' && channelCounts.UNCLAIMED > 0 ? ' has-unclaimed' : ''}`}
+                  onClick={() => {
+                    setWaNumber('');
+                    setChannel(tab.key);
+                    if (tab.key === 'UNCLAIMED') setFolder('all');
+                  }}
+                >
+                  <span>{tab.label}</span>
+                  <span className="mc-tabular mc-chtab-count">{channelCounts[tab.key]}</span>
+                </button>
+              ))}
+            </nav>
+            <div className="mc-channelbar-actions">
+              {(channel === 'ALL' || channel === 'WHATSAPP') && (
+                <WhatsAppAccounts
+                  key={bench.id}
+                  compact
+                  selected={waNumber}
+                  onChanged={() => {
+                    void load(true);
+                    bench.refresh();
+                  }}
+                  onFilter={(v) => {
+                    setWaNumber(v);
+                    setChannel('WHATSAPP');
+                    setFolder('all');
+                  }}
+                />
+              )}
+              {waNumber && (
+                <button type="button" className="mc-chtab is-wanum" onClick={() => setWaNumber('')} title="清除业务号过滤">
+                  业务号 {waNumber} ×
+                </button>
+              )}
+              <button type="button" className="mc-chbar-btn" onClick={() => bench.go('/settings?tab=mail')}>
+                邮箱管理
               </button>
-            )}
-            <button className="btn-outline" onClick={() => bench.go('/settings?tab=mail')}>
-              邮箱管理
-            </button>
-            <button
-              className="btn-outline"
-              disabled={!selected || !bench.write}
-              onClick={() => {
-                setImportFocusShot(true);
-                setImportOpen(true);
-              }}
-            >
-              导入社媒截图
-            </button>
-            <button
-              className="btn-outline"
-              disabled={!selected || !bench.data?.customers.some((c) => c.id === selected.id)}
-              onClick={() => {
-                const c = bench.data?.customers.find((c) => c.id === selected?.id);
-                if (c) bench.open(c);
-              }}
-            >
-              客户全景画像
-            </button>
+              <button
+                type="button"
+                className="mc-chbar-btn"
+                disabled={!selected || !bench.write}
+                onClick={() => {
+                  setImportFocusShot(true);
+                  setImportOpen(true);
+                }}
+              >
+                导入社媒截图
+              </button>
+              <button
+                type="button"
+                className="mc-chbar-btn"
+                disabled={!selected || !bench.data?.customers.some((c) => c.id === selected.id)}
+                onClick={() => {
+                  const c = bench.data?.customers.find((c) => c.id === selected?.id);
+                  if (c) bench.open(c);
+                }}
+              >
+                客户全景画像
+              </button>
+            </div>
           </div>
           <MailCenterBar
             companyId={data.companyId}
@@ -1051,7 +1159,10 @@ export function InboxPage() {
             scopedApprovalsUrl={scopedApprovalsUrl}
             onComposeNew={openNewMailDrawer}
             onSynced={refreshAll}
-            onClaimedCustomer={(cid) => chooseCustomer(cid)}
+            onClaimedCustomer={(cid) => {
+              setChannel('ALL');
+              chooseCustomer(cid);
+            }}
           />
 
           <nav className="inbox-mobile-tabs" aria-label="邮件中心分区切换">
@@ -1114,6 +1225,17 @@ export function InboxPage() {
             members={data?.members ?? []}
             onClose={() => setEditOpen(false)}
             onSaved={() => handleActionSaved('客户状态已更新')}
+          />
+          <ClaimSenderDialog
+            companyId={data?.companyId ?? ''}
+            email={claimSenderEmail}
+            customers={data?.customers ?? []}
+            onClose={() => setClaimSenderEmail('')}
+            onClaimed={(customerId) => {
+              refreshAll();
+              setChannel('ALL');
+              chooseCustomer(customerId);
+            }}
           />
         </>
       ) : null}

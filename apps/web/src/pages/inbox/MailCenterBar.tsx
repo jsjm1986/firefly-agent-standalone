@@ -4,12 +4,13 @@
  * - 仅在有未归属发件人或同步异常时展开轻量提醒条，不占用多余垂直空间；
  * - 未归属发件人支持弹窗一键「归入已有客户」或「新建客户档案」（后端自动导入并翻译历史来信）。
  */
-import { AlertOutlined, EditOutlined, LinkOutlined, SettingOutlined, SyncOutlined, UserAddOutlined } from '@ant-design/icons';
-import { App, Button, Input, Modal, Select, Space } from 'antd';
-import { useMemo, useState } from 'react';
+import { AlertOutlined, EditOutlined, SettingOutlined, SyncOutlined } from '@ant-design/icons';
+import { App, Button } from 'antd';
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { InboxCustomer } from '../../api/inbox';
-import { claimUnmatchedSender, syncMailCenter, type MailCenterStatus } from '../../api/mail-center';
+import { syncMailCenter, type MailCenterStatus } from '../../api/mail-center';
+import { ClaimSenderDialog } from './ClaimSenderDialog';
 import { formatSmartTime } from '../../utils/time';
 
 export type MailCenterBarProps = {
@@ -39,25 +40,11 @@ export function MailCenterBar({
   const [syncing, setSyncing] = useState(false);
   const [syncBanner, setSyncBanner] = useState('');
   const [claimEmail, setClaimEmail] = useState('');
-  const [claimMode, setClaimMode] = useState<'EXISTING_CUSTOMER' | 'NEW_CUSTOMER'>('NEW_CUSTOMER');
-  const [claimCustomerId, setClaimCustomerId] = useState<string | undefined>(undefined);
-  const [claimLegalName, setClaimLegalName] = useState('');
-  const [claimCountry, setClaimCountry] = useState('US');
-  const [claiming, setClaiming] = useState(false);
   const [showAllUnmatched, setShowAllUnmatched] = useState(false);
 
   const mailbox = status?.mailbox;
   const unmatched = status?.unmatchedSenders ?? [];
   const visibleUnmatched = showAllUnmatched ? unmatched : unmatched.slice(0, 3);
-
-  const customerOptions = useMemo(
-    () =>
-      customers.map((c) => ({
-        value: c.id,
-        label: c.countryCode ? `${c.legalName} (${c.countryCode})` : c.legalName,
-      })),
-    [customers],
-  );
 
   const handleSync = async () => {
     setSyncing(true);
@@ -81,50 +68,6 @@ export function MailCenterBar({
       message.error(text);
     } finally {
       setSyncing(false);
-    }
-  };
-
-  const openClaimModal = (email: string) => {
-    setClaimEmail(email);
-    setClaimMode(customers.length > 0 ? 'EXISTING_CUSTOMER' : 'NEW_CUSTOMER');
-    setClaimCustomerId(undefined);
-    setClaimLegalName('');
-    setClaimCountry('US');
-  };
-
-  const submitClaim = async () => {
-    if (!claimEmail) return;
-    if (claimMode === 'EXISTING_CUSTOMER' && !claimCustomerId) {
-      message.warning('请选择要关联的已有客户');
-      return;
-    }
-    setClaiming(true);
-    try {
-      const res = await claimUnmatchedSender(companyId, {
-        email: claimEmail,
-        mode: claimMode,
-        ...(claimMode === 'EXISTING_CUSTOMER' ? { customerId: claimCustomerId } : {}),
-        ...(claimMode === 'NEW_CUSTOMER' && claimLegalName.trim() ? { legalName: claimLegalName.trim() } : {}),
-        ...(claimMode === 'NEW_CUSTOMER' ? { countryCode: claimCountry || 'US' } : {}),
-      });
-      const imported = res.importedMessages ?? 0;
-      const translated = res.translatedMessages ?? 0;
-      const actionNote =
-        imported > 0
-          ? `，已自动导入 ${imported} 封来信${translated > 0 ? `并译为中文（${translated} 封）` : ''}`
-          : '，下次同步将自动归入该客户';
-      message.success(
-        res.createdCustomer
-          ? `已新建「${res.legalName}」并绑定 ${res.email}${actionNote}`
-          : `已将 ${res.email} 绑定到「${res.legalName}」${actionNote}`,
-      );
-      setClaimEmail('');
-      onSynced();
-      onClaimedCustomer(res.customerId);
-    } catch (error) {
-      message.error(error instanceof Error ? error.message : '认领发件人失败');
-    } finally {
-      setClaiming(false);
     }
   };
 
@@ -221,7 +164,7 @@ export function MailCenterBar({
               <span key={item.address} className="mc-unmatched-chip">
                 <span className="mc-unmatched-addr">{item.address}</span>
                 <span className="mc-tabular">({item.count})</span>
-                <button type="button" className="inbox-text-action" onClick={() => openClaimModal(item.address)}>
+                <button type="button" className="inbox-text-action" onClick={() => setClaimEmail(item.address)}>
                   认领
                 </button>
               </span>
@@ -235,75 +178,16 @@ export function MailCenterBar({
         </div>
       ) : null}
 
-      <Modal
-        open={Boolean(claimEmail)}
-        title="认领未归属发件邮箱"
-        okText="确认认领"
-        cancelText="取消"
-        confirmLoading={claiming}
-        onOk={() => void submitClaim()}
-        onCancel={() => setClaimEmail('')}
-        destroyOnHidden
-      >
-        <div className="mc-claim-modal">
-          <p className="mc-claim-desc">
-            发件邮箱：<strong>{claimEmail}</strong>。认领后系统会自动将该发件人已同步的历史来信归入客户会话并译为中文。
-          </p>
-          <Space size={8} className="mc-claim-mode">
-            <Button
-              size="small"
-              type={claimMode === 'EXISTING_CUSTOMER' ? 'primary' : 'default'}
-              icon={<LinkOutlined />}
-              onClick={() => setClaimMode('EXISTING_CUSTOMER')}
-            >
-              归入已有客户
-            </Button>
-            <Button
-              size="small"
-              type={claimMode === 'NEW_CUSTOMER' ? 'primary' : 'default'}
-              icon={<UserAddOutlined />}
-              onClick={() => setClaimMode('NEW_CUSTOMER')}
-            >
-              新建客户档案
-            </Button>
-          </Space>
-
-          {claimMode === 'EXISTING_CUSTOMER' ? (
-            <div className="mc-claim-field">
-              <label>选择已有客户</label>
-              <Select
-                showSearch
-                optionFilterProp="label"
-                placeholder="搜索客户名称"
-                style={{ width: '100%' }}
-                value={claimCustomerId}
-                onChange={setClaimCustomerId}
-                options={customerOptions}
-              />
-            </div>
-          ) : (
-            <div className="mc-claim-new-grid">
-              <div className="mc-claim-field">
-                <label>客户公司名称（留空则按邮箱域名自动命名）</label>
-                <Input
-                  placeholder="例如：Nordic Grid Supply AB"
-                  value={claimLegalName}
-                  onChange={(e) => setClaimLegalName(e.target.value)}
-                />
-              </div>
-              <div className="mc-claim-field">
-                <label>国家代码</label>
-                <Input
-                  placeholder="US / DE / BR / VN"
-                  maxLength={8}
-                  value={claimCountry}
-                  onChange={(e) => setClaimCountry(e.target.value.toUpperCase())}
-                />
-              </div>
-            </div>
-          )}
-        </div>
-      </Modal>
+      <ClaimSenderDialog
+        companyId={companyId}
+        email={claimEmail}
+        customers={customers}
+        onClose={() => setClaimEmail('')}
+        onClaimed={(customerId) => {
+          onSynced();
+          onClaimedCustomer(customerId);
+        }}
+      />
     </section>
   );
 }
