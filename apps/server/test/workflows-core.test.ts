@@ -11,7 +11,6 @@ import { alignMarketProduct, saveMarketSelection } from '../src/workflows/market
  *
  * 契约现状：全部工作流已按 ModelGateway 契约传参，裸 FakeModelGateway 直跑——
  * 契约桥接（contract-bridge）已拆除删除，本文件即「工作流 → 网关」契约形状的锁定层。
- * 步骤数组断言包含 consume-quota（配额扣减步骤，对齐旧 requireEntitlement 语义）。
  */
 import { describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
@@ -226,7 +225,7 @@ describe('profile_analysis 工作流', () => {
 
     const run = await runWorkflow(fixture, 'profile_analysis', { companyId: company.id });
     expect(run.status).toBe('completed');
-    expect(run.completedSteps).toEqual(['load-context', 'consume-quota', 'call-model', 'validate-persist']);
+    expect(run.completedSteps).toEqual(['load-context', 'call-model', 'validate-persist']);
 
     const output = run.output as {
       profile: { id: string; version: number; status: string; modelProvider: string; modelMode: string };
@@ -374,7 +373,7 @@ describe('market_research 工作流', () => {
 
     const run = await runWorkflow(fixture, 'market_research', { companyId: company.id });
     expect(run.status).toBe('completed');
-    expect(run.completedSteps).toEqual(['load-context', 'consume-quota', 'check-approved-claims', 'call-model', 'validate-persist']);
+    expect(run.completedSteps).toEqual(['load-context', 'check-approved-claims', 'call-model', 'validate-persist']);
 
     const output = run.output as {
       analysis: { id: string; version: number; profileVersionId: string; modelProvider: string };
@@ -490,8 +489,7 @@ describe('market_research 工作流', () => {
     const run = await runWorkflow(fixture, 'market_research', { companyId: company.id, scope: { sourceMode: 'archive' } });
     expect(run.status).toBe('failed');
     expect(run.error).toContain('该数据源尚未开放此类市场研究');
-    // 许可判断在 load-context 内、配额扣减之前：不产生任何计费副作用。
-    expect(run.completedSteps).not.toContain('consume-quota');
+    // 许可判断在 load-context 内、模型调用之前：失败不产生任何下游副作用。
     expect(run.completedSteps).not.toContain('call-model');
     expect(await fixture.repository.getLatestMarketAnalysis(fixture.principal, company.id)).toBeNull();
   });
@@ -808,7 +806,7 @@ describe('buyer_discovery 工作流', () => {
 
     const run = await runWorkflow(fixture, 'buyer_discovery', { companyId: company.id, targetCount: 2 });
     expect(run.status).toBe('completed');
-    expect(run.completedSteps).toEqual(['load-context', 'consume-quota', 'consume-discovery-quota', 'call-model', 'validate-persist']);
+    expect(run.completedSteps).toEqual(['load-context', 'call-model', 'validate-persist']);
 
     const output = run.output as {
       job: { id: string; mode: string; targetCount: number; resultCount: number; status: string; marketAnalysisId: string };
@@ -898,7 +896,6 @@ describe('buyer_discovery 工作流', () => {
     });
     expect(run.status).toBe('failed');
     expect(run.error).toContain('所选国家超出研究版本或已选目标的范围');
-    expect(run.completedSteps).not.toContain('consume-quota');
     expect(run.completedSteps).not.toContain('call-model');
   });
 
@@ -941,7 +938,6 @@ describe('buyer_discovery 工作流', () => {
     const run = await runWorkflow(fixture, 'buyer_discovery', { companyId: company.id, targetCount: 2, sourceMode: 'archive' });
     expect(run.status).toBe('failed');
     expect(run.error).toContain('该数据源尚未开放企业检索');
-    expect(run.completedSteps).not.toContain('consume-quota');
     expect(run.completedSteps).not.toContain('consume-discovery-quota');
   });
 
@@ -1027,7 +1023,7 @@ describe('outreach_generate 工作流', () => {
       targetLanguage: 'English',
     });
     expect(run.status).toBe('completed');
-    expect(run.completedSteps).toEqual(['load-context', 'consume-quota', 'call-model', 'validate-persist']);
+    expect(run.completedSteps).toEqual(['load-context', 'call-model', 'validate-persist']);
 
     const output = run.output as {
       draft: {
@@ -1143,7 +1139,7 @@ describe('conversation_reply 工作流', () => {
 
     const run = await runWorkflow(fixture, 'conversation_reply', { companyId: company.id, conversationId: conversation.id });
     expect(run.status).toBe('completed');
-    expect(run.completedSteps).toEqual(['load-context', 'consume-quota', 'call-model', 'validate-persist']);
+    expect(run.completedSteps).toEqual(['load-context', 'call-model', 'validate-persist']);
 
     const output = run.output as {
       draft: {
@@ -1280,7 +1276,7 @@ describe('followup_refresh 工作流', () => {
 
     const run = await runWorkflow(fixture, 'followup_refresh', { companyId: company.id });
     expect(run.status).toBe('completed');
-    expect(run.completedSteps).toEqual(['load-context', 'consume-quota', 'refresh-all']);
+    expect(run.completedSteps).toEqual(['load-context', 'refresh-all']);
 
     const output = run.output as {
       plans: Array<{
@@ -1373,7 +1369,7 @@ describe('opportunity_assess 工作流', () => {
 
     const run = await runWorkflow(fixture, 'opportunity_assess', { companyId: company.id, customerId: customer.id, create: false });
     expect(run.status).toBe('completed');
-    expect(run.completedSteps).toEqual(['load-context', 'consume-quota', 'call-model', 'persist-if-create']);
+    expect(run.completedSteps).toEqual(['load-context', 'call-model', 'persist-if-create']);
 
     const output = run.output as { assessment: { eligible: boolean; demandEvidence: string }; opportunity: null };
     expect(output.assessment.eligible).toBe(true);
@@ -1843,7 +1839,6 @@ describe('R3 范围继承与裁剪回归', () => {
     });
     expect(run.status).toBe('failed');
     expect(run.error).toContain('历史资料覆盖玻璃制绝缘子');
-    expect(run.completedSteps).not.toContain('consume-quota');
     const composite = await runWorkflow(fixture, 'market_research', {
       companyId: company.id,
       scope: { sourceMode: 'archive', product: '复合绝缘子' },

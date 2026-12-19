@@ -38,7 +38,7 @@ describe('content_generate 工作流', () => {
 
     const run = await runWorkflow(fixture, 'content_generate', { companyId: company.id, ...baseInput([asset.id]) });
     expect(run.status).toBe('completed');
-    expect(run.completedSteps).toEqual(['load-context', 'check-approved-claims', 'consume-quota', 'call-model', 'validate-persist']);
+    expect(run.completedSteps).toEqual(['load-context', 'check-approved-claims', 'call-model', 'validate-persist']);
 
     const output = run.output as {
       project: {

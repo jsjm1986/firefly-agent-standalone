@@ -300,37 +300,6 @@ describe('MemoryRepository · 邮箱连接 CRUD', () => {
   });
 });
 
-describe('MemoryRepository · 用量配额', () => {
-  it('超限抛 USAGE_LIMIT_EXCEEDED（含首次扣减），周期内累计', async () => {
-    const repo = new MemoryRepository();
-    await setupCompany(repo);
-    const periodStart = new Date().toISOString();
-    const counter = await repo.consumeUsage(owner, 'AI_ACTION', 3, 5, periodStart, new Date(Date.now() + 86400000).toISOString());
-    expect(counter.used).toBe(3);
-    const more = await repo.consumeUsage(owner, 'AI_ACTION', 2, 5, periodStart, new Date(Date.now() + 86400000).toISOString());
-    expect(more.used).toBe(5);
-    await expect(repo.consumeUsage(owner, 'AI_ACTION', 1, 5, periodStart, new Date(Date.now() + 86400000).toISOString())).rejects.toThrow(
-      'USAGE_LIMIT_EXCEEDED',
-    );
-    await expect(
-      repo.consumeUsage(owner, 'DISCOVERY_LEAD', 30, 20, periodStart, new Date(Date.now() + 86400000).toISOString()),
-    ).rejects.toThrow('USAGE_LIMIT_EXCEEDED');
-  });
-
-  it('同一时刻的不同写法归一到同一计数器（对齐 PG timestamptz 语义）', async () => {
-    const repo = new MemoryRepository();
-    await setupCompany(repo);
-    const end = new Date(Date.now() + 86400000).toISOString();
-    // 2026-12-01T08:00:00+08:00 与 2026-12-01T00:00:00.000Z 是同一时刻
-    const first = await repo.consumeUsage(owner, 'AI_ACTION', 1, 5, '2026-12-01T08:00:00+08:00', end);
-    expect(first.periodStart).toBe('2026-12-01T00:00:00.000Z');
-    const second = await repo.consumeUsage(owner, 'AI_ACTION', 1, 5, '2026-12-01T00:00:00.000Z', end);
-    expect(second.used).toBe(2);
-    const counters = await repo.getUsageCounters(owner, '2026-12-01T08:00:00+08:00');
-    expect(counters.find((x) => x.metric === 'AI_ACTION')?.used).toBe(2);
-  });
-});
-
 describe('MemoryRepository · 会话联动', () => {
   it('最新入站消息使回复草稿 SUPERSEDED、跟进计划 CANCELLED、会话 NEEDS_REPLY', async () => {
     const repo = new MemoryRepository();

@@ -321,27 +321,6 @@ describe.skipIf(!reachable)('PostgresRepository · 真实 Postgres 集成', () =
     expect(await repo.transitionOutreachDraft(outsider, second.id, 'COPIED', 'EXECUTED')).toBeNull();
   });
 
-  it('用量配额：超限抛 USAGE_LIMIT_EXCEEDED（含首次扣减）', async () => {
-    const periodStart = new Date().toISOString();
-    const periodEnd = new Date(Date.now() + 86400000).toISOString();
-    const c1 = await repo.consumeUsage(owner, 'AI_ACTION', 4, 5, periodStart, periodEnd);
-    expect(c1.used).toBe(4);
-    await expect(repo.consumeUsage(owner, 'AI_ACTION', 2, 5, periodStart, periodEnd)).rejects.toThrow('USAGE_LIMIT_EXCEEDED');
-    await expect(repo.consumeUsage(owner, 'DISCOVERY_LEAD', 30, 20, periodStart, periodEnd)).rejects.toThrow('USAGE_LIMIT_EXCEEDED');
-    const counters = await repo.getUsageCounters(owner, periodStart);
-    expect(counters.find((x) => x.metric === 'AI_ACTION')?.used).toBe(4);
-  });
-
-  it('订阅与试用：ensureTrialSubscription 幂等', async () => {
-    const trial = await repo.ensureTrialSubscription(owner, 14);
-    expect(trial.status).toBe('TRIALING');
-    const again = await repo.ensureTrialSubscription(owner, 14);
-    expect(again.id).toBe(trial.id);
-    const active = await repo.getActiveSubscription(owner);
-    expect(active?.id).toBe(trial.id);
-    expect(await repo.getActiveSubscription(outsider)).toBeNull();
-  });
-
   it('【生产阻断修复】会话消息去重键对齐唯一索引：同渠道同 externalRef 跨客户幂等返回既有消息（不撞 23505）', async () => {
     const company = await repo.createCompany(owner, { legalName: '去重测试公司', displayName: '去重' });
     await repo.createCustomerIntake(

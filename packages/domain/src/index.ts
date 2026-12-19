@@ -60,22 +60,6 @@ export {
   DisabledSourceContentExtractor,
 } from './source/content-extractor.js';
 export type { SourceContentExtractor, ExtractInput, ExtractResult } from './source/content-extractor.js';
-export { PLAN_CATALOG, USAGE_METRICS, DEFAULT_PLAN_KEY, getPlan } from './billing/plans.js';
-export type { PlanDefinition, UsageMetric } from './billing/plans.js';
-export {
-  QUOTA_EXEMPT_TENANT_ID,
-  ACTIVE_SUBSCRIPTION_STATUSES,
-  assertSubscriptionActive,
-  isSubscriptionActive,
-  consumeQuota,
-} from './billing/entitlements.js';
-export type {
-  SubscriptionLike,
-  UsageCounterLike,
-  UsageConsumptionStore,
-  PrincipalLike,
-  ConsumeQuotaResult,
-} from './billing/entitlements.js';
 export { seedAnboDemo, buildAnboDemoLeads } from './demo/anbo-demo.js';
 export type { AnboDemoRepository, DemoPrincipal, DemoRecord } from './demo/anbo-demo.js';
 export {

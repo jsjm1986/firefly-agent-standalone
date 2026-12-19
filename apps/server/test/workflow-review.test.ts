@@ -159,7 +159,7 @@ describe('review_generate 工作流', () => {
 
     const run = await runWorkflow(fixture, 'review_generate', { companyId: company.id, ...PERIOD });
     expect(run.status).toBe('completed');
-    expect(run.completedSteps).toEqual(['load-context', 'check-approved-claims', 'consume-quota', 'call-model', 'validate', 'persist']);
+    expect(run.completedSteps).toEqual(['load-context', 'check-approved-claims', 'call-model', 'validate', 'persist']);
 
     const output = run.output as {
       review: {

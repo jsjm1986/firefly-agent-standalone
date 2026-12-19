@@ -1043,11 +1043,10 @@ describe.skipIf(!reachable)('外贸自动化旅程与持久化写入', () => {
     expect(response.json().error.code).toBe('DRAFT_EVIDENCE_CHANGED');
   });
 
-  it('内部事实不得对外引用，撤回事实和超额导出保留可重试的复核状态', async () => {
+  it('内部事实不得对外引用，撤回事实后导出保留可重试的复核状态', async () => {
     const paidApp = await buildServer({ env: { ...env, BILLING_ENFORCEMENT_ENABLED: true }, modelGateway: gateway, runMigrations: false });
     try {
       const { company, principal, headers, repository } = await seed(paidApp);
-      const sub = await repository.ensureTrialSubscription(principal, 14);
       const { claims } = await repository.createProfile(principal, {
         companyId: company.id,
         modelProvider: 'fake',
@@ -1102,12 +1101,6 @@ describe.skipIf(!reachable)('外贸自动化旅程与持久化写入', () => {
       const second = await generate();
       const results = await Promise.all([action(first.id, 'export'), action(first.id, 'export')]);
       expect(results.map((r) => r.statusCode).sort()).toEqual([200, 409]);
-      const summary = (await paidApp.inject({ url: '/api/v1/billing/summary', headers })).json();
-      expect(summary.usage).toEqual(expect.arrayContaining([expect.objectContaining({ metric: 'CONTENT_EXPORT', used: 1 })]));
-      await repository.consumeUsage(principal, 'CONTENT_EXPORT', 19, 20, sub.currentPeriodStart, sub.currentPeriodEnd);
-      expect((await action(second.id, 'export')).statusCode).toBe(429);
-      expect((await action(second.id, 'export')).statusCode).toBe(429);
-      expect((await repository.getContentProject(principal, second.id))?.status).toBe('REVIEWED');
       await repository.decideClaim(principal, second.evidenceClaimIds[0]!, 'REJECTED');
       expect((await action(second.id, 'export')).json().error.code).toBe('DRAFT_EVIDENCE_CHANGED');
     } finally {

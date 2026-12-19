@@ -20,7 +20,6 @@ import type {
   AcceptInvitationInput,
   AppendAuditInput,
   AuditEvent,
-  BillingOrder,
   Claim,
   ClaimApproval,
   CollectLeadsResult,
@@ -36,7 +35,6 @@ import type {
   CreateSocialPostInput,
   Conversation,
   ConversationMessage,
-  CreateBillingOrderInput,
   CreateCompanyInput,
   CreateContentAssetInput,
   CreateContentProjectInput,
@@ -89,7 +87,6 @@ import type {
   ReviewSnapshot,
   SourceChunk,
   SourceDocument,
-  Subscription,
   Tenant,
   TenantInvitation,
   TenantMember,
@@ -99,7 +96,6 @@ import type {
   UpdateEmailConnectionPatch,
   UpdateOpportunityPatch,
   UpsertEmailConnectionInput,
-  UsageCounter,
   WorkspaceRecord,
   AuthIdentity,
   OutreachDraft,
@@ -117,9 +113,6 @@ export class MemoryRepository implements Repository {
   members = new Map<string, TenantMember>();
   identities = new Map<string, AuthIdentity>();
   invitations = new Map<string, TenantInvitation>();
-  subscriptions = new Map<string, Subscription>();
-  usageCounters = new Map<string, UsageCounter>();
-  billingOrders = new Map<string, BillingOrder>();
   companies = new Map<string, Company>();
   sources = new Map<string, SourceDocument>();
   chunks = new Map<string, SourceChunk>();
@@ -344,93 +337,6 @@ export class MemoryRepository implements Repository {
     });
     this.invitations.set(item.id, { ...item, status: 'ACCEPTED' });
     return { principal, member };
-  }
-
-  async ensureTrialSubscription(principal: Principal, trialDays: number): Promise<Subscription> {
-    const existing = [...this.subscriptions.values()].find(
-      (x) => x.tenantId === principal.tenantId && ['TRIALING', 'ACTIVE'].includes(x.status),
-    );
-    if (existing) return existing;
-    const start = new Date();
-    const end = new Date(start.getTime() + trialDays * 86400000);
-    const timestamp = now();
-    const item: Subscription = {
-      id: randomUUID(),
-      tenantId: principal.tenantId,
-      planCode: 'TRIAL',
-      billingCycle: 'MONTHLY',
-      status: 'TRIALING',
-      currentPeriodStart: start.toISOString(),
-      currentPeriodEnd: end.toISOString(),
-      trialEndsAt: end.toISOString(),
-      createdAt: timestamp,
-      updatedAt: timestamp,
-    };
-    this.subscriptions.set(item.id, item);
-    return item;
-  }
-
-  async getActiveSubscription(principal: Principal): Promise<Subscription | null> {
-    const item = [...this.subscriptions.values()]
-      .filter((x) => x.tenantId === principal.tenantId && ['TRIALING', 'ACTIVE'].includes(x.status))
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
-    if (!item || new Date(item.currentPeriodEnd).getTime() <= Date.now()) return null;
-    return item;
-  }
-
-  async getUsageCounters(principal: Principal, periodStart: string): Promise<UsageCounter[]> {
-    const canonicalStart = canonicalIso(periodStart);
-    return [...this.usageCounters.values()].filter((x) => x.tenantId === principal.tenantId && x.periodStart === canonicalStart);
-  }
-
-  async consumeUsage(
-    principal: Principal,
-    metric: string,
-    units: number,
-    limit: number,
-    periodStart: string,
-    periodEnd: string,
-  ): Promise<UsageCounter> {
-    // 周期键归一化为 ISO 毫秒形式：PG 侧 period_start 是 timestamptz（按时刻值比较/存储，
-    // 读出经 iso() 归一），内存键原样字符串比较会在「同一时刻不同写法」下与 PG 分歧。
-    // 函数体无 await，单进程内读-改-写天然不可交错（等价原子 upsert）。
-    const canonicalStart = canonicalIso(periodStart);
-    const canonicalEnd = canonicalIso(periodEnd);
-    const key = `${principal.tenantId}:${metric}:${canonicalStart}`;
-    const existing = this.usageCounters.get(key) ?? {
-      tenantId: principal.tenantId,
-      metric,
-      periodStart: canonicalStart,
-      periodEnd: canonicalEnd,
-      used: 0,
-    };
-    if (existing.used + units > limit) throw new Error('USAGE_LIMIT_EXCEEDED');
-    const item = { ...existing, used: existing.used + units };
-    this.usageCounters.set(key, item);
-    return item;
-  }
-
-  async createBillingOrder(principal: Principal, input: CreateBillingOrderInput): Promise<BillingOrder> {
-    const timestamp = now();
-    const item: BillingOrder = {
-      id: randomUUID(),
-      tenantId: principal.tenantId,
-      planCode: input.planCode,
-      billingCycle: input.billingCycle,
-      status: 'PENDING_QUOTE',
-      amountCnyFen: null,
-      createdBy: principal.userId,
-      createdAt: timestamp,
-      updatedAt: timestamp,
-    };
-    this.billingOrders.set(item.id, item);
-    return item;
-  }
-
-  async listBillingOrders(principal: Principal): Promise<BillingOrder[]> {
-    return [...this.billingOrders.values()]
-      .filter((x) => x.tenantId === principal.tenantId)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
   async createCompany(principal: Principal, input: CreateCompanyInput): Promise<Company> {

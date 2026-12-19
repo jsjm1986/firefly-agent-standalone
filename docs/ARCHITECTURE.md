@@ -12,7 +12,7 @@
 3. **确定性配置界面保留**：报价构建、集成配置、权限/账单等高风险或强规则场景保留确定性专业界面，从对话中打开。
 4. **持久化执行**：所有长耗时/多步任务由嵌入式 durable execution 引擎承载（Temporal 语义），崩溃可恢复、步骤可重试、人工等待可持续数天。
 5. **人工审批门**：写操作与外部副作用默认需要人在环审批，与旧系统「草稿→复核→执行」状态机一致。
-6. **业务逻辑确定性部分不交给模型**：报价计算、Incoterms 校验、租户隔离、配额、客户去重、队列计算全部是确定性代码。
+6. **业务逻辑确定性部分不交给模型**：报价计算、Incoterms 校验、租户隔离、余额计扣、客户去重、队列计算全部是确定性代码。
 7. **模型路由可配置、可容灾、可溯源**：`MODEL_PROVIDER` 支持 `fake/openai/deepseek/hybrid`；hybrid 下研究类优先 OpenAI、执行类优先 DeepSeek。OpenAI 明确余额/配额耗尽时可在冷却窗口内切换 DeepSeek，但必须保留 provider 溯源、日志与冷却状态；其他鉴权、网络或输出错误不得被静默遮蔽。
 8. **用户可见文案、错误消息、日志说明一律中文。**
 
@@ -48,7 +48,7 @@ firefly-agent/
 - JWT 12h 过期，principal = `{ tenantId, userId, email, role }`，角色 `OWNER/ADMIN/OPERATOR/REVIEWER/VIEWER`。
 - scrypt 密码哈希（移植旧 `auth/password.js` 逻辑）。
 - 租户隔离：repository 方法接收 principal 按 tenantId 过滤 + Postgres RLS 兜底（`set_config('app.tenant_id', …, true)` + `FORCE ROW LEVEL SECURITY`）。
-- 安玻演练租户 `eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee`（登录名 `egoint`，邮箱 `egoint@ai.egoint.com`），`DEMO_LOGIN_PASSWORD` 开启，豁免配额。
+- 安玻演练租户 `eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee`（登录名 `egoint`，邮箱 `egoint@ai.egoint.com`），`DEMO_LOGIN_PASSWORD` 开启。（历史配额豁免已随配额骨架退役失效）
 - 角色权限矩阵沿用旧系统：OPERATOR 可执行日常运营；REVIEWER 可复核；VIEWER 只读；OWNER/ADMIN 管理成员、集成、账单。
 
 ## 5. packages/shared —— 类型契约
@@ -290,7 +290,7 @@ type RetryPolicy = { maximumAttempts: number, initialIntervalMs: number, backoff
 7. `model/*-schema.js` 全部 zod schema 移植（profile/market/outreach/conversation/follow-up/opportunity/review/content/screenshot）。
 8. `model/` 三个 gateway + `model-provider-error.js` + `openai` 中文提示词（**提示词原文照搬**，仅 TS 化）。
 9. `source/document-parser`（pdfjs/mammoth/fflate/fast-xml-parser，50 万字符上限）、`source/website-fetcher`（SSRF 防护原样）、`source/content-extractor`。
-10. `billing/plans.js` + `entitlements.js`：TRIAL/STARTER/GROWTH/SCALE 配额。
+10. ~~`billing/plans.js` + `entitlements.js`：TRIAL/STARTER/GROWTH/SCALE 配额~~——已随双轨归口整体退役（2026-12-19），余额制为唯一计量计费事实源。
 11. `demo/anbo-demo`：安玻种子数据幂等填充（数量断言测试移植）。
 12. 状态机：首次触达 `DRAFT→REVIEWED→COPIED→EXECUTED`、会话回复同构、草稿过期规则、商机门槛（eligible 才能建）、报价不可变版本+咨询锁+幂等键。
 
@@ -344,6 +344,7 @@ type RetryPolicy = { maximumAttempts: number, initialIntervalMs: number, backoff
 - `GET / PUT /api/v1/companies/:companyId/whatsapp-accounts` 基于企业集成记录管理多个业务号，管理权限方可登记。登记不授予发送权限。社媒草稿沿用批量拟稿与人工复核、复制、站外发送登记动作。
 - 邮件中心复用已复核邮件投递。正式报价等直接投递使用 `DISPATCH` 记录和版本占位，通道结果不明时保留记录防止重发。MX 和公开地址不足以确认收件人。陌生询盘和同域来信保留实际发件地址，等待人工核对。IMAP 回复进入反馈和跟进策略。
 - WhatsApp 官方通道通过服务端 WHATSAPP_CLOUD_CONFIG 启用。迁移 20261237 新增消息来源。webhooks/whatsapp 对原始字节验签并按 WABA 与号码 ID 定位租户、企业和审计成员。来信匹配唯一已确认渠道，未匹配记录、来源摘要、发送占位及回执复用 DISPATCH。仅对最新官方来信在 24 小时内经逐条确认按原号回复，加入停联、反馈和跟进判断。见 [接入与验收](WHATSAPP_CLOUD.md)。
+- **计量计费双轨归口（2026-12-19）**：余额制为唯一计量计费事实源，旧配额骨架（consumeQuota/USAGE_LIMIT_EXCEEDED/套餐配额/订阅订单）**整体退役**。背景：BE-12 开闸后旧 TRIAL 配额（200 AI 动作/周期）成为实弹，与余额制构成双重闸+对 AI 动作双重计费（配额次数+token 成本），且 `usage_counters` 生产零行证明其从未承载真实约束。切除面：5 处路由/工具扣减点+12 个工作流 consume-quota 步骤、域层 plans/entitlements 模块、仓储六方法（ensureTrialSubscription/getActiveSubscription/getUsageCounters/consumeUsage/createBillingOrder/listBillingOrders）、`/billing/plans`+`/billing/orders`+`/billing/summary` 端点（无任何前端消费的死虚构）、设置页旧配额账单视图（「计量计费」页签为唯一账单视图）。AI 工具 `billing_get_summary` 重写为余额/30 天消耗/按能力聚合的真实数据。subscriptions/usage_counters/billing_orders 三表保留 schema（迁移只增不减）但**停止一切读写**，为历史遗留。试用语义由余额种子承载；memberLimit 从未有强制点（纯展示）随套餐一并退役。
 - **BE-07 模板消息（2026-12-19，合规主动触达唯一官方路径）**：模板 Meta 侧创建审批，系统镜像同步（`POST templates/sync`，变量数从 BODY 占位符推导）+受控发送（`POST :customerId/send-template`）。守卫分层：冷启动 assertContact outreach 全链/持续会话 reply 链/演练硬阻断；逐条人工确认（confirmed 字面量）+内容寻址防重（同人同模板同变量=同一意图，刻意重发完全相同内容被拦截——摩擦是设计意图）；发送落会话（变量渲染后文本）+审计+被动健康信号。**群发刻意不建**——批量模板是垃圾信息向量，与合规拍板冲突；模板费用 Meta 侧计收不扣租户余额（费用主体如实分离）。
 - **BE-07 通道健康链（2026-12-19 收口）**：官方 Cloud API 无扫码掉线概念，**令牌失效/权限撤销即通道「掉线」等价语义**。双信号检测——主动：`whatsapp-health-watch.ts` 每 6 小时轻量 GET 号码元数据（+「测试连接」端点手动触发）；被动：发送被官方 401/403 拒绝即时落库。健康态（OK/AUTH_ERROR/UNREACHABLE+最近成功/失败时间）以 workspace 记录 `wa-health:<phoneNumberId>` 落库（免迁移），AUTH_ERROR 经 announce 升级主对话（按号按日幂等）+ system-health 聚合 WARNING 面，前端业务号行带状态徽章。UNREACHABLE（网络/5xx）为不确定态不翻转既有机密判定。
 - 公开采购读取 TED 投标及申请截止日。单一买方、单一邮箱、产品匹配、日期明确且未过期才可纳入项目咨询资料。标注 PROJECT_ONLY，保留来源和 MX 结果，禁止自动转成可营销渠道。客户抽屉从检索资料及入池时留存的 researchOrigins 汇总采购证据。企业能力摘要只引用可回查的有效、已批准、非敏感事实。
@@ -388,7 +389,7 @@ type RetryPolicy = { maximumAttempts: number, initialIntervalMs: number, backoff
   7. `/quotation`（及 `/quotation/:id`、`?view=orders`、`?view=catalog`）— 报价构建器、基础价目表、正式 PDF 单证下载与订单履约；
   8. `/content` — 内容项目、素材与复盘；
   9. `/integrations` — 邮箱、联系人补全、情报源和通知集成；
-  10. `/settings` — 托管设置、团队、套餐、安全与演示/开发开关。
+  10. `/settings` — 托管设置、团队、计量计费、安全与演示/开发开关。
 - 登录沿用 token localStorage；401 自动登出。
 - 冷启动：登录后自动创建/恢复主线程，Agent 主动问候并给出今日工作台摘要（queue/overview 工具预取）。
 

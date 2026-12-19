@@ -38,7 +38,6 @@ export async function legacyOwner(app: BuiltServer, email: string) {
     displayName: '测试员',
     passwordHash: await hashPassword('passw0rd123'),
   });
-  await app.repository.ensureTrialSubscription(principal, 14);
   return { principal, token: app.jwt.sign(principal) };
 }
 

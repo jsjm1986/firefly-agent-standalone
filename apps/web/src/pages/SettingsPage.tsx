@@ -1,16 +1,16 @@
 /**
- * 设置页（/settings）：成员 / 账单 / 审计 三个 tab。
+ * 设置页（/settings）：托管策略/档案/记忆/邮箱/推送/自检/模型/计量计费/团队 多 tab 装配。
  *
- * API：GET /api/v1/tenant/members、GET /api/v1/billing/summary、GET /api/v1/audit-events。
+ * API：GET /api/v1/tenant/members、GET /api/v1/audit-events。账单视图已由「计量计费」页签承载（余额制）。
  * 响应形状联调期间可能漂移，全部防御性渲染。
  */
 import { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { apiRequest } from '../api/client';
 import { useWorkspace } from '../WorkspaceScope';
-import { asArray, asNumber, asString, isRecord, pick } from '../utils/parse';
+import { asArray, asString, isRecord, pick } from '../utils/parse';
 import { formatFullTime } from '../utils/time';
-import { QUOTA_ZH, ROLE_ZH } from '../utils/zh';
+import { ROLE_ZH } from '../utils/zh';
 import { MiniTable } from '../components/registry/shared';
 import { PageShell } from './PageShell';
 import { SystemHealthPanel } from '../components/SystemHealthPanel';
@@ -182,110 +182,6 @@ function MembersTab() {
   );
 }
 
-/* ---------- 账单 ---------- */
-type QuotaRow = { kind: string; used: number; limit: number };
-
-function BillingTab() {
-  const [planName, setPlanName] = useState('');
-  const [planDesc, setPlanDesc] = useState('');
-  const [localTestMode, setLocalTestMode] = useState(false);
-  const [memberLimit, setMemberLimit] = useState<number | null>(null);
-  const [quotas, setQuotas] = useState<QuotaRow[]>([]);
-  const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
-  const [errorText, setErrorText] = useState('');
-
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      try {
-        const payload = await apiRequest('/billing/summary');
-        if (cancelled) return;
-        const root = isRecord(payload) ? payload : {};
-        setLocalTestMode(Boolean(root.localTestMode));
-        const plan = pick(root, 'plan');
-        setPlanName(asString(pick(plan, 'nameZh')) || asString(pick(plan, 'code')) || '当前套餐');
-        setPlanDesc(asString(pick(plan, 'descriptionZh')));
-        const limit = pick(plan, 'memberLimit');
-        setMemberLimit(typeof limit === 'number' ? limit : null);
-
-        // 对齐后端：usage 条目使用 metric（兜底 kind），上限优先读 plan.quotas / root.quotas。
-        const quotaLimits = isRecord(pick(plan, 'quotas'))
-          ? (pick(plan, 'quotas') as Record<string, unknown>)
-          : isRecord(root.quotas)
-            ? root.quotas
-            : {};
-        const usedByKind = new Map<string, number>();
-        for (const entry of asArray(pick(root, 'usage'))) {
-          if (!isRecord(entry)) continue;
-          const key = asString(entry.metric) || asString(entry.kind);
-          if (!key) continue;
-          usedByKind.set(key, (usedByKind.get(key) ?? 0) + asNumber(entry.used));
-        }
-        const allKinds = new Set<string>([...Object.keys(quotaLimits), ...usedByKind.keys()]);
-        const rows: QuotaRow[] = [...allKinds].map((kind) => ({
-          kind,
-          used: usedByKind.get(kind) ?? 0,
-          limit: asNumber(quotaLimits[kind]),
-        }));
-        setQuotas(rows);
-        setState('ready');
-      } catch (cause) {
-        if (cancelled) return;
-        setErrorText(cause instanceof Error ? cause.message : '账单信息加载失败');
-        setState('error');
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  if (state === 'loading')
-    return (
-      <div className="context-skeleton page-skeleton">
-        <span />
-        <span />
-      </div>
-    );
-  if (state === 'error')
-    return (
-      <div className="page-error">
-        <p>{errorText}</p>
-      </div>
-    );
-  return (
-    <div className="settings-section">
-      <div className="billing-plan">
-        <div>
-          <strong className="billing-plan-name">{planName}</strong>
-          {planDesc ? <p>{planDesc}</p> : null}
-          {localTestMode ? <p className="settings-note">当前环境未启用计费拦截，配额仅作参考展示。</p> : null}
-        </div>
-        {memberLimit !== null ? <span className="billing-members">成员上限 {memberLimit} 人</span> : null}
-      </div>
-      <span className="rg-section-label">本期用量</span>
-      <ul className="billing-quotas">
-        {quotas.map((quota) => {
-          const ratio = quota.limit > 0 ? Math.min(100, Math.round((quota.used / quota.limit) * 100)) : 0;
-          return (
-            <li key={quota.kind}>
-              <div className="billing-quota-head">
-                <span>{QUOTA_ZH[quota.kind] ?? quota.kind}</span>
-                <span className="billing-quota-num">{quota.limit > 0 ? `${quota.used} / ${quota.limit}` : `${quota.used}（不限）`}</span>
-              </div>
-              <div className="billing-quota-track">
-                <span className={`billing-quota-fill${ratio >= 90 ? ' billing-quota-hot' : ''}`} style={{ width: `${ratio}%` }} />
-              </div>
-            </li>
-          );
-        })}
-        {quotas.length === 0 ? <li className="rg-empty">暂无用量数据。</li> : null}
-      </ul>
-      <p className="settings-note">套餐升级采用销售协助模式，请联系服务顾问。</p>
-    </div>
-  );
-}
-
 const AUDIT_ACTION_ZH: Record<string, string> = {
   'auth.login': '账号登录',
   'auth.register': '注册账号',
@@ -436,7 +332,7 @@ const TABS = [
   { key: 'health', label: '系统自检' },
   { key: 'models', label: '模型与能力' },
   { key: 'metering', label: '计量计费' },
-  { key: 'team', label: '团队与套餐' },
+  { key: 'team', label: '团队' },
 ] as const;
 
 type TabKey = (typeof TABS)[number]['key'];
@@ -549,7 +445,6 @@ export function SettingsPage() {
       {tab === 'team' ? (
         <div className="hs-grid">
           <MembersTab />
-          <BillingTab />
           <details className="hs-details">
             <summary>查看操作审计记录</summary>
             <div style={{ marginTop: 12 }}>

@@ -24,7 +24,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { AppError, readProcurementFindings, type BusinessGuide } from '@firefly/shared';
 import type { AgentRuntime } from '@firefly/harness';
-import { getPlan, integrations } from '@firefly/domain';
+import { integrations } from '@firefly/domain';
 import type { Repository } from '../db/types.js';
 import type { ServerEnv } from '../env.js';
 import { businessGuide } from '../workflows/business-guide.js';
@@ -432,27 +432,6 @@ export async function registerWorkspaceRoutes(
         Boolean(context.env.ZOHO_CLIENT_ID && context.env.ZOHO_CLIENT_SECRET),
         archiveRecords.length > 0,
       ),
-    };
-  });
-
-  app.get('/api/v1/billing/summary', { preHandler: authenticate }, async (request) => {
-    const subscription = await repository.getActiveSubscription(request.user);
-    const plan = getPlan(subscription?.planCode);
-    if (!context.env.BILLING_ENFORCEMENT_ENABLED) {
-      return { localTestMode: true, enforcementEnabled: false, subscription, plan, quotas: plan.quotas, usage: [], orders: [] };
-    }
-    const [usage, orders] = await Promise.all([
-      subscription?.currentPeriodStart ? repository.getUsageCounters(request.user, subscription.currentPeriodStart) : [],
-      repository.listBillingOrders(request.user),
-    ]);
-    return {
-      localTestMode: false,
-      enforcementEnabled: true,
-      subscription,
-      plan,
-      quotas: plan.quotas,
-      usage,
-      orders,
     };
   });
 

@@ -10,7 +10,7 @@ import { buyerOutcome, saveBuyerFeedback } from '../workflows/buyer-feedback.js'
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { AppError, type UiBlock } from '@firefly/shared';
-import { assertOpportunityUpdateGates, consumeQuota, providerDefinition } from '@firefly/domain';
+import { assertOpportunityUpdateGates, providerDefinition } from '@firefly/domain';
 import type { Customer, WorkspaceRecord } from '../db/types.js';
 import { resolveCompanyScope } from '../tools/company-scope.js';
 import { registrationData, registrationSchema } from './integrations.js';
@@ -677,15 +677,6 @@ async function transitionContent(ctx: ThreadRoutesContext, input: HandlerInput):
         body.action === 'review' ? 'CONTENT_REVIEW_CONFLICT' : 'CONTENT_EXPORT_CONFLICT',
         body.action === 'review' ? '内容不存在、已处理或不是待复核状态' : '内容必须先完成复核，且不能重复标记导出',
       );
-    }
-    // 配额在 CAS 成功后扣减：transition 前的扣减会让「重复导出」在 409 的同时白烧配额。
-    if (body.action === 'export') {
-      await consumeQuota(ctx.repository, {
-        principal: input.principal,
-        metric: 'CONTENT_EXPORT',
-        units: 1,
-        enforcementEnabled: Boolean(ctx.env?.BILLING_ENFORCEMENT_ENABLED),
-      });
     }
     await ctx.repository.appendAudit(input.principal, {
       action: body.action === 'review' ? 'CONTENT_REVIEWED' : 'CONTENT_EXPORTED',

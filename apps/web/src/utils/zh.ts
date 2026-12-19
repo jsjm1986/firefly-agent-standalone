@@ -231,13 +231,6 @@ export const ROLE_ZH: Record<string, string> = {
   VIEWER: '只读',
 };
 
-/** 配额种类中文（billing）。 */
-export const QUOTA_ZH: Record<string, string> = {
-  AI_ACTION: 'AI 任务次数',
-  DISCOVERY_LEAD: '获客线索额度',
-  CONTENT_EXPORT: '内容导出次数',
-};
-
 /** 审批风险级别中文。 */
 export const RISK_ZH: Record<string, string> = {
   write: '需要你确认',

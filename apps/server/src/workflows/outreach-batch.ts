@@ -4,7 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import { defineWorkflow } from '@firefly/durable';
 import { focusSchema, focusPrompt, AppError, type Principal } from '@firefly/shared';
-import { consumeQuota, inferOutreachLanguage, latestReplaceableDraftId, ModelProviderError, type ModelGateway } from '@firefly/domain';
+import { inferOutreachLanguage, latestReplaceableDraftId, ModelProviderError, type ModelGateway } from '@firefly/domain';
 import type { Customer, CustomerChannel, OutreachDraft, Repository } from '../db/types.js';
 import { draftEvidenceIds, assertCurrentClaimBasis, businessProfile, claimsForCustomer, loadBusinessClaims } from '../db/profile-facts.js';
 import { activeWriter } from './source-intake.js';
@@ -133,7 +133,7 @@ export async function loadOutreachBatchBasis(repository: Repository, principal: 
 const verified = (channel: CustomerChannel) =>
   outboundTypes.has(channel.type) && ['VERIFIED', 'OPERATOR_CONFIRMED'].includes(channel.verificationStatus);
 
-export function defineOutreachBatch(repository: Repository, gateway: ModelGateway, billingEnforcementEnabled: boolean) {
+export function defineOutreachBatch(repository: Repository, gateway: ModelGateway) {
   return defineWorkflow({
     name: OUTREACH_BATCH_WORKFLOW,
     inputSchema: outreachBatchInput.extend({
@@ -150,15 +150,6 @@ export function defineOutreachBatch(repository: Repository, gateway: ModelGatewa
       const { company, profile, claims } = await ctx.step('load-company-facts', () =>
         loadOutreachBatchBasis(repository, principal, companyId),
       );
-      await ctx.step('consume-batch-quota', () =>
-        consumeQuota(repository, {
-          principal,
-          metric: 'AI_ACTION',
-          units: 1,
-          enforcementEnabled: billingEnforcementEnabled,
-        }),
-      );
-
       const items: DraftItem[] = [];
       const skipped: SkippedCustomer[] = [];
       const customerIds = [...new Set(input.customerIds)];

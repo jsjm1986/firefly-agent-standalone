@@ -68,44 +68,11 @@ export type TenantInvitation = {
   tokenHash?: string;
 };
 
-export type Subscription = {
-  id: string;
-  tenantId: string;
-  planCode: string; // TRIAL / STARTER / GROWTH / SCALE
-  billingCycle: string; // MONTHLY / QUARTERLY / YEARLY
-  status: string; // TRIALING / ACTIVE / PAST_DUE / CANCELLED / EXPIRED
-  currentPeriodStart: string;
-  currentPeriodEnd: string;
-  trialEndsAt: string | null;
-  createdAt: string;
-  updatedAt: string;
-};
-
-export type UsageCounter = {
-  tenantId: string;
-  metric: string; // AI_ACTION / DISCOVERY_LEAD / CONTENT_EXPORT
-  periodStart: string;
-  periodEnd: string;
-  used: number;
-};
-
-export type BillingOrder = {
-  id: string;
-  tenantId: string;
-  planCode: string; // STARTER / GROWTH / SCALE
-  billingCycle: string;
-  status: string; // PENDING_QUOTE / PENDING_PAYMENT / PAID / CANCELLED
-  amountCnyFen: number | null;
-  createdBy: string;
-  createdAt: string;
-  updatedAt: string;
-};
-
 export type Registration = {
   principal: Principal;
   tenant: Tenant;
   member: TenantMember;
-  workspace?: { company: Company; subscription: Subscription };
+  workspace?: { company: Company };
 };
 
 export type RegisterTenantOwnerInput = {
@@ -128,11 +95,6 @@ export type AcceptInvitationInput = {
   tokenHash: string;
   displayName: string;
   passwordHash: string;
-};
-
-export type CreateBillingOrderInput = {
-  planCode: string;
-  billingCycle: string;
 };
 
 // ---------------------------------------------------------------------------
@@ -1437,21 +1399,6 @@ export interface Repository {
   createInvitation(principal: Principal, input: CreateInvitationInput): Promise<TenantInvitation>;
   findInvitationByTokenHash(tokenHash: string): Promise<TenantInvitation | null>;
   acceptInvitation(input: AcceptInvitationInput): Promise<{ principal: Principal; member: TenantMember }>;
-
-  // ---- 订阅 / 用量 / 账单 ----
-  ensureTrialSubscription(principal: Principal, trialDays: number): Promise<Subscription>;
-  getActiveSubscription(principal: Principal): Promise<Subscription | null>;
-  getUsageCounters(principal: Principal, periodStart: string): Promise<UsageCounter[]>;
-  consumeUsage(
-    principal: Principal,
-    metric: string,
-    units: number,
-    limit: number,
-    periodStart: string,
-    periodEnd: string,
-  ): Promise<UsageCounter>;
-  createBillingOrder(principal: Principal, input: CreateBillingOrderInput): Promise<BillingOrder>;
-  listBillingOrders(principal: Principal): Promise<BillingOrder[]>;
 
   // ---- 企业 ----
   createCompany(principal: Principal, input: CreateCompanyInput): Promise<Company>;

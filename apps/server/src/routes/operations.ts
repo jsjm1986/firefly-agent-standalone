@@ -1,13 +1,13 @@
 import { researchProgress } from '../workflows/business-state.js';
 import { getGlobalMarketPortfolio } from '../workflows/global-market-portfolio.js';
 /**
- * 确定性运营端点（P1）：开发会话、套餐/订单、安玻案例准备、十步旅程聚合。
+ * 确定性运营端点（P1）：开发会话、安玻案例准备、十步旅程聚合。套餐/订单骨架已随双轨归口退役（余额制为唯一计量计费事实源）。
  * 路径语义对齐旧系统 routes/auth.js、billing.js、workspace-desk.js、companies.js。
  */
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { AppError } from '@firefly/shared';
-import { PLAN_CATALOG, prepareAnbo } from '@firefly/domain';
+import { prepareAnbo } from '@firefly/domain';
 import type { Repository } from '../db/types.js';
 import type { ServerEnv } from '../env.js';
 import { authenticate, requireRole, writeRoles } from '../auth/index.js';
@@ -25,10 +25,6 @@ const devSessionSchema = z.object({
   userId: z.string().uuid().default('22222222-2222-4222-8222-222222222222'),
   email: z.string().email().default('owner@anbo.example'),
   role: z.enum(['OWNER', 'ADMIN', 'OPERATOR', 'REVIEWER', 'VIEWER']).default('OWNER'),
-});
-const orderSchema = z.object({
-  planCode: z.enum(['STARTER', 'GROWTH', 'SCALE']),
-  billingCycle: z.enum(['MONTHLY', 'QUARTERLY', 'YEARLY']),
 });
 
 function addJourneyState(steps: Array<{ completed: boolean; [key: string]: unknown }>) {
@@ -52,39 +48,7 @@ export async function registerOperationRoutes(app: FastifyInstance, context: Ope
       throw new AppError(403, 'CREDENTIALS_REQUIRED', '请使用企业账户登录');
     }
     await repository.bootstrapPrincipal(principal, body.tenantName);
-    await repository.ensureTrialSubscription(principal, context.env.TRIAL_DAYS);
     return { token: app.jwt.sign(principal, { expiresIn: '8h' }), principal, warning: 'development-only token' };
-  });
-
-  // 套餐目录任何情况都返回完整四档（TRIAL/STARTER/GROWTH/SCALE）：定价页在两种模式下
-  // 都需要目录渲染；是否可购买由 pricingStatus/localTestMode 标志与下单 409 共同表达。
-  app.get('/api/v1/billing/plans', async () => ({
-    items: Object.values(PLAN_CATALOG),
-    billingCycles: ['MONTHLY', 'QUARTERLY', 'YEARLY'],
-    pricingStatus: context.env.BILLING_ENFORCEMENT_ENABLED ? 'OWNER_CONFIGURATION_REQUIRED' : 'LOCAL_TEST_DISABLED',
-    paymentStatus: 'NOT_CONNECTED',
-    localTestMode: !context.env.BILLING_ENFORCEMENT_ENABLED,
-  }));
-
-  app.post('/api/v1/billing/orders', { preHandler: requireRole('OWNER') }, async (request, reply) => {
-    if (!context.env.BILLING_ENFORCEMENT_ENABLED) {
-      throw new AppError(409, 'BILLING_DISABLED_IN_LOCAL_TEST', '本地自测已开放全部功能，不需要订阅');
-    }
-    const body = orderSchema.parse(request.body);
-    const order = await repository.createBillingOrder(request.user, body);
-    await repository.appendAudit(request.user, {
-      action: 'billing_order.created',
-      entityType: 'billing_order',
-      entityId: order.id,
-      requestId: request.id,
-      after: { ...body, status: order.status, amountCnyFen: null },
-    });
-    return reply.code(201).send({
-      order,
-      nextStep: 'CONFIGURE_PRICE_AND_PAYMENT',
-      paymentInitiated: false,
-      warning: '尚未配置正式售价与微信/支付宝商户参数，本订单不会自动扣款或激活订阅',
-    });
   });
 
   app.post('/api/v1/companies/:companyId/case-study/prepare', { preHandler: requireRole(...writeRoles) }, async (request) => {

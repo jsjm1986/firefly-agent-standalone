@@ -66,7 +66,6 @@ import {
   assertOpportunityCreateEligible,
   assertOpportunityEligible,
   buildGlobalDiscoveryPlan,
-  consumeQuota,
   countriesInScope,
   createTradeIntelligence,
   harvestGlobalBuyerSeeds,
@@ -103,7 +102,6 @@ import {
   type ModelGateway,
   type ScreenshotParseResult,
   type SourceContentExtractor,
-  type UsageMetric,
 } from '@firefly/domain';
 import { AppError, type Principal } from '@firefly/shared';
 import type {
@@ -580,11 +578,6 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
       [...(countriesInScope(scope) ?? strArr(arr(analysis?.['priorityCountries']).map((row) => row['countryCode'])))],
       publicTerms,
     );
-  const enforcementEnabled = Boolean(deps.billingEnforcementEnabled);
-  /** 配额扣减（对齐旧 requireEntitlement 语义）：先判后扣，超限 429。 */
-  const charge = (principal: Principal, metric: UsageMetric, units = 1): Promise<unknown> =>
-    consumeQuota(repository, { principal, metric, units, enforcementEnabled });
-
   const profileAnalysis = defineWorkflow({
     name: 'profile_analysis',
     inputSchema: base.extend({
@@ -664,7 +657,6 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
         const sourceText = eligibleChunks.map((item) => item.content).join('\n\n');
         return { company, sources: eligible, chunks: eligibleChunks, sourceText, incomplete, warnings };
       });
-      await ctx.step('consume-quota', async () => charge(p, 'AI_ACTION'));
       const generated = await ctx.step('call-model', async () =>
         gateway.generateEnterpriseProfile({
           company: loaded.company,
@@ -880,7 +872,6 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
         return { company, profile: businessProfile(profile, claims), claims, scope, anbo, useArchive, conditional, readiness };
       });
       // 配额：对齐旧 requireEntitlement('AI_ACTION')，official/archive 同样扣减。
-      if (!loaded.scope.recheckSourcesOnly) await ctx.step('consume-quota', async () => charge(p, 'AI_ACTION'));
       // 市场研究可读取贸易统计、归档、公开采购或联网模型。
       let generated: unknown;
       let metaOverride: z.infer<typeof meta> | null = null;
@@ -1457,7 +1448,6 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
         for (const domain of known.domains) priorDomains.add(domain);
       }
       // AI_ACTION 配额只在确实研究新增买家时扣减。
-      if (!input.reviewOf?.only) await ctx.step('consume-quota', async () => charge(p, 'AI_ACTION'));
       const scopeCandidates = <
         T extends {
           countryCode: string;
@@ -1627,8 +1617,6 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
           return { ...result, ...(reused.length ? { reusedBatches } : {}) };
         });
       }
-      // live 路径：先扣 DISCOVERY_LEAD（units = targetCount），再调模型。
-      if (!input.reviewOf?.only) await ctx.step('consume-discovery-quota', async () => charge(p, 'DISCOVERY_LEAD', targetCount));
       const generated = await ctx.step('call-model', async () => {
         await checkSelection();
         const recheck = async () => {
@@ -2146,7 +2134,6 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
         if (previous && (previous.status !== 'DRAFT' || input.threadId))
           throw new AppError(409, 'EXISTING_DRAFT', '此渠道已有其他语言版本，请核对并确认改写。');
       }
-      await ctx.step('consume-quota', async () => charge(p, 'AI_ACTION'));
       const generated = await ctx.step('call-model', async () =>
         gateway.generateOutreachDraft({
           company: loaded.company,
@@ -2251,7 +2238,6 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
         await assertReplyCurrent(repository, p, loaded.existing);
         return { draft: loaded.existing, reused: true };
       }
-      await ctx.step('consume-quota', async () => charge(p, 'AI_ACTION'));
       const replyAiCtx = await buildOutreachReplyAiContext(repository, p, input.companyId, loaded.customer.id, input.product).catch(
         () => null,
       );
@@ -2568,7 +2554,6 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
           }
           return { pending, existing, at: new Date().toISOString() };
         });
-        if (queue.pending.length) await ctx.step('consume-quota', () => charge(p, 'AI_ACTION'));
         const results = [...queue.existing];
         const skipped: string[] = [];
         for (const conversation of queue.pending) {
@@ -2612,7 +2597,6 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
         return { plans: results, count: results.length, reused: queue.existing.length, skipped };
       }
       // 已在运行的旧任务沿用原检查点顺序。
-      await ctx.step('consume-quota', async () => charge(p, 'AI_ACTION'));
       return ctx.step('refresh-all', async () => {
         const conversations = await repository.listConversations(p, input.companyId);
         const results = [];
@@ -2691,7 +2675,6 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
         });
         return { customer, company, profile, conversation, messages, claims: claims.filter((claim) => claim.status === 'APPROVED') };
       });
-      await ctx.step('consume-quota', async () => charge(p, 'AI_ACTION'));
       const generated = await ctx.step('call-model', async () => {
         const aiCtx = await buildOutreachReplyAiContext(repository, p, input.companyId, input.customerId).catch(() => null);
         const baseProf = loaded.profile ? businessProfile(loaded.profile, loaded.claims) : null;
@@ -2880,7 +2863,6 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
           throw new AppError(409, 'APPROVED_CLAIM_REQUIRED', '至少需要一条已批准的企业事实主张，才能生成经营复盘');
         }
       });
-      await ctx.step('consume-quota', async () => charge(p, 'AI_ACTION'));
       const generated = await ctx.step('call-model', async () => {
         const aiDirectives = await buildCompanyAiExecutionContext(repository, p, input.companyId).catch(() => null);
         return gateway.analyzeReview({
@@ -3022,7 +3004,6 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
           throw new AppError(409, 'APPROVED_CLAIMS_REQUIRED', '至少需要一条已批准企业事实且允许对外公开，请先复核产品资料');
         return approved;
       });
-      await ctx.step('consume-quota', async () => charge(p, 'AI_ACTION'));
       const generated = await ctx.step('call-model', async () => {
         const aiDirectives = await buildCompanyAiExecutionContext(repository, p, input.companyId).catch(() => null);
         const baseProf = businessProfile(loaded.profile, approvedClaims);
@@ -3174,7 +3155,6 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
         // Buffer 不能跨步骤边界（durable 引擎 JSONB 往返会丢失类型），以 base64 传递、使用点还原。
         return { customer, mimeType, dataBase64: data.toString('base64') };
       });
-      await ctx.step('consume-quota', async () => charge(p, 'AI_ACTION'));
       const parsed = await ctx.step('parse-visual', async () => {
         const data = Buffer.from(loaded.dataBase64, 'base64');
         // 优先专用视觉解析器（旧系统语义：DeepSeek 视觉模型）；回退网关自带能力（fake/测试）。
@@ -3384,7 +3364,7 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
     mailboxTriage,
     prepareRfq,
     outreachGenerate,
-    defineOutreachBatch(repository, gateway, enforcementEnabled),
+    defineOutreachBatch(repository, gateway),
     conversationReply,
     followupRefresh,
     opportunityAssess,

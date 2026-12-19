@@ -155,24 +155,6 @@ export type TenantMember = {
   createdAt?: string;
 };
 
-/** 账单摘要（GET /api/v1/billing/summary）。 */
-export type BillingSummary = {
-  plan?: {
-    code?: string;
-    nameZh?: string;
-    descriptionZh?: string;
-    memberLimit?: number;
-  };
-  usage?: Array<{
-    kind?: string;
-    used?: number;
-    limit?: number;
-  }>;
-  quotas?: Record<string, number>;
-  consumed?: Record<string, number>;
-  enforcementEnabled?: boolean;
-};
-
 /** 审计事件（GET /api/v1/audit-events）。 */
 export type AuditEvent = {
   id: string;

@@ -25,6 +25,7 @@ import { runMigrations } from '../../src/db/migrate.js';
 import { PostgresRepository } from '../../src/db/postgres-repository.js';
 import type { Principal } from '../../src/db/types.js';
 import { createServerTools, type ServerToolContext } from '../../src/tools/index.js';
+import { createMemoryMeteringStore } from '../../src/model/metering.js';
 import { MemoryWorkflowRunner } from '../../src/workflows/runner.js';
 import { testEnv } from '../../src/env.js';
 
@@ -63,6 +64,7 @@ describe.skipIf(!reachable)('审计 entity_id 修复 · 真实 Postgres 集成',
       principal,
       env: testEnv(),
       repository: repo,
+      metering: createMemoryMeteringStore(),
       workflowRunner: new MemoryWorkflowRunner(),
       modelGateway: new FakeModelGateway(),
     };

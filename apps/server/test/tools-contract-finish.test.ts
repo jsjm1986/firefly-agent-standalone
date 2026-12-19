@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { validateUiBlock, type UiBlock } from '@firefly/shared';
 import { FakeModelGateway, seedAnboDemo } from '@firefly/domain';
 import { createServerTools, type ServerToolContext } from '../src/tools/index.js';
+import { createMemoryMeteringStore } from '../src/model/metering.js';
 import { testEnv } from '../src/env.js';
 import { createTestApp, registerUser } from './helpers/app.js';
 import type { MemoryRepository } from '../src/db/memory-repository.js';
@@ -25,6 +26,7 @@ async function fixture() {
     principal,
     env: testEnv(),
     repository: base.repository,
+    metering: createMemoryMeteringStore(),
     workflowRunner: base.workflowRunner,
     modelGateway: new FakeModelGateway(),
   };

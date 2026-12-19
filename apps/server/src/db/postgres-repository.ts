@@ -44,7 +44,6 @@ import { inheritedReview, normalizedFactText, sameFactSlot } from './profile-fac
 import {
   iso,
   mapAudit,
-  mapBillingOrder,
   mapChunk,
   mapClaim,
   mapCompany,
@@ -77,9 +76,7 @@ import {
   mapReviewAction,
   mapReviewSnapshot,
   mapSource,
-  mapSubscription,
   mapTenantMember,
-  mapUsageCounter,
   mapWorkspaceRecord,
   type PgRow,
 } from './row-mappers.js';
@@ -87,7 +84,6 @@ import type {
   AcceptInvitationInput,
   AppendAuditInput,
   AuditEvent,
-  BillingOrder,
   Claim,
   CollectLeadsResult,
   Company,
@@ -95,7 +91,6 @@ import type {
   ContentProject,
   Conversation,
   ConversationMessage,
-  CreateBillingOrderInput,
   CreateCompanyInput,
   CreateContentAssetInput,
   CreateContentProjectInput,
@@ -156,7 +151,6 @@ import type {
   ReviewSnapshot,
   SourceChunk,
   SourceDocument,
-  Subscription,
   Tenant,
   TenantInvitation,
   TenantMember,
@@ -166,7 +160,6 @@ import type {
   UpdateEmailConnectionPatch,
   UpdateOpportunityPatch,
   UpsertEmailConnectionInput,
-  UsageCounter,
   WorkspaceRecord,
   AuthIdentity,
   OutreachDraft,
@@ -492,89 +485,6 @@ export class PostgresRepository implements Repository {
 
   // -----------------------------------------------------------------------
   // 订阅 / 用量 / 账单
-  // -----------------------------------------------------------------------
-
-  async ensureTrialSubscription(principal: Principal, trialDays: number): Promise<Subscription> {
-    return this.tenantTx(principal.tenantId, async (client) => {
-      const existing = await client.query(
-        "SELECT * FROM subscriptions WHERE tenant_id=$1 AND status IN ('TRIALING','ACTIVE') AND current_period_end>now() ORDER BY created_at DESC LIMIT 1",
-        [principal.tenantId],
-      );
-      if (existing.rows[0]) return mapSubscription(existing.rows[0]);
-      const start = new Date();
-      const end = new Date(start.getTime() + trialDays * 86400000);
-      const result = await client.query(
-        "INSERT INTO subscriptions(id,tenant_id,plan_code,billing_cycle,status,current_period_start,current_period_end,trial_ends_at) VALUES($1,$2,'TRIAL','MONTHLY','TRIALING',$3,$4,$4) RETURNING *",
-        [randomUUID(), principal.tenantId, start.toISOString(), end.toISOString()],
-      );
-      return mapSubscription(result.rows[0]!);
-    });
-  }
-
-  async getActiveSubscription(principal: Principal): Promise<Subscription | null> {
-    return this.tenantTx(principal.tenantId, async (client) => {
-      const result = await client.query(
-        "SELECT * FROM subscriptions WHERE tenant_id=$1 AND status IN ('TRIALING','ACTIVE') AND current_period_end>now() ORDER BY created_at DESC LIMIT 1",
-        [principal.tenantId],
-      );
-      return result.rows[0] ? mapSubscription(result.rows[0]) : null;
-    });
-  }
-
-  async getUsageCounters(principal: Principal, periodStart: string): Promise<UsageCounter[]> {
-    return this.tenantTx(principal.tenantId, async (client) => {
-      const result = await client.query('SELECT * FROM usage_counters WHERE tenant_id=$1 AND period_start=$2', [
-        principal.tenantId,
-        periodStart,
-      ]);
-      return result.rows.map(mapUsageCounter);
-    });
-  }
-
-  /**
-   * 用量扣减（偏差修复）：内存实现对首次扣减同样执行上限检查，
-   * 旧 SQL 只在 UPDATE 分支检查导致首次可超限；此处 INSERT 分支加 WHERE $5<=$6 对齐。
-   */
-  async consumeUsage(
-    principal: Principal,
-    metric: string,
-    units: number,
-    limit: number,
-    periodStart: string,
-    periodEnd: string,
-  ): Promise<UsageCounter> {
-    return this.tenantTx(principal.tenantId, async (client) => {
-      const result = await client.query(
-        `INSERT INTO usage_counters(tenant_id,metric,period_start,period_end,used)
-         SELECT $1,$2,$3::timestamptz,$4::timestamptz,$5::integer WHERE $5::integer <= $6::integer
-         ON CONFLICT(tenant_id,metric,period_start) DO UPDATE SET used=usage_counters.used+EXCLUDED.used,updated_at=now()
-         WHERE usage_counters.used+EXCLUDED.used<=$6::integer RETURNING *`,
-        [principal.tenantId, metric, periodStart, periodEnd, units, limit],
-      );
-      if (!result.rows[0]) throw new Error('USAGE_LIMIT_EXCEEDED');
-      return mapUsageCounter(result.rows[0]);
-    });
-  }
-
-  async createBillingOrder(principal: Principal, input: CreateBillingOrderInput): Promise<BillingOrder> {
-    return this.tenantTx(principal.tenantId, async (client) => {
-      const result = await client.query(
-        "INSERT INTO billing_orders(id,tenant_id,plan_code,billing_cycle,status,amount_cny_fen,created_by) VALUES($1,$2,$3,$4,'PENDING_QUOTE',NULL,$5) RETURNING *",
-        [randomUUID(), principal.tenantId, input.planCode, input.billingCycle, principal.userId],
-      );
-      return mapBillingOrder(result.rows[0]!);
-    });
-  }
-
-  async listBillingOrders(principal: Principal): Promise<BillingOrder[]> {
-    return this.tenantTx(principal.tenantId, async (client) => {
-      const result = await client.query('SELECT * FROM billing_orders WHERE tenant_id=$1 ORDER BY created_at DESC', [principal.tenantId]);
-      return result.rows.map(mapBillingOrder);
-    });
-  }
-
-  // -----------------------------------------------------------------------
-  // 企业
   // -----------------------------------------------------------------------
 
   async createCompany(principal: Principal, input: CreateCompanyInput): Promise<Company> {

@@ -4,6 +4,7 @@ import { validateUiBlock, type UiBlock } from '@firefly/shared';
 import { FakeModelGateway, seedAnboDemo } from '@firefly/domain';
 import { MemoryHarnessStore } from '@firefly/harness';
 import { createServerTools, type ServerToolContext } from '../src/tools/index.js';
+import { createMemoryMeteringStore } from '../src/model/metering.js';
 import { WorkflowCompletionUiBinder } from '../src/tools/workflow-completion.js';
 import { testEnv } from '../src/env.js';
 import { createTestApp, registerUser, auth } from './helpers/app.js';
@@ -37,6 +38,7 @@ async function fixture() {
     threadId: 'ui-test-thread',
     env: testEnv(),
     repository: fixture.repository,
+    metering: createMemoryMeteringStore(),
     workflowRunner: fixture.workflowRunner,
     modelGateway: new FakeModelGateway(),
   };

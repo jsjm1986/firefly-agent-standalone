@@ -113,6 +113,7 @@ import {
   type TradeCapabilityAssessment,
 } from '@firefly/shared';
 import type { DiscoveryLeadMatch, MarketEvidence, Repository, ResearchOrigin, LeadCompany } from '../db/types.js';
+import type { MeteringStore } from '../model/metering.js';
 import { chunkText } from '../routes/sources.js';
 import type { WorkflowRunner } from '../workflows/runner.js';
 import {
@@ -127,7 +128,6 @@ import type { ModelGateway } from '@firefly/domain';
 import {
   assertOpportunityUpdateGates,
   buildGlobalDiscoveryPlan,
-  consumeQuota,
   directory,
   harvestGlobalBuyerSeeds,
   isAnboSpace,
@@ -203,6 +203,7 @@ export type ServerToolContext = {
   threadId?: string;
   env: ServerEnv;
   repository: Repository;
+  metering: MeteringStore;
   harnessStore?: HarnessStore;
   workflowRunner: WorkflowRunner;
   workflowUiBinder?: WorkflowCompletionUiBinder;
@@ -2218,14 +2219,32 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
       };
     }),
 
-    readTool('billing_get_summary', '读取套餐、用量与订单摘要。', empty, async (_input, ctx) => {
-      const [subscription, orders] = await Promise.all([
-        ctx.repository.getActiveSubscription(ctx.principal),
-        ctx.repository.listBillingOrders(ctx.principal),
+    readTool('billing_get_summary', '读取账户余额与用量摘要（余额制：按 token 实际用量计扣）。', empty, async (_input, ctx) => {
+      const tenantId = ctx.principal.tenantId;
+      const since30 = new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString();
+      const [balance, recent] = await Promise.all([
+        ctx.metering.getBalanceView(tenantId),
+        ctx.metering.listEvents(tenantId, { since: since30, limit: 500 }),
       ]);
-      const periodStart = subscription?.currentPeriodStart ?? new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString();
-      const usage = await ctx.repository.getUsageCounters(ctx.principal, periodStart);
-      return { output: { subscription, usage, orders }, summary: '已读取账单与用量摘要', ui: billingBlocks(subscription, usage, orders) };
+      const byCapability = new Map<string, { costCents: number; totalTokens: number; calls: number }>();
+      for (const e of recent) {
+        const slot = byCapability.get(e.capability) ?? { costCents: 0, totalTokens: 0, calls: 0 };
+        slot.costCents += e.costCents;
+        slot.totalTokens += e.totalTokens;
+        slot.calls += 1;
+        byCapability.set(e.capability, slot);
+      }
+      const summary = {
+        balanceCents: balance?.balanceCents ?? 0,
+        spend30dCents: recent.reduce((sum, e) => sum + e.costCents, 0),
+        tokens30d: recent.reduce((sum, e) => sum + e.totalTokens, 0),
+        byCapability: [...byCapability.entries()].map(([capability, row]) => ({ capability, ...row })),
+      };
+      return {
+        output: { ...summary, currency: 'CNY', model: '余额制·按实际 token 用量计扣，余额不足时 AI 调用将被拦截' },
+        summary: '已读取余额与用量摘要',
+        ui: billingBlocks(summary),
+      };
     }),
 
     {
@@ -4167,12 +4186,6 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
           summary: '暂无会话消息，无法建议记忆',
           ui: [emptyNotice('暂无会话消息', '先有客户往来消息后才能建议记忆。')],
         };
-      await consumeQuota(ctx.repository, {
-        principal: ctx.principal,
-        metric: 'AI_ACTION',
-        units: 1,
-        enforcementEnabled: Boolean(ctx.env.BILLING_ENFORCEMENT_ENABLED),
-      });
       let items: unknown[] = [];
       if (typeof ctx.modelGateway.suggestMemory === 'function') {
         const rawSuggestions = await ctx.modelGateway.suggestMemory({ customer, conversation, messages } as never);

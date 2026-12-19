@@ -33,16 +33,13 @@ import type {
   ReviewAction,
   ReviewSnapshot,
   SourceDocument,
-  Subscription,
   TradeDocument,
-  UsageCounter,
-  BillingOrder,
   WorkspaceRecord,
   Company,
   Principal,
 } from '../db/types.js';
 import type { ServerEnv } from '../env.js';
-import { getPlan, integrations as buildIntegrationStatuses } from '@firefly/domain';
+import { integrations as buildIntegrationStatuses } from '@firefly/domain';
 
 type Json = Record<string, unknown>;
 type Row = Record<string, string | number | boolean | null>;
@@ -1885,46 +1882,35 @@ export async function integrationStatusBlock(
   );
 }
 
-const USAGE_LABEL: Record<string, string> = { AI_ACTION: 'AI 动作', DISCOVERY_LEAD: '获客线索', CONTENT_EXPORT: '内容导出' };
-const PLAN_STATUS_ZH: Record<string, string> = {
-  TRIALING: '试用中',
-  ACTIVE: '生效中',
-  PAST_DUE: '已逾期',
-  CANCELLED: '已取消',
-  EXPIRED: '已到期',
-};
-export function billingBlocks(subscription: Subscription | null, usage: UsageCounter[], orders: BillingOrder[]): UiBlock[] {
-  const plan = getPlan(subscription?.planCode);
-  const usageByMetric = new Map(usage.map((row) => [row.metric, row.used] as const));
+export function billingBlocks(input: {
+  balanceCents: number;
+  spend30dCents: number;
+  tokens30d: number;
+  byCapability: Array<{ capability: string; costCents: number; totalTokens: number; calls: number }>;
+}): UiBlock[] {
+  const yuan = (cents: number) => `¥${formatNumber(cents / 100)}`;
   const metrics = [
-    { label: '当前套餐', value: plan.nameZh, hint: subscription ? (PLAN_STATUS_ZH[subscription.status] ?? subscription.status) : '未订阅' },
-    ...(['AI_ACTION', 'DISCOVERY_LEAD', 'CONTENT_EXPORT'] as const).map((metric) => ({
-      label: USAGE_LABEL[metric] ?? metric,
-      value: `${formatNumber(usageByMetric.get(metric) ?? 0)}/${formatNumber(plan.quotas[metric])}`,
-      hint: '本计费周期',
-    })),
-    { label: '账单订单', value: orders.length },
+    { label: '账户余额', value: yuan(input.balanceCents), hint: input.balanceCents < 0 ? '已透支，请充值' : '余额制·按实际用量计扣' },
+    { label: '近 30 天消耗', value: yuan(input.spend30dCents), hint: `${formatNumber(input.tokens30d)} tokens` },
+    { label: '计量能力数', value: input.byCapability.length, hint: '按 token 实际用量折算' },
   ];
   const grid = uiBlock(
     'KeyValueGrid',
     {
-      title: '订阅与账单详情',
+      title: '计量计费详情',
       columns: 2,
       items: [
-        { label: '套餐', value: `${plan.nameZh}（${plan.memberLimit} 个成员席）` },
-        { label: '订阅状态', value: subscription ? (PLAN_STATUS_ZH[subscription.status] ?? subscription.status) : '未订阅' },
-        { label: '周期开始', value: formatZhDate(subscription?.currentPeriodStart) ?? '未开始' },
-        { label: '周期结束', value: formatZhDate(subscription?.currentPeriodEnd) ?? '未结束' },
-        {
-          label: '待处理订单',
-          value: formatNumber(orders.filter((order) => order.status !== 'PAID' && order.status !== 'CANCELLED').length),
-        },
-        { label: '最近订单金额', value: orders[0]?.amountCnyFen != null ? `¥${formatNumber(orders[0].amountCnyFen / 100)}` : '暂无订单' },
+        { label: '账户余额', value: yuan(input.balanceCents) },
+        { label: '近 30 天消耗', value: `${yuan(input.spend30dCents)}（${formatNumber(input.tokens30d)} tokens）` },
+        ...input.byCapability.slice(0, 6).map((row) => ({
+          label: '能力 · ' + row.capability,
+          value: `${yuan(row.costCents)} · ${formatNumber(row.totalTokens)} tokens · ${row.calls} 次`,
+        })),
       ],
     },
-    '展示账单与配额详情',
+    '展示余额与用量明细',
   );
-  return [uiBlock('MetricRow', { metrics }, '展示套餐与用量核心指标'), grid];
+  return [uiBlock('MetricRow', { metrics }, '展示账户余额与消耗核心指标'), grid];
 }
 
 export function workspaceOverviewBlocks(input: {

@@ -35,7 +35,7 @@ describe('screenshot_parse 工作流', () => {
       imageBase64: pngBase64,
     });
     expect(run.status).toBe('completed');
-    expect(run.completedSteps).toEqual(['load-context', 'consume-quota', 'parse-visual', 'validate', 'audit']);
+    expect(run.completedSteps).toEqual(['load-context', 'parse-visual', 'validate', 'audit']);
 
     const output = run.output as {
       parsed: {

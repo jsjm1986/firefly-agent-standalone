@@ -699,6 +699,7 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
     },
     env,
     repository,
+    metering: meteringStore,
     harnessStore,
     workflowRunner,
     workflowUiBinder,

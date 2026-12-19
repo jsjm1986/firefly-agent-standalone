@@ -13,7 +13,6 @@
 import { attachContactSources } from './customer-intake.js';
 import type {
   AuditEvent,
-  BillingOrder,
   Claim,
   Company,
   ContentAsset,
@@ -44,10 +43,8 @@ import type {
   ReviewSnapshot,
   SourceChunk,
   SourceDocument,
-  Subscription,
   TenantInvitation,
   TenantMember,
-  UsageCounter,
   WorkspaceRecord,
 } from './types.js';
 
@@ -415,45 +412,6 @@ export function mapInvitation(row: PgRow): TenantInvitation {
     expiresAt: iso(row.expires_at),
     invitedBy: str(row.invited_by),
     createdAt: iso(row.created_at),
-  };
-}
-
-export function mapSubscription(row: PgRow): Subscription {
-  return {
-    id: str(row.id),
-    tenantId: str(row.tenant_id),
-    planCode: str(row.plan_code),
-    billingCycle: str(row.billing_cycle),
-    status: str(row.status),
-    currentPeriodStart: iso(row.current_period_start),
-    currentPeriodEnd: iso(row.current_period_end),
-    trialEndsAt: isoOrNull(row.trial_ends_at),
-    createdAt: iso(row.created_at),
-    updatedAt: iso(row.updated_at),
-  };
-}
-
-export function mapUsageCounter(row: PgRow): UsageCounter {
-  return {
-    tenantId: str(row.tenant_id),
-    metric: str(row.metric),
-    periodStart: iso(row.period_start),
-    periodEnd: iso(row.period_end),
-    used: Number(row.used),
-  };
-}
-
-export function mapBillingOrder(row: PgRow): BillingOrder {
-  return {
-    id: str(row.id),
-    tenantId: str(row.tenant_id),
-    planCode: str(row.plan_code),
-    billingCycle: str(row.billing_cycle),
-    status: str(row.status),
-    amountCnyFen: row.amount_cny_fen === null || row.amount_cny_fen === undefined ? null : Number(row.amount_cny_fen),
-    createdBy: str(row.created_by),
-    createdAt: iso(row.created_at),
-    updatedAt: iso(row.updated_at),
   };
 }
 

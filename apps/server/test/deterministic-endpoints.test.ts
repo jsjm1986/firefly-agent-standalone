@@ -241,42 +241,6 @@ describe('P1 运营端点', () => {
     await app.close();
   });
 
-  it('billing/plans 与 billing/orders 对齐本地自测禁用语义', async () => {
-    const local = await createDeterministicTestApp();
-    const localUser = await registerUser(local.app);
-    const plansDisabled = await local.app.inject({ method: 'GET', url: '/api/v1/billing/plans' });
-    expect(plansDisabled.statusCode).toBe(200);
-    // 本地自测模式仍展示完整定价目录（含 TRIAL）供页面渲染；真正禁止的是下单，
-    // 由 pricingStatus + POST /billing/orders 的 409 共同锁定。
-    expect(plansDisabled.json().items.map((item: { code: string }) => item.code)).toEqual(['TRIAL', 'STARTER', 'GROWTH', 'SCALE']);
-    expect(plansDisabled.json().pricingStatus).toBe('LOCAL_TEST_DISABLED');
-    const orderDisabled = await local.app.inject({
-      method: 'POST',
-      url: '/api/v1/billing/orders',
-      headers: auth(localUser.token),
-      payload: { planCode: 'STARTER', billingCycle: 'MONTHLY' },
-    });
-    expect(orderDisabled.statusCode).toBe(409);
-    expect(orderDisabled.json().error.code).toBe('BILLING_DISABLED_IN_LOCAL_TEST');
-    await local.app.close();
-
-    const enabled = await createDeterministicTestApp({ BILLING_ENFORCEMENT_ENABLED: true });
-    const enabledUser = await registerUser(enabled.app);
-    const plans = await enabled.app.inject({ method: 'GET', url: '/api/v1/billing/plans' });
-    expect(plans.statusCode).toBe(200);
-    expect(plans.json().items.map((item: { code: string }) => item.code)).toEqual(['TRIAL', 'STARTER', 'GROWTH', 'SCALE']);
-    const order = await enabled.app.inject({
-      method: 'POST',
-      url: '/api/v1/billing/orders',
-      headers: auth(enabledUser.token),
-      payload: { planCode: 'STARTER', billingCycle: 'MONTHLY' },
-    });
-    expect(order.statusCode).toBe(201);
-    expect(order.json().order.status).toBe('PENDING_QUOTE');
-    expect(order.json().nextStep).toBe('CONFIGURE_PRICE_AND_PAYMENT');
-    await enabled.app.close();
-  });
-
   it('case-study/prepare 调用 domain prepareAnbo，journey-status 返回十步聚合', async () => {
     const { app, repository } = await createDeterministicTestApp();
     const user = await registerUser(app);

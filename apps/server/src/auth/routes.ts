@@ -72,14 +72,13 @@ export async function registerAuthRoutes(app: FastifyInstance, context: AuthRout
         passwordHash: await hashPassword(body.password),
       });
       if (!created.workspace) throw new AppError(500, 'WORKSPACE_REQUIRED', '企业开通失败');
-      const { company, subscription } = created.workspace;
+      const { company } = created.workspace;
       return reply.code(201).send({
         token: app.jwt.sign(created.principal, { expiresIn: '12h' }),
         principal: created.principal,
         tenant: created.tenant,
         member: created.member,
         company,
-        subscription,
       });
     } catch (error) {
       if (isConflict(error)) throw new AppError(409, 'EMAIL_ALREADY_REGISTERED', '该邮箱已注册');
@@ -98,7 +97,6 @@ export async function registerAuthRoutes(app: FastifyInstance, context: AuthRout
     ) {
       const principal = anboDemoPrincipal();
       await context.repository.bootstrapPrincipal(principal, ANBO_DEMO_TENANT_NAME);
-      await context.repository.ensureTrialSubscription(principal, context.env.TRIAL_DAYS);
       if (context.seedAnboDemo) await context.seedAnboDemo(context.repository, principal);
       return {
         token: app.jwt.sign(principal, { expiresIn: '12h' }),

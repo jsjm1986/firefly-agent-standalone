@@ -18,7 +18,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { AppError, validateUiBlock, type AgentEvent, type Principal, type UiBlock } from '@firefly/shared';
 import { translateEvent, type AgentRuntime, type HarnessStore, type Thread, type ThreadCategory, type ThreadKind } from '@firefly/harness';
-import { assertDraftMutable, assertFollowUpCompletable, consumeQuota, type ModelGateway } from '@firefly/domain';
+import { assertDraftMutable, assertFollowUpCompletable, type ModelGateway } from '@firefly/domain';
 import type { Repository, OutreachDraft, ReplyDraft } from '../db/types.js';
 import { pageReference } from '../workflows/page-reference.js';
 import { pageReferenceSchema } from '@firefly/shared';
@@ -525,13 +525,6 @@ function handlers(ctx: ThreadRoutesContext): Record<string, UiHandler> {
         await assertContact(ctx.repository, input.principal, current.draft, current.kind);
       };
       await checkEditable(found);
-      // 重新本地化属于 AI 动作：对齐旧 outreach.js/conversations.js relocalize 端点的 AI_ACTION 配额扣减。
-      await consumeQuota(ctx.repository, {
-        principal: input.principal,
-        metric: 'AI_ACTION',
-        units: 1,
-        enforcementEnabled: Boolean(ctx.env?.BILLING_ENFORCEMENT_ENABLED),
-      });
       const localized = await ctx.modelGateway.localizeOutreachDraft({
         channelType: found.draft.channelType,
         targetLanguage: found.draft.targetLanguage,
