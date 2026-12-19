@@ -67,7 +67,10 @@ export function registerBillingHooks(deps: BillingHooksDeps): void {
       const ctx = currentMeteringContext();
       if (!ctx?.tenantId) return;
       const prices = await loadPrices();
-      const price = prices.find((p) => p.provider === usage.provider && usage.model.startsWith(p.model));
+      // provider 大小写归一：边界上报用显示名（DeepSeek/OpenAI），单价簿登记惯例小写——
+      // 生产实证曾因此静默零成本（2026-12-19），归一为不区分大小写命中。
+      const usageProvider = usage.provider.toLowerCase();
+      const price = prices.find((p) => p.provider.toLowerCase() === usageProvider && usage.model.startsWith(p.model));
       const costCents = costCentsOf(usage, price);
       // enforcement 开关只影响调用前闸；记账始终进行（计量事实与扣费策略解耦）。
       await deps.metering.recordUsageWithDeduction({

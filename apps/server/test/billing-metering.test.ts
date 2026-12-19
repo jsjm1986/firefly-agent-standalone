@@ -147,6 +147,35 @@ describe('BE-12 调用前闸与钩子', () => {
     expect(await metering.readBalanceCents(TENANT)).toBe(-250);
   });
 
+  it('provider 大小写不敏感命中单价簿（生产实证回归：DeepSeek vs deepseek）', async () => {
+    const metering = createMemoryMeteringStore();
+    const priceBook = createMemoryModelPriceBook();
+    await priceBook.upsert({
+      provider: 'deepseek',
+      model: 'deepseek-flash',
+      inputPricePerMillion: 0.27,
+      outputPricePerMillion: 1.1,
+      currency: 'USD',
+    });
+    await metering.adjustBalance(TENANT, 1000, 'RECHARGE', '初始');
+    registerBillingHooks({ metering, priceBook, enforcementEnabled: true, priceCacheMs: 0 });
+    await runWithMeteringContext({ tenantId: TENANT, capability: 'main-chat' }, async () => {
+      // 边界上报用显示名 DeepSeek（大写）——必须仍命中小写登记的单价
+      await emitModelUsage({
+        provider: 'DeepSeek',
+        model: 'deepseek-flash',
+        promptTokens: 100_000,
+        completionTokens: 100,
+        totalTokens: 100_100,
+      });
+    });
+    const events = await metering.listEvents(TENANT);
+    expect(events).toHaveLength(1);
+    // 100000*0.27/1M + 100*1.1/1M = 0.027 + 0.00011 = $0.02711 → 2.711 分 → 3 分
+    expect(events[0]!.costCents).toBe(3);
+    expect(events[0]!.costCents).toBeGreaterThan(0);
+  });
+
   it('嵌套上下文子级覆盖能力名但保留租户归属', async () => {
     await runWithMeteringContext({ tenantId: TENANT, capability: 'outer', taskRunId: 'run-1' }, async () => {
       await runWithMeteringContext({ tenantId: '', capability: 'inner-step' }, async () => {
