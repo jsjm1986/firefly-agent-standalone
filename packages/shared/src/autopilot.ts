@@ -175,6 +175,9 @@ export type AutopilotApprovalItem = {
   decidedBy?: string;
   executionError?: string;
   revision: number;
+  /** 扩展（additive optional，读取时富化）：草稿中文全文——批复必须基于完整中文信息，
+   * 120 字截断摘要+外语全文确认弹窗等于让老板盲批（安全终审 UX 整改）。 */
+  chineseFullText?: string;
 };
 
 export type OutreachSequenceRecord = {

@@ -2723,6 +2723,19 @@ export async function getAutopilotDashboard(repo: Repository, p: Principal, comp
   const circuitOpen = Boolean((mailTransport === 'ZOHO' ? unifiedStats.circuitOpen : smtpAllCircuit) || policy.circuitOpen);
   const circuitReason = (mailTransport === 'ZOHO' ? unifiedStats.circuitReason : smtp.circuitReason) ?? policy.circuitReason ?? null;
 
+  // 批示包中文全文富化（读取时拼接，覆盖存量条目）：老板批复前必须能读到
+  // 完整中文稿，而非 120 字机械截断摘要+看不懂的外语全文——盲批等于没批。
+  const pendingRaw = approvals.filter((a) => a.status === 'PENDING');
+  const enrichedPending = await Promise.all(
+    pendingRaw.map(async (item) => {
+      const draft =
+        item.draftKind === 'reply'
+          ? await repo.getReplyDraft(p, item.draftId).catch(() => null)
+          : await repo.getOutreachDraft(p, item.draftId).catch(() => null);
+      return draft?.chineseText ? { ...item, chineseFullText: draft.chineseText } : item;
+    }),
+  );
+
   return {
     companyId,
     policy,
@@ -2737,7 +2750,7 @@ export async function getAutopilotDashboard(repo: Repository, p: Principal, comp
     bounceRatePct,
     circuitOpen,
     circuitReason,
-    pendingApprovals: approvals.filter((a) => a.status === 'PENDING'),
+    pendingApprovals: enrichedPending,
     recentHandled: approvals.filter((a) => a.status !== 'PENDING').slice(0, 20),
     sequences: {
       active: sequences.filter((s) => s.status === 'ACTIVE').length,

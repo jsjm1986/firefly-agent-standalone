@@ -69,6 +69,96 @@ export const WORKFLOW_ZH: Record<string, string> = {
   profile_gap_reminder: '企业资料待补提醒',
 };
 
+/** 工作流步骤 ID → 中文。步骤 ID 常带动态后缀（如 inspect-buyer-001、persist-draft-x），
+ * 解析时先精确匹配，再按前缀递减匹配——见 resolveStepZh。 */
+export const STEP_ZH: Record<string, string> = {
+  'call-model': 'AI 正在思考撰写',
+  'load-context': '读取企业资料与往来背景',
+  'load-company-facts': '核对已批准的企业事实',
+  'load-buyer-assessment': '读取买家评估结论',
+  'load-connection': '检查邮箱与通道连通状态',
+  'load-inquiry': '读取客户来信内容',
+  'validate-persist': '校验并保存结果',
+  validate: '校验生成内容',
+  persist: '保存结果',
+  'persist-if-create': '保存结果',
+  audit: '留存操作审计记录',
+  'audit-materials': '留存素材操作审计',
+  'audit-outreach-batch': '留存触达批次审计',
+  'audit-followup-refresh': '留存跟进刷新审计',
+  'archive-data': '归档数据',
+  'archive-persist': '保存归档',
+  'unpack-archive': '解包数据归档',
+  'analyze-followup': '分析跟进时机',
+  'check-approved-claims': '核对已批准事实',
+  'check-materials-permission': '核对素材使用授权',
+  'check-outreach-writer': '核对开发信撰写人',
+  'check-profile-writer': '核对画像填写人',
+  'check-uploader': '核对上传人',
+  'check-answer-writer': '核对答复人',
+  'complete-pending-buyer-match': '完成待匹配买家',
+  'exclude-known-buyers': '排除已触达买家',
+  'explore-round': '探索新买家',
+  'fetch-messages': '收取新邮件',
+  'finalize-sync': '完成同步收尾',
+  'find-followups-to-prepare': '筛选待跟进客户',
+  'find-mail-needing-reply': '筛选待回复来信',
+  'generate-draft': '生成邮件草稿',
+  inspect: '查验买家背景',
+  localize: '翻译与本地化',
+  'market-statistics-fallback': '市场数据兜底估算',
+  'match-import': '匹配导入买家',
+  'offer-profile-clarification': '发起画像澄清提问',
+  'official-data': '查询官方公开数据',
+  'parse-file': '解析文件内容',
+  'parse-visual': '识别图片与截图内容',
+  'prepare-profile-clarification': '准备画像澄清问题',
+  'procurement-market': '分析采购市场',
+  'read-company-website': '阅读企业官网',
+  record: '记录进展',
+  'record-profile-response': '记录画像澄清答复',
+  'refresh-all': '刷新全部跟进计划',
+  'replace-file': '替换文件',
+  'reserve-clarification-profile': '预留澄清画像位',
+  'reserve-materials-profile': '预留素材画像位',
+  'reserve-profile-question': '预留画像问题位',
+  'resolve-selected-market': '确认目标市场',
+  'retry-generation': '重试内容生成',
+  'reuse-matched-buyers': '复用已匹配买家',
+  'run-cycle': '执行巡检周期',
+  'save-clarification-source': '保存澄清资料',
+  'save-draft': '保存草稿',
+  'save-followup': '保存跟进计划',
+  'save-materials-company': '保存企业素材',
+  'save-pending-buyer-match': '保存待匹配买家',
+  'save-source': '保存资料来源',
+  schedule: '安排后续计划',
+  'schedule-inbox-check': '安排收件箱检查',
+  'schedule-profile-reminder': '安排资料补充提醒',
+  'select-channel': '选择触达通道',
+  'stage-file': '暂存文件',
+  'supplement-buyer-evidence': '补充买家证据',
+  'sync-inbox': '同步收件箱',
+  'verify-category-directories': '核验类别目录',
+  'care-persist': '保存关怀动作',
+  'care-review': '复核关怀动作',
+  'care-schedule': '安排关怀计划',
+  authorize: '校验授权',
+  block: '整理阻断原因',
+  'block-plan': '整理计划阻断原因',
+};
+
+/** 步骤 ID 解析为中文：先精确匹配，再逐级削尾匹配动态后缀（inspect-buyer-007 → inspect-buyer → inspect）。 */
+export function resolveStepZh(stepId: string): string {
+  if (STEP_ZH[stepId]) return STEP_ZH[stepId];
+  let cursor = stepId;
+  while (cursor.includes('-')) {
+    cursor = cursor.slice(0, cursor.lastIndexOf('-'));
+    if (STEP_ZH[cursor]) return STEP_ZH[cursor];
+  }
+  return stepId;
+}
+
 /** 工作流运行状态中文。 */
 export const WORKFLOW_STATUS_ZH: Record<string, string> = {
   queued: '排队中',

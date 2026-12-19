@@ -136,12 +136,24 @@ export function AutopilotBar({
             <div style={{ maxHeight: '45vh', overflow: 'auto' }}>
               <p>批准后可能立即对外发送。请核对收件人与内容。</p>
               {items.map((a) => (
-                <div key={a.id}>
+                <div key={a.id} style={{ marginBottom: 14, borderBottom: '1px solid #f0f0f0', paddingBottom: 10 }}>
                   <b>
                     {a.customerName} · {a.toEmail}
                   </b>
-                  <p>{a.subject}</p>
-                  <p>{a.previewText}</p>
+                  <p style={{ margin: '4px 0' }}>{a.subject}</p>
+                  {a.chineseFullText ? (
+                    <>
+                      <p style={{ whiteSpace: 'pre-wrap', margin: '6px 0', lineHeight: 1.7 }}>{a.chineseFullText}</p>
+                      {a.previewText ? (
+                        <details style={{ fontSize: 12, color: '#888' }}>
+                          <summary>对照外语原文</summary>
+                          <p style={{ whiteSpace: 'pre-wrap', margin: '4px 0' }}>{a.previewText}</p>
+                        </details>
+                      ) : null}
+                    </>
+                  ) : (
+                    <p style={{ whiteSpace: 'pre-wrap' }}>{a.previewText}</p>
+                  )}
                 </div>
               ))}
             </div>
@@ -484,6 +496,12 @@ export function AutopilotBar({
                     <p className="ap-batch-summary">
                       主题：{item.subject} · {item.chineseSummary}
                     </p>
+                    {item.chineseFullText ? (
+                      <details className="ap-batch-fulltext">
+                        <summary>阅读中文全文</summary>
+                        <p>{item.chineseFullText}</p>
+                      </details>
+                    ) : null}
                     {item.prefillQuote ? (
                       <p className="ap-batch-quote">
                         自动报价试算：{item.prefillQuote.product} × {item.prefillQuote.quantity} {item.prefillQuote.unit} ·{' '}

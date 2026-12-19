@@ -18,7 +18,7 @@ import { Markdown } from '../Markdown';
 import { ApprovalCardView } from '../ApprovalCardView';
 import { useUiAction } from './context';
 import { BlockShell, MiniTable } from './shared';
-import { WORKFLOW_STATUS_ZH, WORKFLOW_ZH } from '../../utils/zh';
+import { resolveStepZh, WORKFLOW_STATUS_ZH, WORKFLOW_ZH } from '../../utils/zh';
 
 /* ---------- MarkdownText ---------- */
 export function MarkdownTextBlock(props: { content?: string; tone?: 'default' | 'muted' }) {
@@ -156,7 +156,7 @@ export function WorkflowProgressBlock(props: {
       </div>
       <div className="rg-workflow-meta">
         {props.runId ? <span className="rg-workflow-runid">任务 {props.runId.slice(0, 8)}</span> : null}
-        {props.currentStep && active ? <span>当前步骤：{props.currentStep}</span> : null}
+        {props.currentStep && active ? <span>当前进展：{resolveStepZh(props.currentStep)}</span> : null}
         {doneCount > 0 ? <span>已完成 {doneCount} 个步骤</span> : null}
         {props.detail ? <span className="rg-workflow-detail">{props.detail}</span> : null}
       </div>
