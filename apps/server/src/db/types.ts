@@ -1450,6 +1450,12 @@ export interface Repository {
   platformGetTenantDetail(tenantId: string): Promise<PlatformTenantDetail | null>;
   platformSetTenantStatus(tenantId: string, status: 'ACTIVE' | 'DISABLED', note?: string): Promise<void>;
   platformSetUserStatus(userId: string, status: 'ACTIVE' | 'DISABLED', note?: string): Promise<void>;
+  /**
+   * 硬删除租户及其全部数据（不可逆）。PG 侧依赖 48 张 FK CASCADE 表级联，
+   * 另显式清理 10 张无 FK 孤儿表（计量/余额/单证等）；调用方负责前置防线
+   * （须先停用/禁删本租户/键名确认）与审计（写进操作员租户流，不随目标销毁）。
+   */
+  platformDeleteTenant(tenantId: string): Promise<void>;
   /** 认证热路径：一次取回用户+租户状态（吊销判定）。用户不存在时返回 null。 */
   getAuthAccountStatus(userId: string): Promise<{ userStatus: string; tenantId: string; tenantStatus: string } | null>;
   /** 登录成功打点（失败静默——绝不因打点阻塞登录）。 */

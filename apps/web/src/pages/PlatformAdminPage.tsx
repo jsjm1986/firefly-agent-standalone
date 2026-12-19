@@ -55,6 +55,9 @@ export default function PlatformAdminPage() {
   const [errorText, setErrorText] = useState('');
   const [detail, setDetail] = useState<TenantDetail | null>(null);
   const [detailBusy, setDetailBusy] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<TenantDetail | null>(null);
+  const [deleteConfirm, setDeleteConfirm] = useState('');
+  const [deleteBusy, setDeleteBusy] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -117,6 +120,26 @@ export default function PlatformAdminPage() {
       void load();
     } catch (cause) {
       message.error(cause instanceof Error ? cause.message : '操作失败');
+    }
+  };
+
+  const deleteTenant = async () => {
+    if (!deleteTarget) return;
+    setDeleteBusy(true);
+    try {
+      await apiRequest('/platform/tenants/' + deleteTarget.tenant.id, {
+        method: 'DELETE',
+        body: { confirmName: deleteConfirm.trim() },
+      });
+      message.success('租户已永久删除，审计快照留在操作员事件流');
+      setDeleteTarget(null);
+      setDeleteConfirm('');
+      setDetail(null);
+      void load();
+    } catch (cause) {
+      message.error(cause instanceof Error ? cause.message : '删除失败');
+    } finally {
+      setDeleteBusy(false);
     }
   };
 
@@ -343,9 +366,67 @@ export default function PlatformAdminPage() {
                 <p className="text-[12.5px] text-slate-400">尚无计量消耗</p>
               )}
             </section>
+
+            <section className="mt-2 rounded-md border border-red-200 bg-red-50/60 px-3 py-2.5">
+              <h3 className="font-bold text-[13px] text-red-700 mb-1">危险操作</h3>
+              {detail.tenant.status === 'DISABLED' ? (
+                <div className="flex items-center justify-between gap-3">
+                  <p className="text-[12px] text-slate-600 leading-relaxed">
+                    永久删除该租户全部数据（成员/企业/邮件/客户/计量），不可恢复。删除事实与快照留存于操作员审计流。
+                  </p>
+                  <button
+                    className="shrink-0 text-[12px] py-1 px-2.5 rounded border border-red-300 text-red-700 bg-white hover:bg-red-100"
+                    onClick={() => {
+                      setDeleteTarget(detail);
+                      setDeleteConfirm('');
+                    }}
+                  >
+                    永久删除租户
+                  </button>
+                </div>
+              ) : (
+                <p className="text-[12px] text-slate-500">删除仅对已停用租户开放——停用是删除的观察期，期间可反悔恢复。</p>
+              )}
+            </section>
           </div>
         ) : null}
       </Drawer>
+
+      <Modal
+        open={Boolean(deleteTarget)}
+        title={deleteTarget ? '永久删除 ' + deleteTarget.tenant.name : ''}
+        onCancel={() => {
+          if (!deleteBusy) {
+            setDeleteTarget(null);
+            setDeleteConfirm('');
+          }
+        }}
+        onOk={() => void deleteTenant()}
+        okText="永久删除"
+        okButtonProps={{
+          danger: true,
+          disabled: !deleteTarget || deleteConfirm.trim() !== deleteTarget.tenant.name || deleteBusy,
+          loading: deleteBusy,
+        }}
+        cancelText="取消"
+        cancelButtonProps={{ disabled: deleteBusy }}
+      >
+        <div className="space-y-2.5 pt-1">
+          <p className="text-[13px] text-slate-600 leading-relaxed">
+            此操作<b className="text-red-600">不可恢复</b>
+            ：成员账号、企业、邮件往来、客户档案、报价单证、计量与余额记录全部销毁。在飞任务中断。
+          </p>
+          <p className="text-[13px] text-slate-600">
+            输入租户全名 <b className="select-all">{deleteTarget?.tenant.name}</b> 确认：
+          </p>
+          <Input
+            value={deleteConfirm}
+            onChange={(e) => setDeleteConfirm(e.target.value)}
+            placeholder={deleteTarget?.tenant.name}
+            disabled={deleteBusy}
+          />
+        </div>
+      </Modal>
     </div>
   );
 }

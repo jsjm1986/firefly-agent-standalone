@@ -63,6 +63,40 @@ export async function registerPlatformAdminRoutes(app: FastifyInstance, deps: { 
     return { ok: true, status: body.status };
   });
 
+  app.delete('/api/v1/platform/tenants/:tenantId', { preHandler: gate }, async (request) => {
+    const { tenantId } = z.object({ tenantId: z.string().uuid() }).parse(request.params);
+    const body = z.object({ confirmName: z.string().trim().min(1) }).parse(request.body ?? {});
+    const detail = await repository.platformGetTenantDetail(tenantId);
+    if (!detail) throw new AppError(404, 'TENANT_NOT_FOUND', '租户不存在');
+    // 三道前置防线，顺序即语义：先存在、再禁自毁、再要求已停用、最后键名确认。
+    if (tenantId === request.user.tenantId) {
+      throw new AppError(400, 'SELF_DELETE_FORBIDDEN', '不可删除本租户——平台操作员须在他租户之外存续');
+    }
+    if (detail.tenant.status !== 'DISABLED') {
+      throw new AppError(409, 'TENANT_MUST_BE_DISABLED', '须先停用租户方可删除——停用是删除的观察期');
+    }
+    if (body.confirmName !== detail.tenant.name) {
+      throw new AppError(400, 'CONFIRM_NAME_MISMATCH', '确认名称与租户名不一致，删除未执行');
+    }
+    // 审计先行且落在操作员自己的租户流：目标销毁后证据仍在（audit_events 随
+    // 目标租户 CASCADE——写进目标流等于没写）。快照关键元数据供事后查证。
+    await repository.appendAudit(request.user, {
+      action: 'platform.tenant_deleted',
+      entityType: 'tenant',
+      entityId: tenantId,
+      after: {
+        tenantName: detail.tenant.name,
+        memberCount: detail.members.length,
+        companyCount: detail.companies.length,
+        balanceCents: detail.tenant.balanceCents,
+        spentCents: detail.tenant.spentCents,
+      },
+    });
+    await repository.platformDeleteTenant(tenantId);
+    for (const member of detail.members) invalidateAccountStatusCache(member.id);
+    return { ok: true, deleted: true };
+  });
+
   app.post('/api/v1/platform/users/:userId/status', { preHandler: gate }, async (request) => {
     const { userId } = z.object({ userId: z.string().uuid() }).parse(request.params);
     const body = z.object({ status: z.enum(['ACTIVE', 'DISABLED']), note: z.string().trim().max(500).optional() }).parse(request.body);

@@ -360,6 +360,25 @@ export class MemoryRepository implements Repository {
     }
   }
 
+  async platformDeleteTenant(tenantId: string): Promise<void> {
+    // 与 PG 级联同语义：凡 value 带 tenantId 的 Map 条目全部清除
+    // （沿用事务快照的 Object.values(this) 遍历先例）；身份表按成员
+    // userId 清除（键是邮箱、值无 tenantId）；审计流按 tenantId 过滤——
+    // 操作员在他自己租户流里写下的删除审计天然存活，与生产语义一致。
+    const memberIds = new Set([...this.members.values()].filter((m) => m.tenantId === tenantId).map((m) => m.id));
+    for (const value of Object.values(this)) {
+      if (!(value instanceof Map)) continue;
+      for (const [key, row] of value) {
+        if ((row as { tenantId?: string }).tenantId === tenantId) value.delete(key);
+      }
+    }
+    for (const [email, identity] of this.identities.entries()) {
+      if (memberIds.has(identity.userId)) this.identities.delete(email);
+    }
+    this.audits = this.audits.filter((event) => event.tenantId !== tenantId);
+    this.tenants.delete(tenantId);
+  }
+
   async getAuthAccountStatus(userId: string): Promise<{ userStatus: string; tenantId: string; tenantStatus: string } | null> {
     const member = this.members.get(userId);
     if (!member) return null;

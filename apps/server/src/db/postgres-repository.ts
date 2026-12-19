@@ -526,6 +526,37 @@ export class PostgresRepository implements Repository {
   }
 
   /** 认证热路径单查询：users join tenants 一次取回双侧状态。 */
+  async platformDeleteTenant(tenantId: string): Promise<void> {
+    // 无 FK 孤儿表显式清理（FK CASCADE 覆盖不到的计量/余额/单证等），
+    // 随后 DELETE tenants 由 48 张 CASCADE 外键带走其余全部租户数据。
+    const orphanTables = [
+      'balance_transactions',
+      'harness_approval_index',
+      'harness_run_index',
+      'harness_thread_index',
+      'metering_events',
+      'quotation_audit',
+      'quotation_versions',
+      'tenant_balances',
+      'trade_documents',
+      'workspace_business_records',
+    ];
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      for (const table of orphanTables) {
+        await client.query(`DELETE FROM ${table} WHERE tenant_id=$1`, [tenantId]);
+      }
+      await client.query('DELETE FROM tenants WHERE id=$1', [tenantId]);
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   async getAuthAccountStatus(userId: string): Promise<{ userStatus: string; tenantId: string; tenantStatus: string } | null> {
     const result = await this.pool.query(
       'SELECT u.status AS user_status, u.tenant_id, t.status AS tenant_status FROM users u JOIN tenants t ON t.id=u.tenant_id WHERE u.id=$1',
