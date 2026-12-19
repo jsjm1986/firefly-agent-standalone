@@ -1437,3 +1437,45 @@
 .hs-circuit-warn span {
   color: #ad6800 !important;
 }
+
+/* 邮箱配置协助出口（试点生死墙） */
+.hs-assist-box {
+  margin: 14px 0;
+  padding: 16px 18px;
+  border: 1px solid #f0c36d;
+  border-left: 4px solid #d48806;
+  border-radius: 8px;
+  background: #fffbe6;
+}
+.hs-assist-box strong {
+  display: block;
+  margin-bottom: 8px;
+  color: #874d00;
+  font-size: 14px;
+}
+.hs-assist-diagnosis {
+  margin: 0 0 6px;
+  color: #5f3d00;
+  font-size: 13px;
+  line-height: 1.7;
+}
+.hs-assist-next {
+  margin: 0 0 12px;
+  color: #5f3d00;
+  font-size: 13px;
+  line-height: 1.7;
+}
+.hs-assist-actions {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.hs-assist-guide {
+  margin: 0 0 6px;
+  color: #8c6a2f;
+  font-size: 12px;
+}
+.hs-assist-meta {
+  color: #b39b62;
+  font-size: 11px;
+}

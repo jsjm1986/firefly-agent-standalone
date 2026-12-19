@@ -1030,6 +1030,62 @@ const MAIL_PRESETS: MailProviderPreset[] = [
   },
 ];
 
+/** 邮箱配置失败的大白话解读——技术错误翻译成工厂老板能行动的下一步。 */
+export function interpretMailFailure(raw: string): { diagnosis: string; nextStep: string } {
+  const text = raw.toLowerCase();
+  if (/535|auth|密码|credential|login failed|authentication/.test(text)) {
+    return {
+      diagnosis: '邮箱账号或密码不对。注意：多数企业邮箱要填「客户端专用密码/授权码」，不是网页登录密码。',
+      nextStep: '回到您邮箱的网页版，在「设置 → 客户端设置/安全设置」里开启 IMAP/SMTP 并生成专用密码，复制到密码栏重试。',
+    };
+  }
+  if (/timeout|timed out|etimedout|超时/.test(text)) {
+    return {
+      diagnosis: '连不上邮箱服务器（超时）。通常是主机地址填错、端口不对，或公司网络拦住了邮件端口。',
+      nextStep:
+        '核对主机地址和端口是否与上方预置提示一致；换 465/587 端口各试一次；仍不行请换手机热点网络再试，能通则说明公司网络拦了端口。',
+    };
+  }
+  if (/econnrefused|enotfound|getaddrinfo| refused|未找到/.test(text)) {
+    return {
+      diagnosis: '找不到邮箱服务器——主机地址很可能拼错了。',
+      nextStep: '逐字母核对主机地址（注意 smtp 开头、有没有 qiye/exmail 等中段），或直接点上方对应的邮箱品牌预置自动填好。',
+    };
+  }
+  if (/certificate|ssl|tls|证书/.test(text)) {
+    return {
+      diagnosis: '安全加密设置与服务器不匹配。',
+      nextStep: '465 端口要开 SSL，587 端口要关 SSL（用 STARTTLS）——按预置提示切换「SSL 加密」开关重试。',
+    };
+  }
+  if (/imap/.test(text) && /folder|mailbox|select/.test(text)) {
+    return {
+      diagnosis: '收信服务器连上了，但打不开收件箱目录。',
+      nextStep: '在网页邮箱确认 IMAP 服务已开启；部分邮箱要在设置里单独允许「客户端收信」。',
+    };
+  }
+  return {
+    diagnosis: '邮箱服务器拒绝了连接，原因不在常见清单里。',
+    nextStep: '复制下方诊断信息发给实施顾问，通常一眼能定位。',
+  };
+}
+
+/** 组装脱敏诊断包（绝不含密码）供老板一键复制发给实施顾问。 */
+function buildDiagnosticBundle(
+  failure: { stage: string; when: string; raw: string },
+  form: { smtpHost: string; smtpPort: number; senderEmail: string },
+): string {
+  return [
+    '【萤火邮箱配置诊断】',
+    `环节：${failure.stage}`,
+    `时间：${failure.when}`,
+    `邮箱：${form.senderEmail || '（未填）'}`,
+    `SMTP 主机：${form.smtpHost || '（未填）'} 端口：${form.smtpPort}`,
+    `错误原文：${failure.raw}`,
+    '（此信息不含密码，可安全转发）',
+  ].join('\n');
+}
+
 export function UnifiedMailTab({ companyId, isAdmin }: { companyId: string; isAdmin: boolean }) {
   const { message } = App.useApp();
   const [view, setView] = useState<SmtpMailboxView | null>(null);
@@ -1065,6 +1121,9 @@ export function UnifiedMailTab({ companyId, isAdmin }: { companyId: string; isAd
     enabled: true,
   });
   const [busy, setBusy] = useState<'save' | 'test' | 'sync' | 'reset' | 'dns' | 'pool' | null>(null);
+  // 邮箱配置协助出口（试点生死墙）：失败不只是一句 toast——持久化失败状态，
+  // 给大白话诊断+可复制的脱敏诊断包，让工厂老板能把问题完整交给实施顾问。
+  const [lastFailure, setLastFailure] = useState<{ stage: string; when: string; raw: string } | null>(null);
 
   const applyPreset = (preset: MailProviderPreset) => {
     setActivePreset(preset.id);
@@ -1134,9 +1193,13 @@ export function UnifiedMailTab({ companyId, isAdmin }: { companyId: string; isAd
       });
       setView(res.mailbox);
       setForm((prev) => ({ ...prev, smtpPassword: '', imapPassword: '' }));
+      setLastFailure(null);
       message.success('通用企业邮箱配置已加密保存');
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '保存失败');
+      const raw = err instanceof Error ? err.message : '保存失败';
+      // 保存阶段的服务端校验失败（如主机不可达即拒存）同样给协助出口
+      setLastFailure({ stage: '保存邮箱配置', when: new Date().toLocaleString('zh-CN'), raw });
+      message.error(raw);
     } finally {
       setBusy(null);
     }
@@ -1162,9 +1225,12 @@ export function UnifiedMailTab({ companyId, isAdmin }: { companyId: string; isAd
         { method: 'POST', body },
       );
       if (res.mailbox) setView(res.mailbox);
+      setLastFailure(null);
       message.success(res.detail);
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '连接测试失败');
+      const raw = err instanceof Error ? err.message : '连接测试失败';
+      setLastFailure({ stage: 'SMTP 发信连接测试', when: new Date().toLocaleString('zh-CN'), raw });
+      message.error(raw);
       void load();
     } finally {
       setBusy(null);
@@ -1182,10 +1248,13 @@ export function UnifiedMailTab({ companyId, isAdmin }: { companyId: string; isAd
         },
       );
       const coldPart = res.coldCaptured && res.coldCaptured > 0 ? `（含陌生冷询盘自动建档 ${res.coldCaptured} 条）` : '';
+      setLastFailure(null);
       message.success(`收件箱同步完成：新导入 ${res.imported} 封${coldPart}，忽略 ${res.skipped} 封`);
       void load();
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '收信同步失败');
+      const raw = err instanceof Error ? err.message : '收信同步失败';
+      setLastFailure({ stage: 'IMAP 收件箱同步', when: new Date().toLocaleString('zh-CN'), raw });
+      message.error(raw);
     } finally {
       setBusy(null);
     }
@@ -1463,6 +1532,50 @@ export function UnifiedMailTab({ companyId, isAdmin }: { companyId: string; isAd
             ) : null}
           </div>
         </form>
+
+        {lastFailure
+          ? (() => {
+              const reading = interpretMailFailure(lastFailure.raw);
+              return (
+                <div className="hs-assist-box" role="alert" aria-label="邮箱配置协助">
+                  <strong>配置没成功——别急，这一步几乎所有企业都要试几次</strong>
+                  <p className="hs-assist-diagnosis">{reading.diagnosis}</p>
+                  <p className="hs-assist-next">
+                    <b>下一步：</b>
+                    {reading.nextStep}
+                  </p>
+                  <div className="hs-assist-actions">
+                    <button
+                      type="button"
+                      className="rg-btn"
+                      onClick={() => {
+                        const bundle = buildDiagnosticBundle(lastFailure, {
+                          smtpHost: form.smtpHost,
+                          smtpPort: form.smtpPort,
+                          senderEmail: form.senderEmail,
+                        });
+                        void navigator.clipboard
+                          .writeText(bundle)
+                          .then(() => message.success('诊断信息已复制——直接粘贴发给实施顾问即可'))
+                          .catch(() => message.warning('复制失败，请手动截图本区域'));
+                      }}
+                    >
+                      一键复制诊断信息（不含密码）
+                    </button>
+                    <button type="button" className="rg-btn rg-btn-text" onClick={() => setLastFailure(null)}>
+                      我已解决，收起
+                    </button>
+                  </div>
+                  <p className="hs-assist-guide">
+                    还是不行？把复制的诊断信息（或本区域截图）发给为您部署萤火的实施顾问，附带说明用的是哪家邮箱。
+                  </p>
+                  <span className="hs-assist-meta">
+                    {lastFailure.stage} · {lastFailure.when}
+                  </span>
+                </div>
+              );
+            })()
+          : null}
 
         {dnsReport ? (
           <div className="hs-dns-box" role="region" aria-label="发信域名防进垃圾箱体检结果">
