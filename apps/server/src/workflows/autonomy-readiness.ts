@@ -334,15 +334,15 @@ export async function evaluateFullAutoReadiness(repo: Repository, principal: Pri
   const missingHard = checks.filter((c) => c.requiredForFullAuto && !c.passed);
   const eligibleForFullAuto = missingHard.length === 0;
   const recommendedMode: FullAutoReadiness['recommendedMode'] =
-    eligibleForFullAuto && priceCatalogReady && conflicts.length === 0 ? 'FULL_AUTOPILOT' : 'SUPERVISED_BATCH';
+    eligibleForFullAuto && priceCatalogReady && conflicts.length === 0 ? 'L3_FULL_AUTO' : 'L1_DRAFT_REVIEW';
 
   const headline = !eligibleForFullAuto
-    ? `当前建议先用「半自动 · 人工批示」：还差 ${missingHard.length} 项核心条件（${missingHard.map((m) => m.label).join('、')}）齐备后即可解锁全自动托管。`
+    ? `当前建议先用「L1 草稿待审」：还差 ${missingHard.length} 项核心条件（${missingHard.map((m) => m.label).join('、')}）齐备后即可解锁 L3 全自动。`
     : conflicts.length > 0
-      ? `核心资料已齐备，可开启「全自动托管」；建议顺手定调下方 ${conflicts.length} 条口径提示，让自动拟稿更精准。`
+      ? `核心资料已齐备，可开启「L3 全自动」；建议顺手定调下方 ${conflicts.length} 条口径提示，让自动拟稿更精准。`
       : !priceCatalogReady
-        ? '核心资料已齐备，可一键开启「全自动托管」（建议顺手录入出厂底价表，以便收到询盘时自动算价）。'
-        : '全部资料、AI 作业说明书、分国打法与发信邮箱均已齐备，可一键切换「全自动托管」。';
+        ? '核心资料已齐备，可一键开启「L3 全自动」（建议顺手录入出厂底价表，以便收到询盘时自动算价）。'
+        : '全部资料、AI 作业说明书、分国打法与发信邮箱均已齐备，可一键切换「L3 全自动」。';
 
   return {
     score,

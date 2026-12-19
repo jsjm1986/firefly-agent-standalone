@@ -86,6 +86,7 @@ export function intakeRows(
             ...(row.linkedProducts?.length ? { linkedProducts: [...new Set(row.linkedProducts.filter(Boolean))] } : {}),
             ...(row.aiDemandReason ? { aiDemandReason: row.aiDemandReason } : {}),
             ...(row.aiOutreachAngle ? { aiOutreachAngle: row.aiOutreachAngle } : {}),
+            ...(typeof row.matchScore === 'number' ? { matchScore: row.matchScore } : {}),
           },
           contacts: [],
           createdAt: stamp,
@@ -108,6 +109,10 @@ export function intakeRows(
       }
       if (row.aiOutreachAngle && nextProf.aiOutreachAngle !== row.aiOutreachAngle) {
         nextProf.aiOutreachAngle = row.aiOutreachAngle;
+        profileUpdated = true;
+      }
+      if (typeof row.matchScore === 'number' && nextProf.matchScore !== row.matchScore) {
+        nextProf.matchScore = row.matchScore;
         profileUpdated = true;
       }
       if (row.note && !nextProf.businessSummary) {

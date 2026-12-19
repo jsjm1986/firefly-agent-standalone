@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, useRef, useCallback, type ReactNode } fro
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Cpu, Radar, Users, MessagesSquare, FileSpreadsheet, Building2, SlidersHorizontal, Menu, X } from 'lucide-react';
 import type { AutopilotDashboard } from '@firefly/shared';
+import { AUTONOMY_LEVEL_ZH, resolveAutonomyLevel } from '@firefly/shared';
 import { apiRequest } from '../api/client';
 import { loadSessionUser } from '../auth/session';
 import { useWorkspace } from '../WorkspaceScope';
@@ -135,9 +136,7 @@ export function Workbench({ children }: { children: ReactNode }) {
       ? '托管配置'
       : !dashboard.policy.enabled
         ? '托管未开启'
-        : dashboard.policy.mode === 'FULL_AUTOPILOT'
-          ? '全自动托管'
-          : '稳健托管';
+        : AUTONOMY_LEVEL_ZH[resolveAutonomyLevel(dashboard.policy)];
   const side = (mobile = false) => (
     <>
       <div className="h-14 px-4 flex items-center justify-between border-b border-slate-200/80">

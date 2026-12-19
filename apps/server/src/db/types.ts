@@ -593,6 +593,8 @@ export type IntakeRowInput = {
   linkedProducts?: string[];
   aiDemandReason?: string;
   aiOutreachAngle?: string;
+  /** 勘探匹配分（0-100）：随入池沉淀 profile.matchScore，BE-06 自动放行门槛（≥84）的判定输入。 */
+  matchScore?: number;
   ownerUserId?: string;
   /** 结构化批次血缘（BE-00/BE-04）：写入 profile.researchOrigins，与 discovery-job 血缘同构可过滤。 */
   researchOrigin?: Record<string, unknown>;
@@ -1284,6 +1286,16 @@ export type HealthStatus = {
 // Repository 接口（100 个方法，分组与旧实现对齐）
 // ---------------------------------------------------------------------------
 
+/** 全租户急停状态（BE-06）：liftedAt 为空表示急停生效中。 */
+export type TenantEmergencyStop = {
+  tenantId: string;
+  engagedAt: string;
+  engagedBy: string | null;
+  reason: string | null;
+  liftedAt: string | null;
+  liftedBy: string | null;
+};
+
 export interface Repository {
   /** 同一业务对象的本地写入与审计共同提交。回调里不做外部请求。 */
   atomic<T>(principal: Principal, key: string, work: () => Promise<T>): Promise<T>;
@@ -1494,6 +1506,11 @@ export interface Repository {
   getContentProject(principal: Principal, id: string): Promise<ContentProject | null>;
   listContentProjects(principal: Principal, companyId: string): Promise<ContentProject[]>;
   transitionContentProject(principal: Principal, id: string, status: string): Promise<ContentProject | null>;
+
+  // ---- 全租户急停（BE-06）----
+  getTenantEmergencyStop(principal: Principal): Promise<TenantEmergencyStop | null>;
+  engageTenantEmergencyStop(principal: Principal, input: { reason?: string }): Promise<TenantEmergencyStop>;
+  liftTenantEmergencyStop(principal: Principal): Promise<void>;
 
   // ---- 审计 ----
   appendAudit(principal: Principal, event: AppendAuditInput): Promise<void>;

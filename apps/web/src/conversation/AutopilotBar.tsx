@@ -15,7 +15,7 @@ import {
 import { App, Drawer } from 'antd';
 import { useCallback, useState } from 'react';
 import { Link } from 'react-router-dom';
-import type { AutopilotApprovalItem, AutopilotDashboard, AutopilotMode } from '@firefly/shared';
+import { resolveAutonomyLevel, type AutonomyLevel, type AutopilotApprovalItem, type AutopilotDashboard } from '@firefly/shared';
 import { apiRequest } from '../api/client';
 
 const KIND_ZH: Record<AutopilotApprovalItem['kind'], string> = {
@@ -64,12 +64,22 @@ export function AutopilotBar({
   const conflicts = readiness?.conflicts ?? [];
   const highConflicts = conflicts.filter((c) => c.severity === 'HIGH');
 
-  const switchMode = async (nextMode: AutopilotMode) => {
-    if (busy || data.policy.mode === nextMode) return;
-    if (nextMode === 'FULL_AUTOPILOT' && readiness && !readiness.eligibleForFullAuto) {
+  const currentLevel = resolveAutonomyLevel(data.policy);
+  const switchMode = async (nextLevel: AutonomyLevel) => {
+    if (busy || currentLevel === nextLevel) return;
+    if (nextLevel === 'L3_FULL_AUTO' && readiness && !readiness.eligibleForFullAuto) {
       setActiveOverlay('readiness');
       message.warning(readiness.headline);
       return;
+    }
+    // L3 全自动须显式授权（文档纪律：默认禁用，启用须租户管理员单独授权并留审计）。
+    let authorizeFullAuto = false;
+    if (nextLevel === 'L3_FULL_AUTO' && !data.policy.fullAutoAuthorizedAt) {
+      const confirmed = window.confirm(
+        '启用 L3 全自动须单独授权：常规开发信与跟进将不经批示自动发出（询盘/报价/VIP 红线仍拦截）。确认授权并开启？',
+      );
+      if (!confirmed) return;
+      authorizeFullAuto = true;
     }
     setBusy('mode');
     try {
@@ -78,7 +88,7 @@ export function AutopilotBar({
         message: string;
       }>(`/companies/${encodeURIComponent(companyId)}/autopilot/mode`, {
         method: 'POST',
-        body: { mode: nextMode },
+        body: { autonomyLevel: nextLevel, ...(authorizeFullAuto ? { authorizeFullAuto: true } : {}) },
       });
       onDataChange(res.dashboard);
       if (res.dashboard.pendingApprovals.length === 0 && activeOverlay === 'approvals') setActiveOverlay(null);
@@ -197,32 +207,33 @@ export function AutopilotBar({
             <span className={dotClass} aria-hidden="true" />
             {statusText}
           </span>
-          <div className="ap-mode-seg" role="group" aria-label="半自动与全自动模式切换">
-            <button
-              type="button"
-              className={`ap-mode-opt${data.policy.mode === 'SUPERVISED_BATCH' ? ' active' : ''}`}
-              disabled={!isAdmin || busy !== null}
-              onClick={() => void switchMode('SUPERVISED_BATCH')}
-              title={!isAdmin ? '仅企业负责人或管理员可切换托管模式' : '半自动：AI 自动找客、收信、拟稿，由你在批示包一键确认发出'}
-            >
-              半自动 · 人工批示
-            </button>
-            <button
-              type="button"
-              className={`ap-mode-opt${data.policy.mode === 'FULL_AUTOPILOT' ? ' active' : ''}${readiness && !readiness.eligibleForFullAuto ? ' locked' : ''}`}
-              disabled={!isAdmin || busy !== null}
-              onClick={() => void switchMode('FULL_AUTOPILOT')}
-              title={
-                !isAdmin
-                  ? '仅企业负责人或管理员可切换托管模式'
-                  : readiness?.eligibleForFullAuto
-                    ? '全自动：资料齐备后自动发出常规开发信与跟进，询盘/报价与 VIP 仍由你拍板'
-                    : '尚有前置资料或高危冲突未齐备，点击查看解锁条件'
-              }
-            >
-              全自动托管
-              {readiness && !readiness.eligibleForFullAuto ? ' · 待解锁' : ''}
-            </button>
+          <div className="ap-mode-seg" role="group" aria-label="自治分级切换（L0 仅建议 / L1 草稿待审 / L2 白名单自动 / L3 全自动）">
+            {(
+              [
+                ['L0_ADVISORY', 'L0 仅建议', 'L0：巡检照跑分析，不产出草稿与审批项，只在主对话汇报建议'],
+                ['L1_DRAFT_REVIEW', 'L1 待审', 'L1：AI 自动找客、收信、拟稿，由你在批示包一键确认发出（默认）'],
+                ['L2_WHITELIST_AUTO', 'L2 白名单', 'L2：白名单国家内的常规动作自动执行，越界一律转人工批示'],
+                ['L3_FULL_AUTO', 'L3 全自动', 'L3：资料齐备后自动发出常规开发信与跟进，询盘/报价与 VIP 仍由你拍板（须单独授权）'],
+              ] as Array<[AutonomyLevel, string, string]>
+            ).map(([level, label, hint]) => (
+              <button
+                key={level}
+                type="button"
+                className={`ap-mode-opt${currentLevel === level ? ' active' : ''}${level === 'L3_FULL_AUTO' && readiness && !readiness.eligibleForFullAuto ? ' locked' : ''}`}
+                disabled={!isAdmin || busy !== null}
+                onClick={() => void switchMode(level)}
+                title={
+                  !isAdmin
+                    ? '仅企业负责人或管理员可切换自治分级'
+                    : level === 'L3_FULL_AUTO' && readiness && !readiness.eligibleForFullAuto
+                      ? '尚有前置资料或高危冲突未齐备，点击查看解锁条件'
+                      : hint
+                }
+              >
+                {label}
+                {level === 'L3_FULL_AUTO' && readiness && !readiness.eligibleForFullAuto ? ' · 待解锁' : ''}
+              </button>
+            ))}
           </div>
           {readiness ? (
             <button

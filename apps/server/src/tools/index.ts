@@ -92,7 +92,9 @@ import { z } from 'zod';
 import type { ToolDefinition, ToolInvocation, ToolResult, UiBlock, Principal, SupplyTrace, BuyerFile } from '@firefly/shared';
 import {
   AI_SPEC_USAGE_LABELS,
+  AUTONOMY_LEVEL_ZH,
   AppError,
+  resolveAutonomyLevel,
   BUYER_AUTONOMY_TIER_LABELS,
   BUYER_FIT_VERDICT_LABELS,
   BUYER_FRESHNESS_LABELS,
@@ -4344,7 +4346,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
               metrics: [
                 {
                   label: '托管状态',
-                  value: dashboard.policy.enabled ? (dashboard.policy.mode === 'FULL_AUTOPILOT' ? '全自动外发' : '稳健批示') : '待开启',
+                  value: dashboard.policy.enabled ? AUTONOMY_LEVEL_ZH[resolveAutonomyLevel(dashboard.policy)] : '待开启',
                 },
                 { label: '今日发信', value: `${dashboard.sentToday}/${dashboard.effectiveDailyCap}` },
                 { label: '待您拍板', value: `${dashboard.pendingApprovals.length} 项` },
@@ -4404,7 +4406,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
             priceCatalogCount: catalog.length,
             notificationEnabled: notif.enabled,
           },
-          summary: `托管${dashboard.policy.enabled ? '运行中' : '未开启'}（${dashboard.policy.mode === 'FULL_AUTOPILOT' ? '全自动' : '稳健批示'}）· 今日已发 ${dashboard.sentToday}/${dashboard.effectiveDailyCap} 封 · 待拍板 ${dashboard.pendingApprovals.length} 项 · 邮箱${mailboxConfigured ? '已绑定' : '未绑定'}`,
+          summary: `托管${dashboard.policy.enabled ? '运行中' : '未开启'}（${AUTONOMY_LEVEL_ZH[resolveAutonomyLevel(dashboard.policy)]}）· 今日已发 ${dashboard.sentToday}/${dashboard.effectiveDailyCap} 封 · 待拍板 ${dashboard.pendingApprovals.length} 项 · 邮箱${mailboxConfigured ? '已绑定' : '未绑定'}`,
           ui,
         };
       },
@@ -4416,10 +4418,22 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
         '通过对话开启、暂停或调整外贸自动托管设置（稳健批示模式或全自动外发模式、每日发信上限、渐进预热、按买家工作时间发信等）。未传入的项保留原设置。',
         companyInput.extend({
           enabled: z.boolean().optional().describe('是否开启自动定时托管'),
-          mode: z
-            .enum(['SUPERVISED_BATCH', 'FULL_AUTOPILOT'])
+          autonomyLevel: z
+            .enum(['L0_ADVISORY', 'L1_DRAFT_REVIEW', 'L2_WHITELIST_AUTO', 'L3_FULL_AUTO'])
             .optional()
-            .describe('SUPERVISED_BATCH 稳健批示（推荐）；FULL_AUTOPILOT 全自动外发'),
+            .describe(
+              '自治分级：L0_ADVISORY 仅建议不产出草稿；L1_DRAFT_REVIEW 草稿待人工批示（默认）；L2_WHITELIST_AUTO 白名单国家内自动发送；L3_FULL_AUTO 全自动（红线仍拦截，须单独授权）',
+            ),
+          authorizeFullAuto: z
+            .boolean()
+            .optional()
+            .describe('仅当用户在同一条消息中明确说出授权/确认开启全自动时才传 true——L3 全自动启用须有授权时间戳审计'),
+          whitelistCountries: z
+            .array(z.string().length(2))
+            .max(100)
+            .optional()
+            .describe('L2 白名单国家（ISO 两字母码，如 ["DE","US"]）：名单内常规动作自动执行，越界转人工批示'),
+          mode: z.enum(['SUPERVISED_BATCH', 'FULL_AUTOPILOT']).optional().describe('【已废弃，勿用】旧二级模式，请改用 autonomyLevel'),
           dailySendCap: z.number().int().min(1).max(300).optional().describe('每日最多发信封数（1–300）'),
           cycleIntervalMinutes: z.number().int().min(15).max(1440).optional().describe('自动巡检间隔（分钟）'),
           warmupEnabled: z.boolean().optional().describe('是否开启新邮箱 4 周渐进预热'),
@@ -4444,9 +4458,14 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
           const cleanedPatch = Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined));
           const autonomyReadiness = await evaluateFullAutoReadiness(ctx.repository, ctx.principal, companyId);
           let blockedFullAuto = false;
-          if (cleanedPatch['mode'] === 'FULL_AUTOPILOT' && !autonomyReadiness.eligibleForFullAuto) {
+          const targetLevel =
+            (cleanedPatch['autonomyLevel'] as string | undefined) ??
+            (cleanedPatch['mode'] === 'FULL_AUTOPILOT' ? 'L3_FULL_AUTO' : undefined);
+          if (targetLevel === 'L3_FULL_AUTO' && !autonomyReadiness.eligibleForFullAuto) {
             blockedFullAuto = true;
-            cleanedPatch['mode'] = 'SUPERVISED_BATCH';
+            delete cleanedPatch['autonomyLevel'];
+            delete cleanedPatch['mode'];
+            delete cleanedPatch['authorizeFullAuto'];
           }
           const policy = await saveAutopilotPolicy(ctx.repository, ctx.principal, companyId, cleanedPatch);
           let workflowRunId: string | null = null;
@@ -4459,14 +4478,14 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
             workflowRunId = started.runId;
           }
           const readiness = await checkAutopilotReadiness(ctx.repository, ctx.principal, companyId);
-          const modeLabel = policy.mode === 'FULL_AUTOPILOT' ? '全自动托管' : '半自动 · 人工批示放行';
+          const modeLabel = AUTONOMY_LEVEL_ZH[resolveAutonomyLevel(policy)];
           const ui: UiBlock[] = [
             uiBlock(
               'MetricRow',
               {
                 metrics: [
                   { label: '托管状态', value: policy.enabled ? '已开启' : '已暂停' },
-                  { label: '执行模式', value: policy.mode === 'FULL_AUTOPILOT' ? '全自动托管' : '半自动批示' },
+                  { label: '自治分级', value: AUTONOMY_LEVEL_ZH[resolveAutonomyLevel(policy)] },
                   { label: '全自动就绪', value: `${autonomyReadiness.score}%` },
                   { label: '每日上限', value: `${policy.dailySendCap} 封` },
                 ],
@@ -4521,10 +4540,15 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
         const companyId = await companyIdOf(ctx, input);
         const existing = await getAutopilotPolicy(ctx.repository, ctx.principal, companyId);
         const enabled = typeof input['enabled'] === 'boolean' ? input['enabled'] : existing.enabled;
-        const mode = input['mode'] === 'FULL_AUTOPILOT' || input['mode'] === 'SUPERVISED_BATCH' ? input['mode'] : existing.mode;
         const cap = typeof input['dailySendCap'] === 'number' ? input['dailySendCap'] : existing.dailySendCap;
-        const modeText = mode === 'FULL_AUTOPILOT' ? '全自动外发模式（仅询盘与异常需您确认）' : '稳健批示模式（每日一键批量放行）';
-        const userSummary = enabled ? `开启外贸自动托管：采用${modeText}，每日发信上限 ${cap} 封` : '暂停外贸自动托管定时巡检';
+        const levelText =
+          AUTONOMY_LEVEL_ZH[
+            resolveAutonomyLevel({
+              mode: undefined,
+              autonomyLevel: (input['autonomyLevel'] as never) ?? existing.autonomyLevel ?? existing.mode,
+            })
+          ];
+        const userSummary = enabled ? `开启外贸自动托管：${levelText}，每日发信上限 ${cap} 封` : '暂停外贸自动托管定时巡检';
         return { args: { ...input, companyId }, userSummary };
       },
     },

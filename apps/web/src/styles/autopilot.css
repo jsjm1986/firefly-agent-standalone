@@ -1366,3 +1366,44 @@
     border-right: 0;
   }
 }
+
+/* ---------- BE-06 全租户急停区 ---------- */
+.hs-estop-zone {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px solid #f1c0c0;
+  border-radius: 10px;
+  background: #fff8f8;
+}
+.hs-estop-zone.engaged {
+  border-color: #d4380d;
+  background: #fff1f0;
+}
+.hs-estop-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.hs-estop-desc {
+  font-size: 12.5px;
+  color: #8c5a5a;
+  flex: 1;
+  min-width: 240px;
+}
+.hs-estop-status {
+  font-size: 13px;
+  color: #a8071a;
+  flex: 1;
+  min-width: 240px;
+}
+.hs-estop-btn {
+  border-color: #d4380d !important;
+  color: #d4380d !important;
+  font-weight: 600;
+}
+.hs-estop-btn:hover {
+  background: #d4380d !important;
+  color: #fff !important;
+}

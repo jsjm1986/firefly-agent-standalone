@@ -631,7 +631,7 @@ describe('全自动 B2B 外贸托管闭环（SMTP/IMAP、批示包、序列、�
       headers: auth(user.token),
     });
     expect(policyRes.json().policy.enabled).toBe(true);
-    expect(policyRes.json().policy.mode).toBe('SUPERVISED_BATCH');
+    expect(policyRes.json().policy.autonomyLevel).toBe('L1_DRAFT_REVIEW');
     expect(policyRes.json().policy.dailySendCap).toBe(25);
 
     // 第 4 步：对话立即巡检 → 自动补全 NordicGrid GmbH 邮箱并入批示包

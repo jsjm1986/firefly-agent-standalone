@@ -96,6 +96,7 @@ import type {
   WorkspaceRecord,
   AuthIdentity,
   OutreachDraft,
+  TenantEmergencyStop,
 } from './types.js';
 
 const now = () => new Date().toISOString();
@@ -105,6 +106,7 @@ const canonicalIso = (value: string) => new Date(value).toISOString();
 
 export class MemoryRepository implements Repository {
   tenants = new Map<string, Tenant>();
+  tenantEmergencyStops = new Map<string, TenantEmergencyStop>();
   members = new Map<string, TenantMember>();
   identities = new Map<string, AuthIdentity>();
   invitations = new Map<string, TenantInvitation>();
@@ -1008,7 +1010,7 @@ export class MemoryRepository implements Repository {
         nextAction: contacts.length ? '复核联系人与可用渠道' : '补充采购、技术或项目决策人',
         nextActionAt: null,
         tags: [lead.buyerType, lead.countryCode],
-        profile: withOrigin({ ...lead.profile, sourceEvidence: lead.evidence }, origin, lead, contacts),
+        profile: withOrigin({ matchScore: lead.fitScore, ...lead.profile, sourceEvidence: lead.evidence }, origin, lead, contacts),
         contacts,
         createdAt: now(),
         updatedAt: now(),
@@ -1887,6 +1889,32 @@ export class MemoryRepository implements Repository {
     };
     this.contentProjects.set(id, updated);
     return updated;
+  }
+
+  async getTenantEmergencyStop(principal: Principal): Promise<TenantEmergencyStop | null> {
+    const row = this.tenantEmergencyStops.get(principal.tenantId);
+    if (!row || row.liftedAt) return null;
+    return { ...row, liftedAt: null, liftedBy: null };
+  }
+
+  async engageTenantEmergencyStop(principal: Principal, input: { reason?: string }): Promise<TenantEmergencyStop> {
+    const next: TenantEmergencyStop = {
+      tenantId: principal.tenantId,
+      engagedAt: new Date().toISOString(),
+      engagedBy: principal.userId,
+      reason: input.reason ?? null,
+      liftedAt: null,
+      liftedBy: null,
+    };
+    this.tenantEmergencyStops.set(principal.tenantId, next);
+    return { ...next };
+  }
+
+  async liftTenantEmergencyStop(principal: Principal): Promise<void> {
+    const row = this.tenantEmergencyStops.get(principal.tenantId);
+    if (row && !row.liftedAt) {
+      this.tenantEmergencyStops.set(principal.tenantId, { ...row, liftedAt: new Date().toISOString(), liftedBy: principal.userId });
+    }
   }
 
   async appendAudit(principal: Principal, event: AppendAuditInput): Promise<void> {

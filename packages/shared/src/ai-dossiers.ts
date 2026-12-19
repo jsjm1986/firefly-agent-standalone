@@ -346,7 +346,7 @@ export type FullAutoReadinessItem = {
 export type FullAutoReadiness = {
   score: number; // 0-100
   eligibleForFullAuto: boolean; // 所有硬门槛满足，可安全开启全自动
-  recommendedMode: 'SUPERVISED_BATCH' | 'FULL_AUTOPILOT';
+  recommendedMode: 'L1_DRAFT_REVIEW' | 'L3_FULL_AUTO';
   headline: string;
   modeComparison: {
     semiAutoSummary: string;

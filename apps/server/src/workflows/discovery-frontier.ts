@@ -535,6 +535,7 @@ export async function promoteFrontierPoolProspect(
         linkedProducts: [frontier.productName],
         ...(target.aiDemandReason ? { aiDemandReason: target.aiDemandReason } : {}),
         ...(target.aiOutreachAngle ? { aiOutreachAngle: target.aiOutreachAngle } : {}),
+        ...(typeof target.matchScore === 'number' ? { matchScore: target.matchScore } : {}),
         note: [
           target.aiDemandReason ? `AI需求研判：${target.aiDemandReason}` : '',
           target.aiOutreachAngle ? `切入建议：${target.aiOutreachAngle}` : '',

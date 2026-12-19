@@ -10,7 +10,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   BUYER_SOURCE_TIER_LABELS,
-  type AutopilotMode,
+  resolveAutonomyLevel,
+  type AutonomyLevel,
   type AutopilotPolicy,
   type FullAutoReadiness,
   type IntelligenceDataSourceStatus,
@@ -56,19 +57,20 @@ export function AutopilotPolicyTab({ companyId, isAdmin }: { companyId: string; 
     void load();
   }, [load]);
 
-  const selectMode = (nextMode: AutopilotMode) => {
+  const currentLevel = policy ? resolveAutonomyLevel(policy) : 'L1_DRAFT_REVIEW';
+  const selectMode = (nextLevel: AutonomyLevel) => {
     if (!policy || !isAdmin || busy) return;
-    if (nextMode === 'FULL_AUTOPILOT' && readiness && !readiness.eligibleForFullAuto) {
+    if (nextLevel === 'L3_FULL_AUTO' && readiness && !readiness.eligibleForFullAuto) {
       message.warning(readiness.headline);
       return;
     }
-    setPolicy({ ...policy, mode: nextMode });
+    setPolicy({ ...policy, autonomyLevel: nextLevel });
   };
 
   const save = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!policy || busy) return;
-    if (policy.mode === 'FULL_AUTOPILOT' && readiness && !readiness.eligibleForFullAuto) {
+    if (resolveAutonomyLevel(policy) === 'L3_FULL_AUTO' && readiness && !readiness.eligibleForFullAuto) {
       message.warning(readiness.headline);
       return;
     }
@@ -137,54 +139,80 @@ export function AutopilotPolicyTab({ companyId, isAdmin }: { companyId: string; 
           </label>
         </div>
 
-        <div className="hs-mode-cards" role="radiogroup" aria-label="托管模式选择">
-          <button
-            type="button"
-            role="radio"
-            aria-checked={policy.mode === 'SUPERVISED_BATCH'}
-            className={`hs-mode-card${policy.mode === 'SUPERVISED_BATCH' ? ' selected' : ''}`}
-            disabled={!isAdmin || busy}
-            onClick={() => selectMode('SUPERVISED_BATCH')}
-          >
-            <div className="hs-mode-card-head">
-              <strong>半自动 · 人工批示（稳健）</strong>
-              <span className={policy.mode === 'SUPERVISED_BATCH' ? 'ap-tag ap-tag-ok' : 'ap-tag'}>
-                {policy.mode === 'SUPERVISED_BATCH' ? '当前已选' : '随时可切'}
-              </span>
-            </div>
-            <p>
-              {readiness?.modeComparison.semiAutoSummary ??
-                'AI 后台自动找买家、补邮箱、收信分诊并拟好开发信与报价草稿，汇总到「今日批示包」等你一键确认后发出。'}
-            </p>
-          </button>
-          <button
-            type="button"
-            role="radio"
-            aria-checked={policy.mode === 'FULL_AUTOPILOT'}
-            className={`hs-mode-card${policy.mode === 'FULL_AUTOPILOT' ? ' selected' : ''}${readiness && !readiness.eligibleForFullAuto ? ' locked' : ''}`}
-            disabled={!isAdmin || busy}
-            onClick={() => selectMode('FULL_AUTOPILOT')}
-          >
-            <div className="hs-mode-card-head">
-              <strong>全自动托管（达标解锁）</strong>
-              <span
-                className={
-                  policy.mode === 'FULL_AUTOPILOT' ? 'ap-tag ap-tag-ok' : readiness?.eligibleForFullAuto ? 'ap-tag ap-tag-ok' : 'ap-tag'
-                }
-              >
-                {policy.mode === 'FULL_AUTOPILOT'
-                  ? '当前已选'
-                  : readiness?.eligibleForFullAuto
-                    ? `已就绪 ${readiness.score}%`
-                    : `待解锁 · ${readiness?.score ?? 0}%`}
-              </span>
-            </div>
-            <p>
-              {readiness?.modeComparison.fullAutoSummary ??
-                '资料齐备后，AI 按买家当地工作时段自动发出常规开发信与多步跟进；高意向询盘、正式报价与 VIP 客户始终由您拍板。'}
-            </p>
-          </button>
+        <div className="hs-mode-cards" role="radiogroup" aria-label="自治分级选择（L0 仅建议 / L1 草稿待审 / L2 白名单自动 / L3 全自动）">
+          {[
+            {
+              level: 'L0_ADVISORY' as AutonomyLevel,
+              title: 'L0 仅建议',
+              tag: '最保守',
+              desc: '巡检照跑找买家、收信与情报分析，但不产出任何草稿与审批项——只在主对话汇报建议，全部由你手工执行。适合先观察 AI 研判质量的新手期。',
+            },
+            {
+              level: 'L1_DRAFT_REVIEW' as AutonomyLevel,
+              title: 'L1 草稿待审',
+              tag: '默认推荐',
+              desc:
+                readiness?.modeComparison.semiAutoSummary ??
+                'AI 后台自动找买家、补邮箱、收信分诊并拟好开发信与报价草稿，汇总到「今日批示包」等你一键确认后发出。',
+            },
+            {
+              level: 'L2_WHITELIST_AUTO' as AutonomyLevel,
+              title: 'L2 白名单自动',
+              tag: '进阶',
+              desc: '命中下方国家白名单的常规开发信与跟进自动发出，越出白名单的动作一律转人工批示。白名单为空时等同 L1——安全的默认。',
+            },
+            {
+              level: 'L3_FULL_AUTO' as AutonomyLevel,
+              title: 'L3 全自动',
+              tag: readiness?.eligibleForFullAuto ? `已就绪 ${readiness.score}%` : `待解锁 · ${readiness?.score ?? 0}%`,
+              desc:
+                readiness?.modeComparison.fullAutoSummary ??
+                '资料齐备后，AI 按买家当地工作时段自动发出常规开发信与多步跟进；高意向询盘、正式报价与 VIP 客户始终由您拍板。启用须管理员单独授权。',
+              locked: readiness ? !readiness.eligibleForFullAuto : false,
+            },
+          ].map((card) => (
+            <button
+              key={card.level}
+              type="button"
+              role="radio"
+              aria-checked={currentLevel === card.level}
+              className={`hs-mode-card${currentLevel === card.level ? ' selected' : ''}${card.locked ? ' locked' : ''}`}
+              disabled={!isAdmin || busy}
+              onClick={() => selectMode(card.level)}
+            >
+              <div className="hs-mode-card-head">
+                <strong>{card.title}</strong>
+                <span className={currentLevel === card.level ? 'ap-tag ap-tag-ok' : 'ap-tag'}>
+                  {currentLevel === card.level ? '当前已选' : card.tag}
+                </span>
+              </div>
+              <p>{card.desc}</p>
+            </button>
+          ))}
         </div>
+
+        {currentLevel === 'L2_WHITELIST_AUTO' ? (
+          <div className="hs-field">
+            <label htmlFor="hs-whitelist">L2 国家白名单（ISO 两字母码，逗号分隔——名单内常规动作自动执行）</label>
+            <input
+              id="hs-whitelist"
+              type="text"
+              value={(policy.whitelistCountries ?? []).join(',')}
+              disabled={!isAdmin || busy}
+              placeholder="例如：SA,AE,KZ"
+              onChange={(e) =>
+                setPolicy({
+                  ...policy,
+                  whitelistCountries: e.target.value
+                    .split(/[,，\s]+/)
+                    .map((c) => c.trim().toUpperCase())
+                    .filter((c) => /^[A-Z]{2}$/.test(c)),
+                })
+              }
+            />
+            <small>留空等同 L1 全部人工批示。当前生效 {policy.whitelistCountries?.length ?? 0} 国。</small>
+          </div>
+        ) : null}
 
         {readiness ? (
           <div className="hs-readiness-box">
@@ -550,7 +578,86 @@ export function AutopilotPolicyTab({ companyId, isAdmin }: { companyId: string; 
           <p className="settings-note">仅工作区负责人或管理员可修改托管策略。</p>
         )}
       </section>
+      <EmergencyStopZone isAdmin={isAdmin} />
     </form>
+  );
+}
+
+/** 全租户急停区（BE-06）：操作员可触发急停（安全优先），解除须管理员。急停期间全部外发硬阻断。 */
+function EmergencyStopZone({ isAdmin }: { isAdmin: boolean }) {
+  const { message } = App.useApp();
+  const [engaged, setEngaged] = useState<{ engagedAt: string; reason: string | null } | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    apiRequest<{ engaged: boolean; stop: { engagedAt: string; reason: string | null } | null }>('/emergency-stop')
+      .then((res) => setEngaged(res.engaged && res.stop ? res.stop : null))
+      .catch(() => undefined)
+      .finally(() => setLoaded(true));
+  }, []);
+
+  const engage = async () => {
+    const reason = window.prompt('确认全租户急停？全部在途任务将取消、一切外发立即阻断。可填写原因（选填）：');
+    if (reason === null) return;
+    setBusy(true);
+    try {
+      const res = await apiRequest<{ engaged: boolean; stop: { engagedAt: string; reason: string | null }; receipt: { note: string } }>(
+        '/emergency-stop',
+        {
+          method: 'POST',
+          body: reason.trim() ? { reason: reason.trim() } : {},
+        },
+      );
+      setEngaged(res.stop);
+      message.warning(res.receipt.note);
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '急停触发失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const lift = async () => {
+    if (!window.confirm('确认解除全租户急停？巡检与外发将恢复。')) return;
+    setBusy(true);
+    try {
+      await apiRequest('/emergency-stop', { method: 'DELETE' });
+      setEngaged(null);
+      message.success('急停已解除');
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '解除失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!loaded) return null;
+  return (
+    <section className={`hs-estop-zone${engaged ? ' engaged' : ''}`} aria-label="全租户急停">
+      {engaged ? (
+        <div className="hs-estop-row">
+          <span className="hs-estop-status">
+            <strong>急停生效中</strong>（{engaged.engagedAt.slice(0, 16).replace('T', ' ')}）{engaged.reason ? `：${engaged.reason}` : ''}
+            ——全部外发已阻断，巡检不再启动新动作。
+          </span>
+          {isAdmin ? (
+            <button type="button" className="rg-btn rg-btn-sm" disabled={busy} onClick={() => void lift()}>
+              {busy ? '处理中…' : '解除急停'}
+            </button>
+          ) : (
+            <span className="settings-note">解除须管理员操作</span>
+          )}
+        </div>
+      ) : (
+        <div className="hs-estop-row">
+          <span className="hs-estop-desc">全租户急停：在途任务全部取消并出具回执，一切外发（含已批草稿）立即阻断，解除须管理员。</span>
+          <button type="button" className="rg-btn rg-btn-sm hs-estop-btn" disabled={busy} onClick={() => void engage()}>
+            {busy ? '处理中…' : '全租户急停'}
+          </button>
+        </div>
+      )}
+    </section>
   );
 }
 

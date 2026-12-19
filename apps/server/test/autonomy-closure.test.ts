@@ -234,7 +234,7 @@ describe('全链路业务利用闭环与半自动/全自动自治门控', () => 
       payload: { mode: 'SUPERVISED_BATCH', enabled: true },
     });
     expect(semiRes.statusCode).toBe(200);
-    expect(semiRes.json().policy.mode).toBe('SUPERVISED_BATCH');
+    expect(semiRes.json().policy.autonomyLevel).toBe('L1_DRAFT_REVIEW');
 
     // 校验评估产能限速（设定 policy.dailySendCap = 50 且关预热，但评估护栏限速 12 -> dashboard.effectiveDailyCap 必须为 12！）
     await fixture.app.inject({
@@ -291,15 +291,25 @@ describe('全链路业务利用闭环与半自动/全自动自治门控', () => 
       },
     });
 
-    // 现在全部 5 项硬门槛就绪，POST /autopilot/mode { mode: 'FULL_AUTOPILOT' } 应 200 解锁！
-    const unlockedRes = await fixture.app.inject({
+    // 硬门槛就绪但 L3 仍须显式授权（BE-06 文档纪律）：未授权 409，授权后 200 解锁
+    const unauthRes = await fixture.app.inject({
       method: 'POST',
       url: `/api/v1/companies/${company.id}/autopilot/mode`,
       headers: auth(user.token),
       payload: { mode: 'FULL_AUTOPILOT' },
     });
+    expect(unauthRes.statusCode).toBe(409);
+    expect(unauthRes.json().error.code).toBe('FULL_AUTO_REQUIRES_AUTHORIZATION');
+
+    const unlockedRes = await fixture.app.inject({
+      method: 'POST',
+      url: `/api/v1/companies/${company.id}/autopilot/mode`,
+      headers: auth(user.token),
+      payload: { mode: 'FULL_AUTOPILOT', authorizeFullAuto: true },
+    });
     expect(unlockedRes.statusCode).toBe(200);
-    expect(unlockedRes.json().policy.mode).toBe('FULL_AUTOPILOT');
+    expect(unlockedRes.json().policy.autonomyLevel).toBe('L3_FULL_AUTO');
+    expect(unlockedRes.json().policy.fullAutoAuthorizedAt).toBeTruthy();
     expect(unlockedRes.json().autonomyReadiness.eligibleForFullAuto).toBe(true);
 
     // 7. 批示包驳回反哺学习飞轮：写入一条 PENDING 批示项并带理由驳回 -> 自动沉淀到单客红线 + 通用长期记忆

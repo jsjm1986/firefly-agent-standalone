@@ -19,6 +19,7 @@ import { App } from 'antd';
 import { useWorkspace, conversationUrl } from '../WorkspaceScope';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import type { BusinessGuide } from '@firefly/shared';
+import { AUTONOMY_LEVEL_ZH, resolveAutonomyLevel } from '@firefly/shared';
 import {
   useRef,
   type CSSProperties,
@@ -744,7 +745,7 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
           : { label: '查看外贸能力评估', prompt: '查看我们最新的企业外贸能力评估报告' },
         autopilotEnabled
           ? { label: '查看今日托管进展', prompt: '查看今日托管进展和待拍板邮件' }
-          : { label: '开启自动托管', prompt: '帮我开启自动托管，采用稳健批示模式，每天最多发 20 封' },
+          : { label: '开启自动托管', prompt: '帮我开启自动托管，采用 L1 草稿待审，每天最多发 20 封' },
         hasPriceCatalog
           ? { label: '查看基础出厂价目表', prompt: '查看基础出厂价目表' }
           : { label: '录入产品出厂底价', prompt: '帮我录入底价：产品名称 出厂价 12 美元，起订量 500 件，毛利 20%', prefill: true },
@@ -753,7 +754,7 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
     if (!autopilotEnabled) {
       return [
         { label: '在已选市场找买家', prompt: '请在已选定市场帮我找买家候选，优先复用已有结果' },
-        { label: '开启自动托管', prompt: '帮我开启自动托管，采用稳健批示模式，每天最多发 20 封' },
+        { label: '开启自动托管', prompt: '帮我开启自动托管，采用 L1 草稿待审，每天最多发 20 封' },
         hasPriceCatalog
           ? { label: '查看基础出厂价目表', prompt: '查看基础出厂价目表' }
           : { label: '录入产品出厂底价', prompt: '帮我录入底价：产品名称 出厂价 12 美元，起订量 500 件，毛利 20%', prefill: true },
@@ -821,13 +822,11 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
               index: '03',
               label: '开启自动托管',
               detail: autopilotEnabled
-                ? autopilot?.policy.mode === 'FULL_AUTOPILOT'
-                  ? autopilot.circuitOpen
-                    ? '发信已暂停'
-                    : autopilot.mailReady
-                      ? '全自动托管已开启'
-                      : '待接入邮箱'
-                  : '稳健批示运行中'
+                ? autopilot?.circuitOpen
+                  ? '发信已暂停'
+                  : autopilot?.mailReady
+                    ? `${AUTONOMY_LEVEL_ZH[resolveAutonomyLevel(autopilot.policy)]}运行中`
+                    : '待接入邮箱'
                 : '自动收信、跟进与预热',
               status: autopilotEnabled ? 'done' : selectedMarketCount > 0 ? 'active' : 'pending',
             },
@@ -909,9 +908,9 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
                     : !autopilotEnabled
                       ? {
                           tag: '开启托管',
-                          title: '开启外贸自动托管（稳健批示）',
+                          title: '开启外贸自动托管（L1 草稿待审）',
                           detail: '系统自动找客写信并按节奏跟进，您只需每天花 1 分钟一键放行',
-                          onSelect: () => handlePrompt('帮我开启自动托管，采用稳健批示模式，每天最多发 20 封', true),
+                          onSelect: () => handlePrompt('帮我开启自动托管，采用 L1 草稿待审，每天最多发 20 封', true),
                         }
                       : {
                           tag: '自动巡检',

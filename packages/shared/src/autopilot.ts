@@ -4,13 +4,45 @@
 import { z } from 'zod';
 import type { FullAutoReadiness } from './ai-dossiers.js';
 
-/** 托管自治模式：稳健批示（每日一键放行） / 全自动外发（命中红线仍拦截）。 */
+/** 旧版二级托管模式（读取兼容用，勿在新代码引用）。 */
 export const AUTOPILOT_MODES = ['SUPERVISED_BATCH', 'FULL_AUTOPILOT'] as const;
 export type AutopilotMode = (typeof AUTOPILOT_MODES)[number];
 
+/**
+ * 触达自治分级（BE-06 统一词汇，L0→L3 递进）：
+ * - L0_ADVISORY 仅建议：巡检照跑分析与情报，不产出草稿/审批项，只在主对话给建议；
+ * - L1_DRAFT_REVIEW 草稿待审：产出草稿与审批项，人工批示后执行（新通道冷启默认）；
+ * - L2_WHITELIST_AUTO 白名单内自动发送：客户国家命中白名单的常规动作自动执行，越界转审批；
+ * - L3_FULL_AUTO 全自动：常规动作自动执行（红线仍拦截），启用须租户管理员单独授权。
+ */
+export const AUTONOMY_LEVELS = ['L0_ADVISORY', 'L1_DRAFT_REVIEW', 'L2_WHITELIST_AUTO', 'L3_FULL_AUTO'] as const;
+export type AutonomyLevel = (typeof AUTONOMY_LEVELS)[number];
+
+export const AUTONOMY_LEVEL_ZH: Record<AutonomyLevel, string> = {
+  L0_ADVISORY: 'L0 仅建议',
+  L1_DRAFT_REVIEW: 'L1 草稿待审',
+  L2_WHITELIST_AUTO: 'L2 白名单自动',
+  L3_FULL_AUTO: 'L3 全自动',
+};
+
+/** 旧二级模式到新四级的映射：SUPERVISED_BATCH≈L1 草稿待审；FULL_AUTOPILOT≈L3 全自动。 */
+export function legacyModeToLevel(mode: AutopilotMode | undefined): AutonomyLevel {
+  return mode === 'FULL_AUTOPILOT' ? 'L3_FULL_AUTO' : 'L1_DRAFT_REVIEW';
+}
+
 export const autopilotPolicySchema = z.object({
   enabled: z.boolean().default(false),
-  mode: z.enum(AUTOPILOT_MODES).default('SUPERVISED_BATCH'),
+  /** 旧二级模式字段——仅存量数据读取兼容，新写入不再产生。 */
+  mode: z.enum(AUTOPILOT_MODES).optional(),
+  /** 自治分级（缺省时从旧 mode 字段推导，最终默认 L1 草稿待审——冷启先人审后发）。 */
+  autonomyLevel: z.enum(AUTONOMY_LEVELS).optional(),
+  /** L3 全自动授权时间戳——启用 L3 须租户管理员显式授权动作，缺省视为未授权。 */
+  fullAutoAuthorizedAt: z.string().optional(),
+  /** L2 白名单国家（ISO 两字母码）：名单内常规动作自动执行，越界转人工审批。 */
+  whitelistCountries: z.array(z.string().length(2)).max(100).default([]),
+  /** SKU 白名单（产品名/SKU）：配置后，L2/L3 自动放行仅覆盖主营产品命中名单的客户——
+      产品边界是操作者划定的硬性放行边界，跨级别生效；留空表示不设产品维度限制。 */
+  whitelistSkus: z.array(z.string().min(1).max(120)).max(200).default([]),
   /** L1：达标候选自动补全联系方式并入池核验。 */
   autoEnrichAndImport: z.boolean().default(true),
   /** L1：多步跟进序列（D0/D4/D10/D21）自动推进起草（FULL_AUTOPILOT 下可直发）。 */
@@ -67,6 +99,37 @@ export const autopilotPolicySchema = z.object({
 });
 
 export type AutopilotPolicy = z.infer<typeof autopilotPolicySchema>;
+
+/** 解析有效自治级别：新字段优先，缺省从旧 mode 推导，最终回落 L1（冷启先人审后发）。 */
+export function resolveAutonomyLevel(policy: Pick<AutopilotPolicy, 'autonomyLevel' | 'mode'>): AutonomyLevel {
+  return policy.autonomyLevel ?? legacyModeToLevel(policy.mode);
+}
+
+/**
+ * 常规动作在当前自治级别下可否免批自动执行：
+ * - L3 全自动免批（红线由风险分层独立拦截，与此正交）；
+ * - L2 仅白名单国家内免批（名单为空即全部转审批——安全的默认）；
+ * - L0/L1 一律需人工；
+ * - SKU 白名单一经配置即成为跨级别硬边界：客户主营产品与名单无交集则不免批（L2/L3 同受约束）。
+ */
+export function autonomyAllowsAutoSend(
+  policy: Pick<AutopilotPolicy, 'autonomyLevel' | 'mode'> & { whitelistCountries?: string[]; whitelistSkus?: string[] },
+  ctx: { countryCode?: string | null; linkedProducts?: string[] },
+): boolean {
+  const level = resolveAutonomyLevel(policy);
+  const skuWhitelist = (policy.whitelistSkus ?? []).map((x) => x.trim().toLowerCase()).filter(Boolean);
+  if (skuWhitelist.length > 0) {
+    const products = (ctx.linkedProducts ?? []).map((x) => x.trim().toLowerCase()).filter(Boolean);
+    const hit = products.some((prod) => skuWhitelist.some((sku) => prod.includes(sku) || sku.includes(prod)));
+    if (!hit) return false;
+  }
+  if (level === 'L3_FULL_AUTO') return true;
+  if (level === 'L2_WHITELIST_AUTO') return !!ctx.countryCode && (policy.whitelistCountries ?? []).includes(ctx.countryCode);
+  return false;
+}
+
+/** 自动放行匹配分门槛（文档 BE-06：首发冷 outreach 自动放行须匹配分 ≥ 84）。 */
+export const AUTO_RELEASE_MATCH_SCORE = 84;
 
 export const APPROVAL_ITEM_KINDS = ['OUTREACH_FIRST', 'SEQUENCE_FOLLOWUP', 'ROUTINE_REPLY', 'RFQ_RESPONSE'] as const;
 export type AutopilotApprovalKind = (typeof APPROVAL_ITEM_KINDS)[number];

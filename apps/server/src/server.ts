@@ -69,6 +69,7 @@ import {
 import { LocalUploadStorage, registerSourceRoutes, type UploadStorage } from './routes/sources.js';
 import { registerSourceIntakeRoutes } from './routes/source-intake.js';
 import { AppError, toErrorEnvelope, type Principal, type ToolInvocation } from '@firefly/shared';
+import { AUTONOMY_LEVEL_ZH, resolveAutonomyLevel } from '@firefly/shared';
 import { DurableEngine } from '@firefly/durable';
 import type { ServerEnv } from './env.js';
 import type { Repository } from './db/types.js';
@@ -631,7 +632,7 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
               ? `熔断暂停（${label(autopilotPolicy.circuitReason)}）`
               : '运行中'
             : '未开启',
-          `模式 ${autopilotPolicy.mode === 'FULL_AUTOPILOT' ? '全自动托管' : '人工批示放行'}`,
+          `分级 ${AUTONOMY_LEVEL_ZH[resolveAutonomyLevel(autopilotPolicy)]}`,
           `每日发信上限 ${autopilotPolicy.dailySendCap} 封`,
           pendingApprovals.length > 0
             ? `待审批 ${pendingApprovals.length} 项${pendingRfqApprovals > 0 ? `（含 ${pendingRfqApprovals} 条询盘回复）` : ''}`
@@ -890,7 +891,7 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
   await registerContentAssetRoutes(app, { env, repository, storage: (options.uploadStorage as never) ?? uploadStorage });
   await registerConversationRoutes(app, { repository, workflowRunner, storage: (options.uploadStorage as never) ?? uploadStorage });
   await registerOperationRoutes(app, { env, repository });
-  await registerTaskRoutes(app, { workflowRunner });
+  await registerTaskRoutes(app, { workflowRunner, repository });
   registerWhatsApp(app, repository, env, options.fetchFn);
   await registerIntegrationRoutes(app, { env, repository });
   await registerMarketRoutes(app, { repository });

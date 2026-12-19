@@ -159,6 +159,7 @@ import type {
   WorkspaceRecord,
   AuthIdentity,
   OutreachDraft,
+  TenantEmergencyStop,
 } from './types.js';
 
 type TxWork<T> = (client: PoolClient) => Promise<T>;
@@ -1714,7 +1715,7 @@ export class PostgresRepository implements Repository {
             principal.userId,
             nextAction,
             [String(lead.buyerType), String(lead.countryCode)],
-            withOrigin({ ...lead.profile, sourceEvidence: lead.evidence }, origin, lead, contactsOfLead),
+            withOrigin({ matchScore: lead.fitScore, ...lead.profile, sourceEvidence: lead.evidence }, origin, lead, contactsOfLead),
           ],
         );
         if (!customerResult.rows[0]) continue;
@@ -2933,6 +2934,53 @@ export class PostgresRepository implements Repository {
   // -----------------------------------------------------------------------
   // 审计 / 生命周期
   // -----------------------------------------------------------------------
+
+  async getTenantEmergencyStop(principal: Principal): Promise<TenantEmergencyStop | null> {
+    return this.tenantTx(principal.tenantId, async (client) => {
+      const res = await client.query('SELECT * FROM tenant_emergency_stop WHERE tenant_id=$1', [principal.tenantId]);
+      const row = res.rows[0];
+      if (!row || row.lifted_at) return null;
+      return {
+        tenantId: String(row.tenant_id),
+        engagedAt: new Date(row.engaged_at).toISOString(),
+        engagedBy: row.engaged_by ? String(row.engaged_by) : null,
+        reason: row.reason ?? null,
+        liftedAt: null,
+        liftedBy: null,
+      };
+    });
+  }
+
+  async engageTenantEmergencyStop(principal: Principal, input: { reason?: string }): Promise<TenantEmergencyStop> {
+    return this.tenantTx(principal.tenantId, async (client) => {
+      // 重复急停幂等：已生效则复位 lifted 标记并刷新时间（视为再次确认）。
+      const res = await client.query(
+        `INSERT INTO tenant_emergency_stop (tenant_id, engaged_at, engaged_by, reason, lifted_at, lifted_by)
+         VALUES ($1, now(), $2, $3, NULL, NULL)
+         ON CONFLICT (tenant_id) DO UPDATE SET engaged_at=now(), engaged_by=$2, reason=$3, lifted_at=NULL, lifted_by=NULL, updated_at=now()
+         RETURNING *`,
+        [principal.tenantId, principal.userId, input.reason ?? null],
+      );
+      const row = res.rows[0]!;
+      return {
+        tenantId: String(row.tenant_id),
+        engagedAt: new Date(row.engaged_at).toISOString(),
+        engagedBy: row.engaged_by ? String(row.engaged_by) : null,
+        reason: row.reason ?? null,
+        liftedAt: null,
+        liftedBy: null,
+      };
+    });
+  }
+
+  async liftTenantEmergencyStop(principal: Principal): Promise<void> {
+    await this.tenantTx(principal.tenantId, async (client) => {
+      await client.query(
+        'UPDATE tenant_emergency_stop SET lifted_at=now(), lifted_by=$2, updated_at=now() WHERE tenant_id=$1 AND lifted_at IS NULL',
+        [principal.tenantId, principal.userId],
+      );
+    });
+  }
 
   async appendAudit(principal: Principal, event: AppendAuditInput): Promise<void> {
     await this.tenantTx(principal.tenantId, async (client) => {

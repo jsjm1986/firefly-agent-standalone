@@ -13,7 +13,11 @@ import { defineWorkflow, type WorkflowDefinition } from '@firefly/durable';
 import {
   AppError,
   autopilotPolicySchema,
+  AUTO_RELEASE_MATCH_SCORE,
+  autonomyAllowsAutoSend,
+  legacyModeToLevel,
   priceCatalogItemSchema,
+  resolveAutonomyLevel,
   type AutopilotApprovalItem,
   type AutopilotApprovalKind,
   type AutopilotCycleSummary,
@@ -172,6 +176,20 @@ export async function getAutopilotPolicy(
   return { ...parsed, ...(activation ? { activation } : {}) };
 }
 
+/** BE-06 放行判定上下文：国家 + 主营产品（SKU 白名单边界）+ 勘探匹配分（首发 84 门槛）。 */
+function autonomyGateCtx(customer: { countryCode?: string | null; profile?: Record<string, unknown> }): {
+  countryCode: string | null;
+  linkedProducts: string[];
+  matchScore: number | null;
+} {
+  const prof = (customer.profile ?? {}) as Record<string, unknown>;
+  const products = Array.isArray(prof['linkedProducts'])
+    ? (prof['linkedProducts'] as unknown[]).filter((x): x is string => typeof x === 'string')
+    : [];
+  const score = typeof prof['matchScore'] === 'number' ? (prof['matchScore'] as number) : null;
+  return { countryCode: customer.countryCode ?? null, linkedProducts: products, matchScore: score };
+}
+
 export async function saveAutopilotPolicy(
   repo: Repository,
   p: Principal,
@@ -179,23 +197,46 @@ export async function saveAutopilotPolicy(
   raw: unknown,
 ): Promise<AutopilotPolicy & { activation: string }> {
   const existing = await getAutopilotPolicy(repo, p, companyId);
-  const parsed = autopilotPolicySchema.parse({ ...existing, ...(typeof raw === 'object' && raw !== null ? raw : {}) });
+  const input = typeof raw === 'object' && raw !== null ? { ...(raw as Record<string, unknown>) } : {};
+  // BE-06 词汇统一：旧 mode 输入映射为 autonomyLevel；新存储只写 autonomyLevel，不再落 mode。
+  if (typeof input['mode'] === 'string' && input['autonomyLevel'] === undefined) {
+    input['autonomyLevel'] = legacyModeToLevel(input['mode'] as never);
+  }
+  delete input['mode'];
+  const authorizeFullAuto = input['authorizeFullAuto'] === true;
+  delete input['authorizeFullAuto'];
+  // L3 全自动须租户管理员单独授权（文档纪律：默认禁用，启用须显式授权并留时间戳审计）。
+  if (authorizeFullAuto && input['autonomyLevel'] === 'L3_FULL_AUTO' && !existing.fullAutoAuthorizedAt) {
+    input['fullAutoAuthorizedAt'] = new Date().toISOString();
+  }
+  const merged = { ...existing, ...input };
+  const parsed = autopilotPolicySchema.parse(merged);
+  const targetLevel = resolveAutonomyLevel(parsed);
+  if (targetLevel === 'L3_FULL_AUTO' && !parsed.fullAutoAuthorizedAt && resolveAutonomyLevel(existing) !== 'L3_FULL_AUTO') {
+    throw new AppError(
+      409,
+      'FULL_AUTO_REQUIRES_AUTHORIZATION',
+      '启用 L3 全自动须单独授权：请明确确认「授权全自动」后再切换。全自动下常规开发信与跟进将不经批示自动发出（红线仍拦截）。',
+    );
+  }
   const today = businessDate(new Date(), await businessZone(repo, p, companyId));
   const activation = parsed.enabled && !existing.enabled ? randomUUID() : (existing.activation ?? randomUUID());
   const next: AutopilotPolicy & { activation: string } = {
     ...parsed,
+    autonomyLevel: targetLevel,
     warmupStartDate: parsed.warmupStartDate ?? today,
     circuitOpen: existing.circuitOpen,
     circuitReason: existing.circuitReason,
     circuitOpenedAt: existing.circuitOpenedAt,
     activation,
   };
+  delete (next as Record<string, unknown>)['mode'];
   await repo.updateWorkspaceRecord(p, companyId, POLICY_KIND, POLICY_KEY, next as unknown as Record<string, unknown>);
   await repo.appendAudit(p, {
     action: 'AUTOPILOT_POLICY_UPDATED',
     entityType: 'company',
     entityId: companyId,
-    after: { enabled: next.enabled, mode: next.mode, dailySendCap: next.dailySendCap },
+    after: { enabled: next.enabled, autonomyLevel: targetLevel, dailySendCap: next.dailySendCap },
   });
   return next;
 }
@@ -542,6 +583,16 @@ export async function dispatchApprovalDraft(
   automatic = false,
 ): Promise<{ sent: boolean; messageId?: string; transport: 'ZOHO' | 'SMTP' | 'NONE'; note: string }> {
   const { repository: repo } = deps;
+  // BE-06 全租户急停硬阻断：engaged 期间一切外发（含人工批示执行）一律拒绝——
+  // 急停语义是「立即停下这台机器」，不留人工旁路；解除须显式 lift 并留审计。
+  const estop = await repo.getTenantEmergencyStop(p).catch(() => null);
+  if (estop) {
+    throw new AppError(
+      423,
+      'EMERGENCY_STOP_ENGAGED',
+      `全租户急停生效中（${estop.engagedAt.slice(0, 16).replace('T', ' ')}${estop.reason ? `：${estop.reason}` : ''}），全部外发已阻断。解除急停后方可恢复。`,
+    );
+  }
   const recheck = async () => {
     const channel = await assertContact(repo, p, { companyId, customerId: item.customerId, channelId: item.channelId }, item.draftKind);
     if (channel.type !== 'EMAIL' || channel.address.trim().toLowerCase() !== item.toEmail.trim().toLowerCase())
@@ -847,6 +898,25 @@ async function runAutopilotCycleInner(
   if (!company) throw new AppError(404, 'COMPANY_NOT_FOUND', '未找到可访问的企业');
 
   const policy = await getAutopilotPolicy(repo, p, companyId);
+  // BE-06 全租户急停：巡检在入口即止步——不产出新动作、不外发、不消耗配额，如实记入战报。
+  const estopAtEntry = await repo.getTenantEmergencyStop(p).catch(() => null);
+  if (estopAtEntry) {
+    return {
+      runId,
+      ranAt: new Date().toISOString(),
+      syncedInbound: 0,
+      classifiedIntents: {},
+      autoEnriched: 0,
+      autoImported: 0,
+      sequencesAdvanced: 0,
+      autoSent: 0,
+      queuedForApproval: 0,
+      redlineAlerts: 0,
+      notes: [
+        `全租户急停生效中（${estopAtEntry.engagedAt.slice(0, 16).replace('T', ' ')}${estopAtEntry.reason ? `：${estopAtEntry.reason}` : ''}）：本轮巡检未执行任何动作。解除急停后恢复。`,
+      ],
+    };
+  }
   const today = businessDate(new Date(), await businessZone(repo, p, companyId));
   const now = new Date();
   const nowIso = now.toISOString();
@@ -856,6 +926,17 @@ async function runAutopilotCycleInner(
   // autoEnrichAndImport 默认 true = 16 家静默入池」。守护轮次不受影响（enabled=true 才会被拉起）。
   // 闸门只约束本地副本，不改写持久化策略；summary 如实注明约束原因。
   const importGated = !policy.enabled && policy.autoEnrichAndImport;
+  // BE-06 L0 仅建议：分析巡检照跑，待批产出落库被抑制——建议改在战报呈现，永不产生可执行物。
+  // 仅拦截 PENDING 新建写入；EXECUTED 等执行结果状态更新不受闸（已批任务的执行回执必须落库）。
+  const autonomyLevel = resolveAutonomyLevel(policy);
+  let l0Suppressed = 0;
+  const saveItem = async (item: AutopilotApprovalItem): Promise<void> => {
+    if (autonomyLevel === 'L0_ADVISORY' && item.status === 'PENDING') {
+      l0Suppressed += 1;
+      return;
+    }
+    await saveApprovalItem(repo, p, companyId, item);
+  };
   if (importGated) policy.autoEnrichAndImport = false;
   const gatedImportNote = importGated
     ? '托管未启用：本轮巡检依闸门约束未执行自动入池与低水位自动补池。如需完整自治能力，请先配置并启用托管。'
@@ -1169,7 +1250,7 @@ async function runAutopilotCycleInner(
         if (draft?.status === 'SENDING' || draft?.status === 'COPIED') continue;
         if (draft?.status === 'DRAFT' || draft?.status === 'REVIEWED')
           await repo.transitionReplyDraft(p, draft.id, draft.status, 'SUPERSEDED');
-        await saveApprovalItem(repo, p, companyId, {
+        await saveItem({
           ...old,
           status: 'REJECTED',
           executionError: '客户已更新来信，旧回复作废',
@@ -1218,7 +1299,7 @@ async function runAutopilotCycleInner(
       !!inboundAiCtx &&
       !isRfq &&
       intent.intent === 'CATALOG_INQUIRY' &&
-      policy.mode === 'FULL_AUTOPILOT' &&
+      autonomyAllowsAutoSend(policy, autonomyGateCtx(customer)) &&
       policy.autoReplyRoutineInquiry &&
       !inboundAiCtx?.forceApprovalMode &&
       !inboundAiCtx?.blockAutoOutreach;
@@ -1363,7 +1444,7 @@ async function runAutopilotCycleInner(
           approvalItem.status = 'EXECUTED';
           approvalItem.decidedAt = nowIso;
           approvalItem.decidedBy = 'AUTOPILOT_L1';
-          await saveApprovalItem(repo, p, companyId, approvalItem);
+          await saveItem(approvalItem);
           summary.autoSent++;
           continue;
         }
@@ -1372,7 +1453,7 @@ async function runAutopilotCycleInner(
       }
     }
 
-    await saveApprovalItem(repo, p, companyId, approvalItem);
+    await saveItem(approvalItem);
     pendingApprovalByCustomer.add(customer.id);
     summary.queuedForApproval++;
 
@@ -1931,7 +2012,7 @@ async function runAutopilotCycleInner(
         if (dispatch.sent) {
           batchSentCount++;
           const { executionError: _clearedError, ...baseApproved } = approvedItem;
-          await saveApprovalItem(repo, p, companyId, {
+          await saveItem({
             ...baseApproved,
             status: 'EXECUTED',
             decidedAt: nowIso,
@@ -1970,7 +2051,7 @@ async function runAutopilotCycleInner(
         const msg = err instanceof Error ? err.message : String(err);
         const transient =
           err instanceof AppError && (err.statusCode === 429 || err.code === 'DAILY_SEND_CAP_REACHED' || err.statusCode >= 500);
-        await saveApprovalItem(repo, p, companyId, {
+        await saveItem({
           ...approvedItem,
           status: transient ? 'APPROVED' : 'FAILED',
           executionError: msg,
@@ -2053,7 +2134,7 @@ async function runAutopilotCycleInner(
       // 全自动模式下若当前非买家当地工作日 9-17 点，顺延至下一个工作时段自动外发，不降级成人工批示
       if (
         !requiresReview &&
-        policy.mode === 'FULL_AUTOPILOT' &&
+        autonomyAllowsAutoSend(policy, autonomyGateCtx(customer)) &&
         policy.respectBuyerWorkHours &&
         !isBuyerWorkHours(customer.countryCode, now)
       ) {
@@ -2270,10 +2351,16 @@ async function runAutopilotCycleInner(
       const nextAt = offsetDays ? new Date(now.getTime() + offsetDays * 86_400_000).toISOString() : undefined;
 
       if (requiresReview) approvalItem.chineseSummary = '[' + decision.reason + ' · 请复核收件人和资料] ' + approvalItem.chineseSummary;
+      // BE-06 放行门槛：首发冷 outreach 自动放行须勘探匹配分 ≥ 84（文档定值）；
+      // 跟进序列与询盘回复不在此闸——客户关系已建立，重复套用勘探期评分反而会误拦在途跟进。
+      const gateCtx = autonomyGateCtx(customer);
+      const firstTouchScoreBlocked =
+        kind === 'OUTREACH_FIRST' && (gateCtx.matchScore === null || gateCtx.matchScore < AUTO_RELEASE_MATCH_SCORE);
       const canAutoSend =
         !requiresReview &&
         !!seqAiCtx &&
-        policy.mode === 'FULL_AUTOPILOT' &&
+        !firstTouchScoreBlocked &&
+        autonomyAllowsAutoSend(policy, gateCtx) &&
         !seqAiCtx?.forceApprovalMode &&
         (!policy.respectBuyerWorkHours || isBuyerWorkHours(customer.countryCode, now));
       if (seqAiCtx?.forceApprovalMode && seqAiCtx.forceApprovalReason) {
@@ -2290,7 +2377,7 @@ async function runAutopilotCycleInner(
             approvalItem.status = 'EXECUTED';
             approvalItem.decidedAt = nowIso;
             approvalItem.decidedBy = 'AUTOPILOT_L1';
-            await saveApprovalItem(repo, p, companyId, approvalItem);
+            await saveItem(approvalItem);
             await saveSequence(repo, p, companyId, {
               customerId: customer.id,
               customerName: customer.legalName,
@@ -2316,7 +2403,7 @@ async function runAutopilotCycleInner(
         }
       }
 
-      await saveApprovalItem(repo, p, companyId, approvalItem);
+      await saveItem(approvalItem);
       pendingApprovalByCustomer.add(customer.id);
       summary.queuedForApproval++;
       summary.sequencesAdvanced++;
@@ -2368,6 +2455,12 @@ async function runAutopilotCycleInner(
         link: `/settings?company=${companyId}&tab=mail`,
       });
     }
+  }
+
+  if (l0Suppressed > 0) {
+    summary.notes.push(
+      `L0 仅建议模式：本轮巡检分析中识别出 ${l0Suppressed} 项可执行建议，已按级别约束不落草稿与审批项。如需 AI 产出草稿供批示，请将自治级别调整为 L1 草稿待审。`,
+    );
   }
 
   return summary;

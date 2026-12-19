@@ -9,10 +9,12 @@ import { z } from 'zod';
 import { AppError } from '@firefly/shared';
 import { workflowLabel } from '../workflows/workflow-labels.js';
 import type { WorkflowRunner, WorkflowRunStatus } from '../workflows/runner.js';
-import { authenticate } from '../auth/index.js';
+import type { Repository } from '../db/types.js';
+import { authenticate, requireRole, writeRoles, adminRoles } from '../auth/index.js';
 
 export type TaskRoutesContext = {
   workflowRunner?: WorkflowRunner;
+  repository?: Repository;
 };
 
 const querySchema = z.object({ limit: z.coerce.number().int().min(1).max(200).default(50) });
@@ -105,5 +107,78 @@ export function registerTaskRoutes(app: FastifyInstance, context: TaskRoutesCont
     }
     await runner.cancelRun(runId);
     return { runId, status: 'cancelled', alreadyTerminal: false, message: '已取消；若有在途步骤，完成时会在原对话如实汇报' };
+  });
+
+  // ---- 全租户急停（BE-06 两级急停的租户级；单任务级即上方 cancel 端点）----
+  // engaged 期间：托管巡检入口止步、dispatchApprovalDraft 硬阻断一切外发（含人工批示执行），
+  // 在途活跃任务全部取消并出具回执。engage/lift 均留审计。
+
+  app.get('/api/v1/emergency-stop', { preHandler: authenticate }, async (request) => {
+    const repo = context.repository;
+    if (!repo) throw new AppError(503, 'REPOSITORY_UNAVAILABLE', '存储不可用');
+    const stop = await repo.getTenantEmergencyStop(request.user);
+    return { engaged: Boolean(stop), stop };
+  });
+
+  app.post('/api/v1/emergency-stop', { preHandler: requireRole(...writeRoles) }, async (request) => {
+    const principal = request.user;
+    const repo = context.repository;
+    if (!repo) throw new AppError(503, 'REPOSITORY_UNAVAILABLE', '存储不可用');
+    const body = z.object({ reason: z.string().trim().min(1).max(300).optional() }).parse(request.body ?? {});
+    const stop = await repo.engageTenantEmergencyStop(principal, { reason: body.reason });
+    // 在途任务全部停止：逐条取消活跃 run，回执如实列出——文档验收标准「在途任务全部停止且有回执」。
+    const runner = context.workflowRunner;
+    const active = (await runner?.listRuns?.(principal.tenantId, { limit: 200 })) ?? [];
+    const targets = active.filter((r) => ACTIVE.includes(r.status));
+    const cancelled: Array<{ runId: string; workflow: string; label: string }> = [];
+    const failedToCancel: Array<{ runId: string; workflow: string; label: string; error: string }> = [];
+    for (const run of targets) {
+      try {
+        await runner?.cancelRun?.(run.runId);
+        cancelled.push({ runId: run.runId, workflow: run.workflow, label: workflowLabel(run.workflow) });
+      } catch (err) {
+        failedToCancel.push({
+          runId: run.runId,
+          workflow: run.workflow,
+          label: workflowLabel(run.workflow),
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    await repo.appendAudit(principal, {
+      action: 'TENANT_EMERGENCY_STOP_ENGAGED',
+      entityType: 'tenant',
+      entityId: principal.tenantId,
+      after: { reason: body.reason ?? null, cancelledRuns: cancelled.length, failedToCancel: failedToCancel.length },
+    });
+    return {
+      engaged: true,
+      stop,
+      receipt: {
+        cancelledRuns: cancelled,
+        failedToCancel,
+        note:
+          failedToCancel.length === 0
+            ? `急停已生效：${cancelled.length} 个在途任务已全部取消；巡检与外发即刻阻断。`
+            : `急停已生效，但 ${failedToCancel.length} 个任务取消失败——请人工核查（详见 failedToCancel）。`,
+      },
+    };
+  });
+
+  app.delete('/api/v1/emergency-stop', { preHandler: requireRole(...adminRoles) }, async (request) => {
+    const principal = request.user;
+    const repo = context.repository;
+    if (!repo) throw new AppError(503, 'REPOSITORY_UNAVAILABLE', '存储不可用');
+    const before = await repo.getTenantEmergencyStop(principal);
+    await repo.liftTenantEmergencyStop(principal);
+    if (before) {
+      await repo.appendAudit(principal, {
+        action: 'TENANT_EMERGENCY_STOP_LIFTED',
+        entityType: 'tenant',
+        entityId: principal.tenantId,
+        after: { engagedAt: before.engagedAt, reason: before.reason },
+      });
+    }
+    return { engaged: false, wasEngaged: Boolean(before), message: before ? '急停已解除：巡检与外发恢复。' : '急停本就未生效，无需解除。' };
   });
 }

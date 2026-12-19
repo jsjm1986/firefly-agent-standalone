@@ -409,22 +409,27 @@ export async function registerAutopilotRoutes(app: FastifyInstance, context: Aut
     return { policy, workflowRunId, readiness };
   });
 
-  /** 一键切换「半自动 · 人工批示」与「全自动托管」，切全自动时强校验 5 项硬门槛与跨档案高危冲突。 */
+  /** 切换自治分级（L0 仅建议 / L1 草稿待审 / L2 白名单自动 / L3 全自动）。L3 强校验硬门槛+冲突扫描且须显式授权。 */
   app.post('/api/v1/companies/:companyId/autopilot/mode', { preHandler: admin }, async (request) => {
     const { companyId } = companyParams.parse(request.params);
     await requireCompany(request.user, companyId);
     const body = z
       .object({
-        mode: z.enum(['SUPERVISED_BATCH', 'FULL_AUTOPILOT']),
+        autonomyLevel: z.enum(['L0_ADVISORY', 'L1_DRAFT_REVIEW', 'L2_WHITELIST_AUTO', 'L3_FULL_AUTO']).optional(),
+        /** 旧二级模式输入读取兼容。 */
+        mode: z.enum(['SUPERVISED_BATCH', 'FULL_AUTOPILOT']).optional(),
+        authorizeFullAuto: z.boolean().optional(),
         enabled: z.boolean().optional(),
       })
       .parse(request.body ?? {});
+    const targetLevel = body.autonomyLevel ?? (body.mode === 'FULL_AUTOPILOT' ? 'L3_FULL_AUTO' : 'L1_DRAFT_REVIEW');
     const autonomyReadiness = await evaluateFullAutoReadiness(repo, request.user, companyId);
-    if (body.mode === 'FULL_AUTOPILOT' && !autonomyReadiness.eligibleForFullAuto) {
+    if (targetLevel === 'L3_FULL_AUTO' && !autonomyReadiness.eligibleForFullAuto) {
       throw new AppError(409, 'FULL_AUTO_NOT_READY', autonomyReadiness.headline, { autonomyReadiness });
     }
     const policy = await saveAutopilotPolicy(repo, request.user, companyId, {
-      mode: body.mode,
+      autonomyLevel: targetLevel,
+      ...(body.authorizeFullAuto === true ? { authorizeFullAuto: true } : {}),
       ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
     });
     let workflowRunId: string | null = null;
@@ -438,9 +443,13 @@ export async function registerAutopilotRoutes(app: FastifyInstance, context: Aut
     }
     const dashboard = await getAutopilotDashboard(repo, request.user, companyId);
     const message =
-      body.mode === 'FULL_AUTOPILOT'
-        ? '已切换为「全自动托管」：常规开发信与跟进将按买家工作时段自动发出；高意向询盘、正式报价与 VIP 客户仍保留人工拍板。'
-        : '已切换为「半自动 · 人工批示」：AI 后台自动找买家、收信分诊并拟好草稿，汇总到今日批示包等你一键确认后发出。';
+      targetLevel === 'L3_FULL_AUTO'
+        ? '已切换为「L3 全自动」：常规开发信与跟进将按买家工作时段自动发出；高意向询盘、正式报价与 VIP 客户仍保留人工拍板。'
+        : targetLevel === 'L2_WHITELIST_AUTO'
+          ? '已切换为「L2 白名单自动」：白名单国家内的常规动作自动执行，越界一律转人工批示。'
+          : targetLevel === 'L0_ADVISORY'
+            ? '已切换为「L0 仅建议」：托管照常巡检分析但不产出草稿与审批项，只在主对话汇报建议。'
+            : '已切换为「L1 草稿待审」：AI 后台自动找买家、收信分诊并拟好草稿，汇总到今日批示包等你一键确认后发出。';
     return { ok: true, policy, dashboard, autonomyReadiness, workflowRunId, message };
   });
 
