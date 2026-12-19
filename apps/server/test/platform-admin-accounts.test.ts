@@ -44,6 +44,53 @@ describe('平台账号管理（SaaS 运营面）', () => {
     await app.close();
   });
 
+  it('运营开户种子额度覆盖：显式 seedCents 优先于全局缺省，封顶防手滑', async () => {
+    const { app } = await createTestApp();
+    const operator = await registerUser(app, 'owner@example.com', '平台自营');
+
+    // 显式 $10 覆盖缺省 $50——批量试用开户的成本阀门
+    const provision = await app.inject({
+      method: 'POST',
+      url: '/api/v1/platform/tenants',
+      headers: auth(operator.token),
+      payload: { tenantName: '试用企业', displayName: '试用负责人', email: 'trial@example.com', password: 'passw0rd123', seedCents: 1000 },
+    });
+    expect(provision.statusCode).toBe(201);
+    const login = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      payload: { email: 'trial@example.com', password: 'passw0rd123' },
+    });
+    const billing = await app.inject({ method: 'GET', url: '/api/v1/billing', headers: auth(login.json().token) });
+    expect(billing.json().balance.cents).toBe(1000);
+
+    // 缺省仍走全局 $50
+    const provisionDefault = await app.inject({
+      method: 'POST',
+      url: '/api/v1/platform/tenants',
+      headers: auth(operator.token),
+      payload: { tenantName: '缺省企业', displayName: '缺省负责人', email: 'default@example.com', password: 'passw0rd123' },
+    });
+    expect(provisionDefault.statusCode).toBe(201);
+    const loginDefault = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      payload: { email: 'default@example.com', password: 'passw0rd123' },
+    });
+    const billingDefault = await app.inject({ method: 'GET', url: '/api/v1/billing', headers: auth(loginDefault.json().token) });
+    expect(billingDefault.json().balance.cents).toBe(5000);
+
+    // 超额封顶——十万分之一手滑不会变成一万美金
+    const overflow = await app.inject({
+      method: 'POST',
+      url: '/api/v1/platform/tenants',
+      headers: auth(operator.token),
+      payload: { tenantName: '超额企业', displayName: '某人', email: 'overflow@example.com', password: 'passw0rd123', seedCents: 99999999 },
+    });
+    expect(overflow.statusCode).toBe(400);
+    await app.close();
+  });
+
   it('扁平账号清单：跨租户聚合+租户名联查+搜索过滤+不含他租户业务内容', async () => {
     const { app } = await createTestApp();
     const operator = await registerUser(app, 'owner@example.com', '平台自营');

@@ -31,6 +31,8 @@ const provisionSchema = z.object({
   displayName: z.string().trim().min(1).max(60),
   email: z.string().trim().email('邮箱格式不正确'),
   password: z.string().min(10, '密码至少 10 位').max(128),
+  // 运营指定种子额度（分）：缺省走 env 全局默认——批量试用开户的成本阀门，上限封顶防手滑
+  seedCents: z.number().int().min(0).max(100000).optional(),
 });
 
 export async function registerPlatformAdminRoutes(
@@ -128,7 +130,7 @@ export async function registerPlatformAdminRoutes(
         email: body.email.toLowerCase(),
         passwordHash: await hashPassword(body.password),
       });
-      const seedCents = env.NEW_TENANT_CREDIT_CENTS;
+      const seedCents = body.seedCents ?? env.NEW_TENANT_CREDIT_CENTS;
       if (seedCents > 0 && metering) {
         await metering
           .adjustBalance(
