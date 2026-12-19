@@ -130,7 +130,10 @@ async function api(path, options = {}) {
 
 function composeProductClaim(p) {
   const name = p.name?.zh ?? p.name?.en ?? '未命名产品';
-  const parts = [`供应${name}`];
+  const en = p.name?.en;
+  // 英文名进事实：外贸场景 AI 用外文名起草触达，源数据人工编译优于机翻；与中文相同则免赘
+  const head = en && en !== name ? `供应${name}（${en}）` : `供应${name}`;
+  const parts = [head];
   const model = textValue(p.model);
   if (model && !/to-confirm/i.test(model) && model !== name) parts.push(`型号 ${model}`);
   const params = (p.parameters ?? [])
@@ -145,6 +148,12 @@ function composeProductClaim(p) {
   }
   // note 字段实证全为内部注解（specifications-to-confirm/spindle-bore-not-bar-capacity 等小写连字标记），
   // 非产品内容——仅当含大写或中文等自然语言特征才入事实（本数据集命中率为零，防御未来数据）。
+  // 别名进事实：询盘匹配的命中面——买家用的往往是别名而非正名；滤掉与正名重复的
+  // 别名 679 条中 665 条系正名/型号重复——只保留信息增量（非子串非全等的独立表述）
+  const aliases = (p.aliases ?? [])
+    .filter((a) => a && a !== name && a !== model && !name.includes(a) && !(model && model.includes(a)))
+    .slice(0, 3);
+  if (aliases.length) parts.push(`别名：${aliases.join('、')}`);
   const note = String(p.note ?? '').trim();
   if (note && /[A-Z\u4e00-\u9fff]/.test(note) && !/to-confirm|tbd|^n\/?a$/i.test(note)) parts.push(note.slice(0, 80));
   return { text: parts.join('；').slice(0, 480), product: name.slice(0, 120) };

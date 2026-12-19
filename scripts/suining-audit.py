@@ -63,7 +63,9 @@ def has_cjk_or_upper(s):
 def compose_product_claim(p, param_labels):
     """产品事实文本的独立重推导——与管道 composeProductClaim 同规格但零代码共享。"""
     name = (p.get('name') or {}).get('zh') or (p.get('name') or {}).get('en') or '未命名产品'
-    parts = ['供应' + name]
+    en = (p.get('name') or {}).get('en')
+    head = '供应' + name + '（' + en + '）' if en and en != name else '供应' + name
+    parts = [head]
     model = text_value(p.get('model'))
     if model and not re.search(r'to-confirm', model, re.I) and model != name:
         parts.append('型号 ' + model)
@@ -79,6 +81,9 @@ def compose_product_claim(p, param_labels):
     params = params[:8]
     if params:
         parts.append('，'.join(f'{k}:{v}' for k, v in params))
+    aliases = [a for a in (p.get('aliases') or []) if a and a != name and a != model and a not in name and (not model or a not in model)][:3]
+    if aliases:
+        parts.append('别名：' + '、'.join(aliases))
     note = str(p.get('note') or '').strip()
     if note and has_cjk_or_upper(note) and not re.search(r'to-confirm|tbd|^n/?a$', note, re.I):
         parts.append(note[:80])
