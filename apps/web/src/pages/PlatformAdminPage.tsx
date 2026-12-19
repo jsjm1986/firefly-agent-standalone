@@ -1,0 +1,351 @@
+/**
+ * 平台运营后台（/platform-admin）：跨租户账号管理。
+ *
+ * 安全语义（与服务端名册闸同构）：
+ * - 仅 PLATFORM_OPERATOR_EMAILS 名册内账号可用；非名册访问时服务端 403，页面诚实呈现拒绝态；
+ * - 只暴露元数据与计数——业务内容（邮件/对话明文）按设计永不进本页；
+ * - 停用=认证吊销（30s 窗口内）+ 登录拒绝 + 托管轮次停发；在飞工作流自然完结。
+ */
+import { useCallback, useEffect, useState } from 'react';
+import { App, Drawer, Input, Modal } from 'antd';
+import { apiRequest } from '../api/client';
+import { formatFullTime } from '../utils/time';
+import { ROLE_ZH } from '../utils/zh';
+
+type TenantRow = {
+  id: string;
+  name: string;
+  slug: string;
+  createdAt: string;
+  status: string;
+  statusNote: string | null;
+  userCount: number;
+  companyCount: number;
+  balanceCents: number;
+  spentCents: number;
+  lastActiveAt: string | null;
+};
+
+type TenantDetail = {
+  tenant: TenantRow;
+  members: Array<{
+    id: string;
+    email: string;
+    displayName: string;
+    role: string;
+    status: string;
+    createdAt: string;
+    lastLoginAt: string | null;
+  }>;
+  companies: Array<{ id: string; name: string; createdAt: string; customerCount: number }>;
+  usageByCapability: Array<{ capability: string; totalTokens: number; costCents: number }>;
+};
+
+const cents = (v: number) => '$' + (v / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const time = (v: string | null) => (v ? formatFullTime(v) : '—');
+
+function StatusTag({ status }: { status: string }) {
+  return status === 'ACTIVE' ? <span className="tag tag-green">在用</span> : <span className="tag tag-red">已停用</span>;
+}
+
+export default function PlatformAdminPage() {
+  const { message } = App.useApp();
+  const [rows, setRows] = useState<TenantRow[]>([]);
+  const [state, setState] = useState<'loading' | 'ready' | 'denied' | 'error'>('loading');
+  const [errorText, setErrorText] = useState('');
+  const [detail, setDetail] = useState<TenantDetail | null>(null);
+  const [detailBusy, setDetailBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const payload = await apiRequest<{ tenants: TenantRow[] }>('/platform/tenants');
+      setRows(payload.tenants);
+      setState('ready');
+    } catch (cause) {
+      const text = cause instanceof Error ? cause.message : '加载失败';
+      setErrorText(text);
+      setState(text.includes('平台操作员') || text.includes('PLATFORM') ? 'denied' : 'error');
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const openDetail = async (tenantId: string) => {
+    setDetailBusy(true);
+    try {
+      setDetail(await apiRequest<TenantDetail>('/platform/tenants/' + tenantId));
+    } catch (cause) {
+      message.error(cause instanceof Error ? cause.message : '租户详情加载失败');
+    } finally {
+      setDetailBusy(false);
+    }
+  };
+
+  const flipTenant = (tenant: TenantRow, next: 'ACTIVE' | 'DISABLED') => {
+    let note = '';
+    Modal.confirm({
+      title: (next === 'DISABLED' ? '停用租户 ' : '恢复租户 ') + tenant.name,
+      content: (
+        <div className="space-y-2 pt-2">
+          <p className="text-[13px] text-slate-600">
+            {next === 'DISABLED'
+              ? '停用后该租户全部成员将在 30 秒内被吊销会话并拒绝登录，托管轮次停发；在飞任务自然完结。数据不删除，可随时恢复。'
+              : '恢复后成员可重新登录，托管需在企业内重新开启。'}
+          </p>
+          <Input.TextArea rows={2} placeholder="操作原因（落审计备查）" onChange={(e) => (note = e.target.value)} />
+        </div>
+      ),
+      okText: next === 'DISABLED' ? '确认停用' : '确认恢复',
+      okButtonProps: next === 'DISABLED' ? { danger: true } : {},
+      cancelText: '取消',
+      onOk: async () => {
+        await apiRequest('/platform/tenants/' + tenant.id + '/status', { method: 'POST', body: { status: next, note: note || undefined } });
+        message.success(next === 'DISABLED' ? '租户已停用，认证吊销即刻生效' : '租户已恢复');
+        setDetail(null);
+        void load();
+      },
+    });
+  };
+
+  const flipUser = async (member: TenantDetail['members'][number], next: 'ACTIVE' | 'DISABLED') => {
+    try {
+      await apiRequest('/platform/users/' + member.id + '/status', { method: 'POST', body: { status: next } });
+      message.success(next === 'DISABLED' ? '成员已停用' : '成员已恢复');
+      if (detail) await openDetail(detail.tenant.id);
+      void load();
+    } catch (cause) {
+      message.error(cause instanceof Error ? cause.message : '操作失败');
+    }
+  };
+
+  if (state === 'loading')
+    return (
+      <div className="context-skeleton page-skeleton">
+        <span />
+        <span />
+      </div>
+    );
+  if (state === 'denied')
+    return (
+      <main className="boot-screen">
+        <section className="boot-inner">
+          <h2>平台运营后台</h2>
+          <p>仅平台操作员可达。当前账号不在 PLATFORM_OPERATOR_EMAILS 名册内。</p>
+        </section>
+      </main>
+    );
+  if (state === 'error')
+    return (
+      <main className="boot-screen">
+        <section className="boot-inner">
+          <h2>平台运营后台</h2>
+          <p role="alert">{errorText}</p>
+          <button className="rg-btn" onClick={() => void load()}>
+            重试
+          </button>
+        </section>
+      </main>
+    );
+
+  return (
+    <div className="platform-admin">
+      <header className="pa-head">
+        <div>
+          <h1>平台运营后台</h1>
+          <p className="pa-sub">跨租户账号管理 · 仅元数据与计数，业务内容按设计不进本台</p>
+        </div>
+        <span className="pa-count num">{rows.length} 个租户</span>
+      </header>
+
+      <div className="rg-table-wrap" role="region" aria-label="租户清单">
+        <table className="rg-table">
+          <thead>
+            <tr>
+              <th>租户</th>
+              <th>状态</th>
+              <th className="num">成员</th>
+              <th className="num">企业</th>
+              <th className="num">余额</th>
+              <th className="num">累计消耗</th>
+              <th>最后活跃</th>
+              <th>注册时间</th>
+              <th className="text-right">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr key={row.id}>
+                <td>
+                  <button className="buyer-link font-semibold text-left" onClick={() => void openDetail(row.id)}>
+                    {row.name}
+                  </button>
+                  <div className="text-[11.5px] text-slate-400 num">{row.slug}</div>
+                </td>
+                <td>
+                  <StatusTag status={row.status} />
+                  {row.statusNote ? (
+                    <div className="text-[11px] text-slate-400 mt-0.5 max-w-[160px] truncate" title={row.statusNote}>
+                      {row.statusNote}
+                    </div>
+                  ) : null}
+                </td>
+                <td className="num">{row.userCount}</td>
+                <td className="num">{row.companyCount}</td>
+                <td className="num">{cents(row.balanceCents)}</td>
+                <td className="num">{cents(row.spentCents)}</td>
+                <td className="num text-[12px]">{time(row.lastActiveAt)}</td>
+                <td className="num text-[12px]">{time(row.createdAt)}</td>
+                <td className="text-right whitespace-nowrap">
+                  <div className="flex justify-end gap-1.5">
+                    <button className="btn-outline text-[12px] py-1 px-2.5" onClick={() => void openDetail(row.id)}>
+                      详情
+                    </button>
+                    {row.status === 'ACTIVE' ? (
+                      <button className="btn-outline text-[12px] py-1 px-2.5 text-red-600" onClick={() => flipTenant(row, 'DISABLED')}>
+                        停用
+                      </button>
+                    ) : (
+                      <button className="btn-primary text-[12px] py-1 px-2.5" onClick={() => flipTenant(row, 'ACTIVE')}>
+                        恢复
+                      </button>
+                    )}
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <Drawer
+        open={Boolean(detail) || detailBusy}
+        onClose={() => setDetail(null)}
+        width={760}
+        title={detail ? detail.tenant.name + ' · 租户详情' : '载入中…'}
+      >
+        {detail ? (
+          <div className="space-y-5">
+            <section className="panel p-4">
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <div className="flex items-center gap-2">
+                  <StatusTag status={detail.tenant.status} />
+                  <span className="text-[12px] text-slate-500">
+                    余额 <b className="num">{cents(detail.tenant.balanceCents)}</b> · 累计消耗{' '}
+                    <b className="num">{cents(detail.tenant.spentCents)}</b>
+                  </span>
+                </div>
+                {detail.tenant.status === 'ACTIVE' ? (
+                  <button
+                    className="btn-outline text-[12px] py-1 px-2.5 text-red-600"
+                    onClick={() => flipTenant(detail.tenant, 'DISABLED')}
+                  >
+                    停用租户
+                  </button>
+                ) : (
+                  <button className="btn-primary text-[12px] py-1 px-2.5" onClick={() => flipTenant(detail.tenant, 'ACTIVE')}>
+                    恢复租户
+                  </button>
+                )}
+              </div>
+              {detail.tenant.statusNote ? <p className="text-[12px] text-slate-500 mt-2">状态备注：{detail.tenant.statusNote}</p> : null}
+            </section>
+
+            <section>
+              <h3 className="font-bold mb-2">成员（{detail.members.length}）</h3>
+              <div className="rg-table-wrap">
+                <table className="rg-table">
+                  <thead>
+                    <tr>
+                      <th>成员</th>
+                      <th>角色</th>
+                      <th>状态</th>
+                      <th>最后登录</th>
+                      <th className="text-right">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {detail.members.map((member) => (
+                      <tr key={member.id}>
+                        <td className="max-w-[200px]">
+                          <div className="font-semibold">{member.displayName}</div>
+                          <div className="text-[11.5px] text-slate-400 break-all">{member.email}</div>
+                        </td>
+                        <td>{ROLE_ZH[member.role] ?? member.role}</td>
+                        <td>
+                          <StatusTag status={member.status} />
+                        </td>
+                        <td className="num text-[12px]">{time(member.lastLoginAt)}</td>
+                        <td className="text-right">
+                          {member.status === 'ACTIVE' ? (
+                            <button
+                              className="btn-outline text-[12px] py-0.5 px-2 text-red-600"
+                              onClick={() => void flipUser(member, 'DISABLED')}
+                            >
+                              停用
+                            </button>
+                          ) : (
+                            <button className="btn-outline text-[12px] py-0.5 px-2" onClick={() => void flipUser(member, 'ACTIVE')}>
+                              恢复
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <section>
+              <h3 className="font-bold mb-2">企业（{detail.companies.length}）</h3>
+              {detail.companies.length ? (
+                <ul className="space-y-1.5">
+                  {detail.companies.map((company) => (
+                    <li key={company.id} className="panel px-3 py-2 flex justify-between items-center gap-3">
+                      <span className="font-semibold text-[13px] min-w-0 truncate">{company.name}</span>
+                      <span className="text-[12px] text-slate-500 num shrink-0">
+                        客户 {company.customerCount} · 注册 {time(company.createdAt)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-[12.5px] text-slate-400">尚未建立企业</p>
+              )}
+            </section>
+
+            <section>
+              <h3 className="font-bold mb-2">AI 用量按能力分布</h3>
+              {detail.usageByCapability.length ? (
+                <div className="rg-table-wrap">
+                  <table className="rg-table">
+                    <thead>
+                      <tr>
+                        <th>能力</th>
+                        <th className="num">tokens</th>
+                        <th className="num">成本</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {detail.usageByCapability.map((row) => (
+                        <tr key={row.capability}>
+                          <td>{row.capability}</td>
+                          <td className="num">{row.totalTokens.toLocaleString()}</td>
+                          <td className="num">{cents(row.costCents)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <p className="text-[12.5px] text-slate-400">尚无计量消耗</p>
+              )}
+            </section>
+          </div>
+        ) : null}
+      </Drawer>
+    </div>
+  );
+}

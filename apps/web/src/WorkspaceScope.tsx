@@ -3,7 +3,12 @@ import { Link, useLocation } from 'react-router-dom';
 import { apiRequest } from './api/client';
 
 type ResearchTask = { key: string; company: string; text: string; created: number };
-type Scope = { research?: MutableRefObject<ResearchTask | null>; companies: { id: string; name: string }[]; role: string };
+type Scope = {
+  research?: MutableRefObject<ResearchTask | null>;
+  companies: { id: string; name: string }[];
+  role: string;
+  platformOperator?: boolean;
+};
 const Workspace = createContext<Scope>({ companies: [], role: '' });
 export const useWorkspace = () => useContext(Workspace);
 export function quotationUrl(companyId: string, versionId = '', extra: Record<string, string> = {}) {
@@ -50,7 +55,7 @@ export function WorkspaceScope({ children }: { children: ReactNode }) {
         {error && <button onClick={() => location.reload()}>重新加载</button>}
       </main>
     );
-  const unscoped = !id && scope.companies.length > 1 && !['/', '/settings'].includes(pathname);
+  const unscoped = !id && scope.companies.length > 1 && !['/', '/settings', '/platform-admin'].includes(pathname);
   if (unscoped)
     return (
       <main className="boot-screen">

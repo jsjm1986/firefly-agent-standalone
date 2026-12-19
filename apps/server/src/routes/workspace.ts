@@ -134,10 +134,17 @@ export async function registerWorkspaceRoutes(
   const repository = context.repository;
   registerWorkbench(app, repository, context.chatProvider);
 
-  app.get('/api/v1/workspace/companies', { preHandler: authenticate }, async (request) => ({
-    role: request.user.role,
-    companies: (await repository.listCompanies(request.user)).map((c) => ({ id: c.id, name: c.displayName || c.legalName })),
-  }));
+  app.get('/api/v1/workspace/companies', { preHandler: authenticate }, async (request) => {
+    // 平台操作员名册投影：前端据此露出平台后台入口（闸本体在服务端，此为呈现提示）。
+    const operators = context.env.PLATFORM_OPERATOR_EMAILS.split(',')
+      .map((e) => e.trim().toLowerCase())
+      .filter(Boolean);
+    return {
+      role: request.user.role,
+      platformOperator: operators.includes(request.user.email.toLowerCase()),
+      companies: (await repository.listCompanies(request.user)).map((c) => ({ id: c.id, name: c.displayName || c.legalName })),
+    };
+  });
 
   app.get('/api/v1/workspace/brief', { preHandler: authenticate }, async (request) => {
     const input = z.object({ companyId: z.string().uuid().optional() }).parse(request.query ?? {});

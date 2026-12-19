@@ -85,6 +85,7 @@ import { createServerTools, type ServerToolContext } from './tools/index.js';
 import { WorkflowCompletionUiBinder } from './tools/workflow-completion.js';
 import { cancelDeferredWorkflow, resolveDeferredWorkflow } from './tools/deferred.js';
 import { registerAuthRoutes } from './auth/routes.js';
+import { injectAccountStatusLookup } from './auth/index.js';
 import { registerAuditRoutes } from './routes/audit.js';
 import { registerThreadRoutes } from './routes/threads.js';
 import { registerWorkspaceRoutes } from './routes/workspace.js';
@@ -96,6 +97,7 @@ import { registerTaskRoutes } from './routes/tasks.js';
 import { registerSocialRoutes } from './routes/social.js';
 import { scanDueSocialPosts } from './social/publish-chain.js';
 import { registerSystemHealthRoutes } from './routes/system-health.js';
+import { registerPlatformAdminRoutes } from './routes/platform-admin.js';
 import { registerWhatsApp } from './routes/whatsapp-cloud.js';
 import { registerIntegrationRoutes } from './routes/integrations.js';
 import { registerMarketRoutes } from './routes/market.js';
@@ -930,6 +932,8 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
   }) as unknown as BuiltServer;
   // 私有案例租户凭证约束所需环境（authenticate 读取）。
   app.fireflyEnv = env;
+  // 平台吊销热路径：停用租户/成员后已签发 JWT 在 30s 缓存窗口内失效。
+  injectAccountStatusLookup((userId) => repository.getAuthAccountStatus(userId));
   app.repository = repository;
   app.workflowRunner = workflowRunner;
   app.runtime = runtime;
@@ -1046,6 +1050,7 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
   await registerOperationRoutes(app, { env, repository });
   await registerTaskRoutes(app, { workflowRunner, repository });
   await registerSocialRoutes(app, { env, repository, ...(options.fetchFn ? { fetcher: options.fetchFn as never } : {}) });
+  await registerPlatformAdminRoutes(app, { env, repository });
   await registerSystemHealthRoutes(app, {
     env,
     repository,
@@ -1208,7 +1213,7 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
     try {
       // 守护仅在 PG 模式有意义（内存模式仅供测试直调 scanDueSocialPosts）。
       if (!pool) return;
-      const rows = await pool.query<{ id: string }>('SELECT id FROM tenants');
+      const rows = await pool.query<{ id: string }>("SELECT id FROM tenants WHERE COALESCE(status,'ACTIVE')='ACTIVE'");
       const tenantIds = rows.rows.map((row) => row.id);
       if (!tenantIds.length) return;
       const res = await scanDueSocialPosts(

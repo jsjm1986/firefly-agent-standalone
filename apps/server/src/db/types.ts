@@ -32,6 +32,41 @@ export type Tenant = {
   name: string;
   slug: string;
   createdAt: string;
+  /** 平台生命周期：ACTIVE 正常 / DISABLED 停用（全租户登录与 API 拒绝）。老行缺省 ACTIVE。 */
+  status?: string;
+  statusNote?: string | null;
+  statusChangedAt?: string | null;
+};
+
+/** 平台运营后台的租户清单行——跨租户聚合，仅元数据与计数，永不携带业务内容。 */
+export type PlatformTenantSummary = {
+  id: string;
+  name: string;
+  slug: string;
+  createdAt: string;
+  status: string;
+  statusNote: string | null;
+  statusChangedAt: string | null;
+  userCount: number;
+  companyCount: number;
+  balanceCents: number;
+  spentCents: number;
+  lastActiveAt: string | null;
+};
+
+export type PlatformTenantDetail = {
+  tenant: PlatformTenantSummary;
+  members: Array<{
+    id: string;
+    email: string;
+    displayName: string;
+    role: Role;
+    status: string;
+    createdAt: string;
+    lastLoginAt: string | null;
+  }>;
+  companies: Array<{ id: string; name: string; createdAt: string; customerCount: number }>;
+  usageByCapability: Array<{ capability: string; totalTokens: number; costCents: number }>;
 };
 
 export type TenantMember = {
@@ -1409,6 +1444,16 @@ export interface Repository {
   findAuthIdentity(email: string): Promise<AuthIdentity | null>;
   getTenant(principal: Principal): Promise<Tenant | null>;
   listTenantMembers(principal: Principal): Promise<TenantMember[]>;
+
+  // ---- 平台运营后台（跨租户，路由层名册闸把守；仓储不做租户过滤）----
+  platformListTenants(): Promise<PlatformTenantSummary[]>;
+  platformGetTenantDetail(tenantId: string): Promise<PlatformTenantDetail | null>;
+  platformSetTenantStatus(tenantId: string, status: 'ACTIVE' | 'DISABLED', note?: string): Promise<void>;
+  platformSetUserStatus(userId: string, status: 'ACTIVE' | 'DISABLED', note?: string): Promise<void>;
+  /** 认证热路径：一次取回用户+租户状态（吊销判定）。用户不存在时返回 null。 */
+  getAuthAccountStatus(userId: string): Promise<{ userStatus: string; tenantId: string; tenantStatus: string } | null>;
+  /** 登录成功打点（失败静默——绝不因打点阻塞登录）。 */
+  touchLastLogin(userId: string): Promise<void>;
   createInvitation(principal: Principal, input: CreateInvitationInput): Promise<TenantInvitation>;
   findInvitationByTokenHash(tokenHash: string): Promise<TenantInvitation | null>;
   acceptInvitation(input: AcceptInvitationInput): Promise<{ principal: Principal; member: TenantMember }>;

@@ -16,6 +16,8 @@ import { AppError, notFound } from '@firefly/shared';
 import { addMemory, attachContactSources, contactsToCollect, domainKey, intakeRows, withOrigin } from './customer-intake.js';
 import { inheritedReview, normalizedFactText, sameFactSlot } from './profile-facts.js';
 import type {
+  PlatformTenantDetail,
+  PlatformTenantSummary,
   AcceptInvitationInput,
   AppendAuditInput,
   AuditEvent,
@@ -289,6 +291,84 @@ export class MemoryRepository implements Repository {
     return [...this.members.values()]
       .filter((x) => x.tenantId === principal.tenantId)
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  // ---- 平台运营后台（跨租户视图；内存实现无计量数据时按零值诚实呈现）----
+
+  private lastLogins = new Map<string, string>();
+
+  async platformListTenants(): Promise<PlatformTenantSummary[]> {
+    return [...this.tenants.values()]
+      .map((tenant) => {
+        const members = [...this.members.values()].filter((x) => x.tenantId === tenant.id);
+        const loginTimes = members.map((m) => this.lastLogins.get(m.id)).filter((x): x is string => Boolean(x));
+        return {
+          id: tenant.id,
+          name: tenant.name,
+          slug: tenant.slug,
+          createdAt: tenant.createdAt,
+          status: tenant.status ?? 'ACTIVE',
+          statusNote: tenant.statusNote ?? null,
+          statusChangedAt: tenant.statusChangedAt ?? null,
+          userCount: members.length,
+          companyCount: [...this.companies.values()].filter((x) => x.tenantId === tenant.id).length,
+          balanceCents: 0,
+          spentCents: 0,
+          lastActiveAt: loginTimes.sort().at(-1) ?? null,
+        };
+      })
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  async platformGetTenantDetail(tenantId: string): Promise<PlatformTenantDetail | null> {
+    const summaries = await this.platformListTenants();
+    const tenant = summaries.find((x) => x.id === tenantId);
+    if (!tenant) return null;
+    const members = [...this.members.values()]
+      .filter((x) => x.tenantId === tenantId)
+      .map((x) => ({
+        id: x.id,
+        email: x.email,
+        displayName: x.displayName,
+        role: x.role,
+        status: x.status,
+        createdAt: x.createdAt,
+        lastLoginAt: this.lastLogins.get(x.id) ?? null,
+      }));
+    return {
+      tenant,
+      members,
+      companies: [...this.companies.values()]
+        .filter((x) => x.tenantId === tenantId)
+        .map((x) => ({ id: x.id, name: x.displayName || x.legalName, createdAt: x.createdAt, customerCount: 0 })),
+      usageByCapability: [],
+    };
+  }
+
+  async platformSetTenantStatus(tenantId: string, status: 'ACTIVE' | 'DISABLED', note?: string): Promise<void> {
+    const tenant = this.tenants.get(tenantId);
+    if (!tenant) return;
+    this.tenants.set(tenantId, { ...tenant, status, statusNote: note ?? null, statusChangedAt: now() });
+  }
+
+  async platformSetUserStatus(userId: string, status: 'ACTIVE' | 'DISABLED', _note?: string): Promise<void> {
+    const member = this.members.get(userId);
+    if (!member) return;
+    this.members.set(userId, { ...member, status });
+    for (const [email, identity] of this.identities.entries()) {
+      if (identity.userId === userId) this.identities.set(email, { ...identity, status });
+    }
+  }
+
+  async getAuthAccountStatus(userId: string): Promise<{ userStatus: string; tenantId: string; tenantStatus: string } | null> {
+    const member = this.members.get(userId);
+    if (!member) return null;
+    const tenant = this.tenants.get(member.tenantId);
+    return { userStatus: member.status, tenantId: member.tenantId, tenantStatus: tenant?.status ?? 'ACTIVE' };
+  }
+
+  async touchLastLogin(userId: string): Promise<void> {
+    this.lastLogins.set(userId, now());
   }
 
   async createInvitation(principal: Principal, input: CreateInvitationInput): Promise<TenantInvitation> {

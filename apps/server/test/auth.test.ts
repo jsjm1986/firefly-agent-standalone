@@ -72,7 +72,10 @@ describe('鉴权', () => {
     await second.app.close();
   });
 
-  it('成员被禁用（status 非 ACTIVE）→ 401 SESSION_PRINCIPAL_NOT_FOUND', async () => {
+  it('成员被禁用（status 非 ACTIVE）→ 401 认证边界吊销（账号已停用）', async () => {
+    // 语义分层（平台吊销链引入后）：行政停用是刻意的吊销动作，在 authenticate 热路径
+    // 即被拦截（全端点生效，不止 /me）；SESSION_PRINCIPAL_NOT_FOUND 保留给身份数据
+    // 腐败/缺失（stale token、成员行不存在）的异常态——两者都是 401 但信号不同。
     const { app, repository } = await createTestApp();
     const session = await registerUser(app);
     // 白盒禁用成员（memory repository 公开 members 表）。
@@ -81,7 +84,7 @@ describe('鉴权', () => {
     repository.members.set(session.principal.userId, { ...member!, status: 'DISABLED' });
     const response = await app.inject({ method: 'GET', url: '/api/v1/me', headers: auth(session.token) });
     expect(response.statusCode).toBe(401);
-    expect(response.json().error.code).toBe('SESSION_PRINCIPAL_NOT_FOUND');
+    expect(response.json().error.message).toContain('停用');
     await app.close();
   });
 

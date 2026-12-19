@@ -1,6 +1,18 @@
 import { useState, useEffect, useMemo, useRef, useCallback, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Cpu, Radar, Users, MessagesSquare, FileSpreadsheet, Building2, SlidersHorizontal, Menu, X, Share2 } from 'lucide-react';
+import {
+  ShieldCheck,
+  Cpu,
+  Radar,
+  Users,
+  MessagesSquare,
+  FileSpreadsheet,
+  Building2,
+  SlidersHorizontal,
+  Menu,
+  X,
+  Share2,
+} from 'lucide-react';
 import type { AutopilotDashboard } from '@firefly/shared';
 import { AUTONOMY_LEVEL_ZH, resolveAutonomyLevel } from '@firefly/shared';
 import { apiRequest } from '../api/client';
@@ -35,7 +47,7 @@ const aliases: Record<string, string> = {
   'email-settings': '/hosting',
 };
 export function Workbench({ children }: { children: ReactNode }) {
-  const { companies, role, research } = useWorkspace();
+  const { platformOperator, companies, role, research } = useWorkspace();
   const { pathname, search } = useLocation();
   const params = new URLSearchParams(search);
   const company =
@@ -204,6 +216,16 @@ export function Workbench({ children }: { children: ReactNode }) {
           </div>
         ))}
       </nav>
+      {platformOperator && (
+        <button
+          className="mx-2.5 mb-2 px-3 py-2 rounded-md border border-dashed border-slate-300 text-[12px] text-slate-500 hover:border-[var(--accent)] hover:text-[var(--accent)] flex items-center gap-2"
+          onClick={() => go('/platform-admin')}
+          title="跨租户账号管理（仅平台操作员可见）"
+        >
+          <ShieldCheck className="w-3.5 h-3.5" />
+          平台运营后台
+        </button>
+      )}
       <button
         className="p-3 border-t border-slate-200 bg-slate-50/70 hover:bg-[var(--accent-faint)]/60 flex items-center gap-2.5 text-left"
         onClick={() => go('/knowledge')}

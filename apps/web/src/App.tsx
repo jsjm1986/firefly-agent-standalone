@@ -58,6 +58,7 @@ const IntegrationsPage = lazyWithRecovery(() =>
   import('./pages/IntegrationsPage').then((module) => ({ default: module.IntegrationsPage })),
 );
 const SettingsPage = lazyWithRecovery(() => import('./pages/SettingsPage').then((module) => ({ default: module.SettingsPage })));
+const PlatformAdminPage = lazyWithRecovery(() => import('./pages/PlatformAdminPage'));
 const LibraryPage = lazyWithRecovery(() => import('./pages/LibraryPage').then((module) => ({ default: module.LibraryPage })));
 const EmailSettingsPage = lazyWithRecovery(() =>
   import('./pages/EmailSettingsPage').then((module) => ({ default: module.EmailSettingsPage })),
@@ -242,6 +243,8 @@ export default function App({ onLogout }: { onLogout: () => void }) {
                     <Route path="content" element={<ContentPage />} />
                     <Route path="assessment" element={<TradeAssessmentPage />} />
                     <Route path="settings" element={<SettingsPage />} />
+                    {/* /platform-admin 平台运营后台：跨租户账号管理，名册外 403。 */}
+                    <Route path="platform-admin" element={<PlatformAdminPage />} />
                     {/* /quotation 已并入 /trade 频道：构建器与版本详情统一在单证频道内打开。 */}
                     <Route path="quotation" element={<QuotationRedirect />} />
                     <Route path="quotation/:id" element={<QuotationRedirect />} />

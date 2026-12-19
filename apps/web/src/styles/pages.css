@@ -4506,3 +4506,45 @@
   color: var(--muted);
   white-space: nowrap;
 }
+
+/* 平台运营后台——跨租户管理台，单证室骨架延伸 */
+.platform-admin {
+  max-width: 1480px;
+  margin: 0 auto;
+  padding: 20px 24px 40px;
+}
+.pa-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.pa-head h1 {
+  font-size: 19px;
+  font-weight: 700;
+  color: var(--ink);
+  margin: 0;
+}
+.pa-sub {
+  font-size: 12.5px;
+  color: var(--muted);
+  margin: 4px 0 0;
+}
+.pa-count {
+  font-size: 12.5px;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 4px 10px;
+  background: #fff;
+}
+/* 平台后台抽屉内表格密度修正 */
+.ant-drawer .rg-table td {
+  vertical-align: top;
+}
+.ant-drawer .rg-table .btn-outline,
+.ant-drawer .rg-table .btn-primary {
+  white-space: nowrap;
+}

@@ -125,6 +125,12 @@ export async function registerAuthRoutes(app: FastifyInstance, context: AuthRout
     if (!identity || identity.status !== 'ACTIVE' || !(await verifyPassword(body.password, identity.passwordHash))) {
       throw new AppError(401, 'INVALID_CREDENTIALS', '账号或密码不正确');
     }
+    // 平台吊销闸：租户被停用即全租户拒登（成员停用已由 identity.status 拦截）。
+    const account = await context.repository.getAuthAccountStatus(identity.userId).catch(() => null);
+    if (account && (account.userStatus !== 'ACTIVE' || account.tenantStatus !== 'ACTIVE')) {
+      throw new AppError(403, 'ACCOUNT_DISABLED', '账号已停用，请联系平台运营方');
+    }
+    void context.repository.touchLastLogin(identity.userId);
     const principal = { tenantId: identity.tenantId, userId: identity.userId, email: identity.email, role: identity.role };
     return {
       token: app.jwt.sign({ ...principal, credentialSession: true }, { expiresIn: '12h' }),
@@ -185,7 +191,12 @@ export async function registerAuthRoutes(app: FastifyInstance, context: AuthRout
       (item) => item.id === request.user.userId && item.status === 'ACTIVE',
     );
     if (!tenant || !member) throw new AppError(401, 'SESSION_PRINCIPAL_NOT_FOUND', '登录身份已失效，请重新登录');
-    return { principal: request.user, tenant, member };
+    // 平台操作员名册投影：前端据此决定是否露出平台后台入口（闸本体在服务端，此为纯呈现提示）。
+    const operators = context.env.PLATFORM_OPERATOR_EMAILS.split(',')
+      .map((e) => e.trim().toLowerCase())
+      .filter(Boolean);
+    const platformOperator = operators.includes(request.user.email.toLowerCase());
+    return { principal: request.user, tenant, member, platformOperator };
   });
 }
 

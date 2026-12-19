@@ -80,6 +80,8 @@ import {
   type PgRow,
 } from './row-mappers.js';
 import type {
+  PlatformTenantDetail,
+  PlatformTenantSummary,
   AcceptInvitationInput,
   AppendAuditInput,
   AuditEvent,
@@ -417,6 +419,124 @@ export class PostgresRepository implements Repository {
       const result = await client.query('SELECT * FROM users WHERE tenant_id=$1 ORDER BY created_at', [principal.tenantId]);
       return result.rows.map(mapTenantMember);
     });
+  }
+
+  // ---- 平台运营后台（跨租户直查，不进行 tenantTx——调用方是平台名册操作员，路由层把守）----
+
+  async platformListTenants(): Promise<PlatformTenantSummary[]> {
+    const result = await this.pool.query(
+      `SELECT t.id, t.name, t.slug, t.created_at, t.status, t.status_note, t.status_changed_at,
+              (SELECT count(*) FROM users u WHERE u.tenant_id=t.id) AS user_count,
+              (SELECT count(*) FROM companies c WHERE c.tenant_id=t.id) AS company_count,
+              COALESCE((SELECT balance_cents FROM tenant_balances b WHERE b.tenant_id=t.id),0) AS balance_cents,
+              COALESCE((SELECT sum(cost_cents) FROM metering_events m WHERE m.tenant_id=t.id),0) AS spent_cents,
+              (SELECT max(ai.last_login_at) FROM auth_identities ai WHERE ai.tenant_id=t.id) AS last_login_at,
+              (SELECT max(ae.created_at) FROM audit_events ae WHERE ae.tenant_id=t.id) AS last_audit_at
+       FROM tenants t ORDER BY t.created_at DESC`,
+    );
+    return result.rows.map((row) => {
+      const loginAt = row.last_login_at ? iso(row.last_login_at) : null;
+      const auditAt = row.last_audit_at ? iso(row.last_audit_at) : null;
+      return {
+        id: String(row.id),
+        name: String(row.name),
+        slug: String(row.slug),
+        createdAt: iso(row.created_at),
+        status: String(row.status ?? 'ACTIVE'),
+        statusNote: row.status_note == null ? null : String(row.status_note),
+        statusChangedAt: row.status_changed_at ? iso(row.status_changed_at) : null,
+        userCount: Number(row.user_count),
+        companyCount: Number(row.company_count),
+        balanceCents: Number(row.balance_cents),
+        spentCents: Number(row.spent_cents),
+        lastActiveAt: [loginAt, auditAt].filter(Boolean).sort().at(-1) ?? null,
+      };
+    });
+  }
+
+  async platformGetTenantDetail(tenantId: string): Promise<PlatformTenantDetail | null> {
+    const summaries = await this.platformListTenants();
+    const tenant = summaries.find((row) => row.id === tenantId) ?? null;
+    if (!tenant) return null;
+    const [members, companies, usage] = await Promise.all([
+      this.pool.query(
+        `SELECT u.id, u.email, u.display_name, u.role, u.status, u.created_at,
+                (SELECT max(ai.last_login_at) FROM auth_identities ai WHERE ai.user_id=u.id) AS last_login_at
+         FROM users u WHERE u.tenant_id=$1 ORDER BY u.created_at`,
+        [tenantId],
+      ),
+      this.pool.query(
+        `SELECT c.id, c.display_name, c.legal_name, c.created_at,
+                (SELECT count(*) FROM customer_records r WHERE r.company_id=c.id) AS customer_count
+         FROM companies c WHERE c.tenant_id=$1 ORDER BY c.created_at`,
+        [tenantId],
+      ),
+      this.pool.query(
+        `SELECT capability, sum(total_tokens) AS total_tokens, sum(cost_cents) AS cost_cents
+         FROM metering_events WHERE tenant_id=$1 GROUP BY capability ORDER BY cost_cents DESC`,
+        [tenantId],
+      ),
+    ]);
+    return {
+      tenant,
+      members: members.rows.map((row) => ({
+        id: String(row.id),
+        email: String(row.email),
+        displayName: String(row.display_name),
+        role: row.role as PlatformTenantDetail['members'][number]['role'],
+        status: String(row.status),
+        createdAt: iso(row.created_at),
+        lastLoginAt: row.last_login_at ? iso(row.last_login_at) : null,
+      })),
+      companies: companies.rows.map((row) => ({
+        id: String(row.id),
+        name: String(row.display_name || row.legal_name),
+        createdAt: iso(row.created_at),
+        customerCount: Number(row.customer_count),
+      })),
+      usageByCapability: usage.rows.map((row) => ({
+        capability: String(row.capability),
+        totalTokens: Number(row.total_tokens),
+        costCents: Number(row.cost_cents),
+      })),
+    };
+  }
+
+  async platformSetTenantStatus(tenantId: string, status: 'ACTIVE' | 'DISABLED', note?: string): Promise<void> {
+    await this.pool.query('UPDATE tenants SET status=$2, status_note=$3, status_changed_at=now() WHERE id=$1', [
+      tenantId,
+      status,
+      note ?? null,
+    ]);
+  }
+
+  async platformSetUserStatus(userId: string, status: 'ACTIVE' | 'DISABLED', note?: string): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('UPDATE users SET status=$2, status_note=$3, status_changed_at=now() WHERE id=$1', [userId, status, note ?? null]);
+      await client.query('UPDATE auth_identities SET status=$2 WHERE user_id=$1', [userId, status]);
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  /** 认证热路径单查询：users join tenants 一次取回双侧状态。 */
+  async getAuthAccountStatus(userId: string): Promise<{ userStatus: string; tenantId: string; tenantStatus: string } | null> {
+    const result = await this.pool.query(
+      'SELECT u.status AS user_status, u.tenant_id, t.status AS tenant_status FROM users u JOIN tenants t ON t.id=u.tenant_id WHERE u.id=$1',
+      [userId],
+    );
+    const row = result.rows[0];
+    return row ? { userStatus: String(row.user_status), tenantId: String(row.tenant_id), tenantStatus: String(row.tenant_status) } : null;
+  }
+
+  async touchLastLogin(userId: string): Promise<void> {
+    await this.pool.query('UPDATE auth_identities SET last_login_at=now() WHERE user_id=$1', [userId]).catch(() => undefined);
   }
 
   async createInvitation(principal: Principal, input: CreateInvitationInput): Promise<TenantInvitation> {

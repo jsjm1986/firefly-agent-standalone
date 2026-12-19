@@ -2915,7 +2915,8 @@ export async function recoverEnabledAutopilotWorkflows(args: {
   const now = args.now ?? new Date();
   const hourBucket = now.toISOString().slice(0, 13);
 
-  const tenantRows = await args.pool.query<{ id: string }>(`SELECT id FROM tenants`);
+  // 平台吊销语义：停用租户不再发起托管恢复轮（在飞轮次自然完结，新动作由认证链全拒）。
+  const tenantRows = await args.pool.query<{ id: string }>(`SELECT id FROM tenants WHERE COALESCE(status,'ACTIVE')='ACTIVE'`);
   let checked = 0;
   let recovered = 0;
 
