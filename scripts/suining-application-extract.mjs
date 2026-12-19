@@ -137,7 +137,7 @@ for (const snId of PILOT_IDS) {
   });
 
   for (const cand of unique) {
-    const excerpt = `遂宁制造平台公开资料汇编（${cand.basis}，源自企业官网及公开渠道）；深层补提取，待企业核验。原文：「${cand.text}」`;
+    const excerpt = cand.text; // 同上纪律：证据=逐字原文
     // 幂等：同租户同类同文本已存在（任意状态）即跳过
     const exists = await pool.query(
       `SELECT 1 FROM claims WHERE tenant_id=$1 AND category='APPLICATION' AND claim_text=$2 LIMIT 1`,
@@ -150,10 +150,15 @@ for (const snId of PILOT_IDS) {
     report.extracted.push({ snId, legalName, product: cand.product, text: cand.text });
     if (APPLY) {
       try {
+        const srcRow = await pool.query(
+          `SELECT id FROM source_documents WHERE tenant_id=$1 AND company_id=$2 AND kind IN ('catalog','website-evidence') ORDER BY CASE kind WHEN 'catalog' THEN 0 ELSE 1 END LIMIT 1`,
+          [tenantId, companyId],
+        );
+        const sourceId = srcRow.rows[0]?.id ?? null;
         await pool.query(
-          `INSERT INTO claims(tenant_id,company_id,profile_version_id,category,claim_text,confidence,status,sensitive,product,evidence_excerpt,evidence_ordinal,locked)
-           VALUES($1,$2,$3,'APPLICATION',$4,0.7,'DRAFT',false,$5,$6,0,false)`,
-          [tenantId, companyId, profileVersionId, cand.text, cand.product, excerpt],
+          `INSERT INTO claims(tenant_id,company_id,profile_version_id,source_id,category,claim_text,confidence,status,sensitive,product,evidence_excerpt,evidence_ordinal,locked)
+           VALUES($1,$2,$3,$4,'APPLICATION',$5,0.7,'DRAFT',false,$6,$7,0,false)`,
+          [tenantId, companyId, profileVersionId, sourceId, cand.text, cand.product, excerpt],
         );
         report.inserted += 1;
       } catch (err) {
@@ -205,13 +210,36 @@ if (args.model) {
     // 装配该户全量源料（ bounded——catalogue 产品名截前 60 条）
     const prods = products.filter((x) => x.companyId === snId);
     const factsText = (src.portrait?.productionFacts ?? []).map((f) => `【${f.key}】${zh(f.value)}`).join('\n');
-    const overview = src.officialOverviewV28?.intro ?? '';
+    const ov28 = src.officialOverviewV28 ?? {};
+    const overview = ov28.intro ?? '';
+    // 二轮拓宽（首轮盲点）：结构化 applications/capabilities 数组才是最富用途矿脉——
+    // intro 只是编辑蒸馏文；scopeNote 携带归属纪律必须一并给模型看。
+    const ovApps = (ov28.applications ?? []).length ? `【官网应用方向】\n${ov28.applications.join('\n')}` : '';
+    const ovCaps = (ov28.capabilities ?? []).length ? `【官网能力】\n${ov28.capabilities.join('\n')}` : '';
+    const ovScope = ov28.scopeNote ? `【编辑归属说明】\n${ov28.scopeNote}` : '';
+    const ovProds = (ov28.products ?? []).length ? `【官网产品方向】\n${ov28.products.join('\n')}` : '';
     const prodNames = prods.map((x) => zh(x.name)).filter(Boolean).slice(0, 60).join('、');
     const insights = prods
       .filter((x) => x.marketInsightV23?.overview)
       .map((x) => `【${zh(x.name)}】${zh(x.marketInsightV23.overview)}`)
       .join('\n');
-    const corpus = [`企业：${legalName}`, factsText && `【生产事实】\n${factsText}`, overview && `【官网概述】\n${overview}`, prodNames && `【产品名录】\n${prodNames}`, insights && `【产品洞察】\n${insights}`]
+    const prodNotes = prods
+      .filter((x) => x.research?.availabilityNote && x.research?.evidenceQuote)
+      .slice(0, 30)
+      .map((x) => `【${zh(x.name)}】${x.research.availabilityNote}`)
+      .join('\n');
+    const corpus = [
+      `企业：${legalName}`,
+      factsText && `【生产事实】\n${factsText}`,
+      overview && `【官网概述】\n${overview}`,
+      ovApps,
+      ovCaps,
+      ovProds,
+      ovScope,
+      prodNames && `【产品名录】\n${prodNames}`,
+      insights && `【产品洞察】\n${insights}`,
+      prodNotes && `【产品说明】\n${prodNotes}`,
+    ]
       .filter(Boolean)
       .join('\n\n')
       .slice(0, 12_000);
@@ -221,11 +249,13 @@ if (args.model) {
 
 纪律：
 1. 只提取源材料中真实存在的事实，每条必须附**逐字摘录**（evidence）——从你阅读的材料原文中逐字复制，不得改写一个字；
-2. 源材料编辑明确标注存疑/未确定的内容（如「暂不据此确定」「未明确」）一律不提取；
+2. 源材料编辑明确标注存疑/未确定的内容（如「暂不据此确定」「未明确」「不代表」「需单独确认」）一律不提取；
+2b. 归属铁律：材料中属于集团/总部/异地法人/品牌方的能力与用途，**不得**归入该遂宁本地主体——除非原文明确说明该能力/产线位于遂宁或属于该本地公司。【编辑归属说明】段是最高优先级判据；企业服务类能力（如封测、代工、定制生产）若原文定位于本地，可作为「为哪类客户提供什么服务」的用途事实提取；
 3. 提取的是用途事实，不是产能/资质/工艺/公司介绍；
 4. 若能判断所属具体产品，给出 product 字段（产品名必须与材料名录一致）；企业通用级则 product 为 null；
 5. claim 字段：把事实改写为一句通顺的中文用途陈述（20-80 字），但 evidence 必须逐字；
-6. 禁止循环废话：「X用于X场景」这类仅复述产品名的陈述一文不值——用途必须给出产品名之外的新信息（行业/设备/场景/对象），原编号 6 顺延；
+6. 禁止循环废话：「X用于X场景」这类仅复述产品名的陈述一文不值——用途必须给出产品名之外的新信息（行业/设备/场景/对象）；
+6b. 禁止采购咨询腔：「采购时需关注…」「选型要按…」「采购用途与X不同」这类采购建议/选型指南**不是用途事实**——用途事实只陈述产品应用于什么行业/设备/场景/对象，不陈述怎么采购；
 6. 最多提取 8 条最有价值的；材料确实没有用途信息就返回空数组。
 
 输出严格 JSON（不要任何其他文字）：{"facts":[{"claim":"...","evidence":"...","product":null}]}
@@ -271,6 +301,11 @@ ${corpus}`;
           rejected += 1;
           continue;
         }
+        // 采购咨询腔过滤：用途事实不教采购
+        if (/采购时|采购需|选型|采购用途/.test(claim)) {
+          rejected += 1;
+          continue;
+        }
         // 循环废话过滤：剥除产品名后用途增量不足 6 字=仅复述产品名（如「X用于X场景」）
         const stripped = product ? claim.replaceAll(product, '') : claim;
         const novelty = stripped.replace(/用于|自控|场景|类|型|的|，|。|、|\s/g, '');
@@ -291,14 +326,22 @@ ${corpus}`;
           report.skippedExisting += 1;
           continue;
         }
-        const excerpt = `遂宁制造平台公开资料汇编（模型辅助提取，源文逐字锚定）；深层补提取，待企业核验。原文：「${evidence}」`;
+        // 证据字段只承载逐字原文（系统 isUseFact 要求证据自证用途，元叙述封套会毒化判定）；溯源归属由 source_id 链承担。
+        const excerpt = evidence;
         report.extracted.push({ snId, legalName, product, text: claim });
         accepted += 1;
         if (APPLY) {
+          // 溯源链修复（首轮缺陷）：hasFactSource 要求 source_id+excerpt 双全——
+          // 链接该户 catalog/website-evidence 源文档，否则事实核验后仍对就绪链隐形。
+          const srcRow = await pool.query(
+            `SELECT id FROM source_documents WHERE tenant_id=$1 AND company_id=$2 AND kind IN ('catalog','website-evidence') ORDER BY CASE kind WHEN 'catalog' THEN 0 ELSE 1 END LIMIT 1`,
+            [tenantId, companyId],
+          );
+          const sourceId = srcRow.rows[0]?.id ?? null;
           await pool.query(
-            `INSERT INTO claims(tenant_id,company_id,profile_version_id,category,claim_text,confidence,status,sensitive,product,evidence_excerpt,evidence_ordinal,locked)
-             VALUES($1,$2,$3,'APPLICATION',$4,0.7,'DRAFT',false,$5,$6,0,false)`,
-            [tenantId, companyId, profileVersionId, claim, product, excerpt],
+            `INSERT INTO claims(tenant_id,company_id,profile_version_id,source_id,category,claim_text,confidence,status,sensitive,product,evidence_excerpt,evidence_ordinal,locked)
+             VALUES($1,$2,$3,$4,'APPLICATION',$5,0.7,'DRAFT',false,$6,$7,0,false)`,
+            [tenantId, companyId, profileVersionId, sourceId, claim, product, excerpt],
           );
           report.inserted += 1;
         }
