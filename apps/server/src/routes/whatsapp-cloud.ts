@@ -1,6 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
-import { AppError, type Principal } from '@firefly/shared';
+import { renderWhatsAppTemplateBody, whatsAppTemplateParamViolation, AppError, type Principal } from '@firefly/shared';
 import type { FastifyInstance } from 'fastify';
 import { authenticate, requireRole, writeRoles } from '../auth/index.js';
 import type { Repository } from '../db/types.js';
@@ -141,6 +141,14 @@ export async function probeWhatsAppRoute(
   }
   return state;
 }
+
+/**
+ * 模板发送频率帽（服务端硬约束）：刻意不建群发 UI 不能替代服务端控制——
+ * 被入侵的 OPERATOR 令牌可直接循环 API，每条模板都由部署方 Meta 账户计费并磨损号码质量评级。
+ * 数值为 B2B 主动触达的保守水位，如需调整应经运营评审而非技术绕过。
+ */
+const WA_TEMPLATE_HOURLY_CAP = 40;
+const WA_TEMPLATE_DAILY_CAP = 120;
 
 export function registerWhatsApp(app: FastifyInstance, repo: Repository, env: ServerEnv, requestGraph: typeof fetch = fetch) {
   const cfg = load(env);
@@ -298,12 +306,23 @@ export function registerWhatsApp(app: FastifyInstance, repo: Repository, env: Se
       return { matched: true };
     });
   });
+  // 探测冷却：健康记录自带 checkedAt（重启后仍生效）——冷却期内返回既有结果而非重复外呼，
+  // 防止被入侵的 OPERATOR 令牌经手动探测放大 Meta Graph API 调用触发限流。
+  const PROBE_COOLDOWN_MS = 5 * 60_000;
   app.post(base + '/probe', { preHandler: requireRole(...writeRoles) }, async (req) => {
     const { companyId } = params.pick({ companyId: true }).parse(req.params);
     if (!cfg) throw unavailable();
     const results: Record<string, WhatsAppHealthState> = {};
     for (const route of scoped(req.user, companyId)) {
       await actor(route);
+      const existing = (await repo.listWorkspaceRecords(req.user, companyId, 'DISPATCH', 'wa-health:' + route.phoneNumberId))[0]?.data as
+        | Record<string, unknown>
+        | undefined;
+      const checkedAt = typeof existing?.['checkedAt'] === 'string' ? Date.parse(existing['checkedAt'] as string) : 0;
+      if (checkedAt && Date.now() - checkedAt < PROBE_COOLDOWN_MS && typeof existing?.['state'] === 'string') {
+        results[route.phoneNumberId] = existing['state'] as WhatsAppHealthState;
+        continue;
+      }
       results[route.phoneNumberId] = await probeWhatsAppRoute(repo, cfg, route, requestGraph);
     }
     return { results };
@@ -325,6 +344,8 @@ export function registerWhatsApp(app: FastifyInstance, repo: Repository, env: Se
     bodyParamCount: number;
     phoneNumberId: string;
     syncedAt: string;
+    /** 系统不支持发送的形态原因（命名参数/HEADER 变量/动态按钮）；null=可发送。 */
+    unsupportedReason: string | null;
   };
 
   async function syncTemplates(
@@ -354,6 +375,21 @@ export function registerWhatsApp(app: FastifyInstance, repo: Repository, env: Se
       const body = components.find((c) => c['type'] === 'BODY');
       const bodyText = typeof body?.['text'] === 'string' ? (body['text'] as string) : '';
       const params = new Set((bodyText.match(/\{\{\d+\}\}/g) ?? []).map((m) => m.replace(/\D/g, '')));
+      // 不支持形态如实标注：本系统发送载荷只构造 BODY 位置参数——
+      // 命名参数/HEADER 变量/动态按钮模板发送必被官方拒绝或内容失真，镜像保留但禁止发送。
+      let unsupportedReason: string | null = null;
+      const namedInBody = (bodyText.match(/\{\{([^}]+)\}\}/g) ?? []).some((m) => !/^\{\{\d+\}\}$/.test(m));
+      if (namedInBody) unsupportedReason = '正文使用命名参数（{{名称}}），本系统仅支持位置参数';
+      const header = components.find((c) => c['type'] === 'HEADER');
+      if (!unsupportedReason && typeof header?.['text'] === 'string' && /\{\{[^}]+\}\}/.test(header['text'] as string))
+        unsupportedReason = 'HEADER 含变量，本系统不支持头部参数填充';
+      const buttons = components.find((c) => c['type'] === 'BUTTONS');
+      if (!unsupportedReason && Array.isArray(buttons?.['buttons'])) {
+        const dynamic = (buttons['buttons'] as Array<Record<string, unknown>>).some(
+          (b) => typeof b['url'] === 'string' && /\{\{[^}]+\}\}/.test(b['url'] as string),
+        );
+        if (dynamic) unsupportedReason = '动态按钮链接含变量，本系统不支持按钮参数填充';
+      }
       const mirror: TemplateMirror = {
         name: String(row['name'] ?? ''),
         language: String(row['language'] ?? ''),
@@ -363,6 +399,7 @@ export function registerWhatsApp(app: FastifyInstance, repo: Repository, env: Se
         bodyParamCount: params.size,
         phoneNumberId: route.phoneNumberId,
         syncedAt: new Date().toISOString(),
+        unsupportedReason,
       };
       if (!mirror.name || !mirror.language) continue;
       await repo.updateWorkspaceRecord(
@@ -377,11 +414,36 @@ export function registerWhatsApp(app: FastifyInstance, repo: Repository, env: Se
     return { synced };
   }
 
+  // 同步冷却与单飞：每次同步都真实外呼 Meta Graph，无约束的并发调用会放大 API 用量触发限流。
+  // 冷却事实源=镜像记录自带 syncedAt（重启后仍生效）；单飞用进程内集合（防并发双击）。
+  const SYNC_COOLDOWN_MS = 5 * 60_000;
+  const syncInflight = new Set<string>();
   app.post(base + '/templates/sync', { preHandler: requireRole(...writeRoles) }, async (req) => {
     const { companyId } = params.pick({ companyId: true }).parse(req.params);
     if (!cfg) throw unavailable();
     const out: Record<string, { synced: number; error?: string }> = {};
-    for (const route of scoped(req.user, companyId)) out[route.phoneNumberId] = await syncTemplates(repo, cfg, route, requestGraph);
+    for (const route of scoped(req.user, companyId)) {
+      if (syncInflight.has(route.phoneNumberId)) {
+        out[route.phoneNumberId] = { synced: 0, error: '同步进行中，请稍候' };
+        continue;
+      }
+      const mirrors = await repo.listWorkspaceRecords(req.user, companyId, waKind, 'wa-template:' + route.phoneNumberId + ':');
+      const latestSync = mirrors
+        .map((r) => String((r.data as Record<string, unknown>)['syncedAt'] ?? ''))
+        .filter(Boolean)
+        .sort()
+        .at(-1);
+      if (latestSync && Date.now() - Date.parse(latestSync) < SYNC_COOLDOWN_MS) {
+        out[route.phoneNumberId] = { synced: 0, error: '同步冷却中（5 分钟间隔），最近同步于 ' + latestSync };
+        continue;
+      }
+      syncInflight.add(route.phoneNumberId);
+      try {
+        out[route.phoneNumberId] = await syncTemplates(repo, cfg, route, requestGraph);
+      } finally {
+        syncInflight.delete(route.phoneNumberId);
+      }
+    }
     return { results: out };
   });
 
@@ -400,6 +462,7 @@ export function registerWhatsApp(app: FastifyInstance, repo: Repository, env: Se
           bodyText: t.bodyText,
           bodyParamCount: t.bodyParamCount,
           phoneNumberId: t.phoneNumberId,
+          unsupportedReason: t.unsupportedReason ?? null,
         })),
     };
   });
@@ -576,12 +639,18 @@ export function registerWhatsApp(app: FastifyInstance, repo: Repository, env: Se
     if (!mirror) throw new AppError(409, 'WA_TEMPLATE_UNKNOWN', '模板未同步——请先「同步模板」，或确认模板已在 Meta 侧创建');
     if (mirror['status'] !== 'APPROVED')
       throw new AppError(409, 'WA_TEMPLATE_NOT_APPROVED', `模板状态为 ${String(mirror['status'] ?? '未知')}，仅已审批模板可发送`);
+    if (typeof mirror['unsupportedReason'] === 'string' && mirror['unsupportedReason'])
+      throw new AppError(409, 'WA_TEMPLATE_UNSUPPORTED', String(mirror['unsupportedReason']) + '——请在 Meta 侧改用位置参数模板');
     if (Number(mirror['bodyParamCount'] ?? 0) !== input.bodyParams.length)
       throw new AppError(
         422,
         'WA_TEMPLATE_PARAMS',
         `模板需要 ${Number(mirror['bodyParamCount'] ?? 0)} 个正文变量，实际提供 ${input.bodyParams.length} 个`,
       );
+    for (const value of input.bodyParams) {
+      const violation = whatsAppTemplateParamViolation(value);
+      if (violation) throw new AppError(422, 'WA_TEMPLATE_PARAMS', violation + '（Meta 模板参数语义约束）');
+    }
     await actor(route);
     // 防重键内容寻址：同人+同模板+同变量值=同一发送意图（双击/重试风暴防护）；
     // 变量不同的发送是不同意图不互锁。刻意重发完全相同内容会被拦截并提示核对——摩擦是设计意图。
@@ -593,15 +662,52 @@ export function registerWhatsApp(app: FastifyInstance, repo: Repository, env: Se
       ['whatsapp-template', input.templateName, input.language, route.phoneNumberId, ...input.bodyParams],
       async () => {
         const conversation = await repo.getCustomerConversation(p, customerId);
-        const kind = conversation?.lastMessageAt ? 'reply' : 'outreach';
         // 渠道解析：客户唯一已确认 WhatsApp 渠道
         const channels = (await repo.listCustomerChannels(p, customerId)).filter(
           (c) => c.type === 'WHATSAPP' && confirmedOutreachChannel(c),
         );
         if (channels.length !== 1) throw new AppError(409, 'WA_AMBIGUOUS', '请将此号码核实并登记到唯一客户渠道');
-        const ch = await assertContact(repo, p, { companyId, customerId, channelId: channels[0]!.id }, kind);
+        const ch = await assertContact(repo, p, { companyId, customerId, channelId: channels[0]!.id }, 'template');
         const to = phone(ch.address);
         if (!/^\d{7,15}$/.test(to)) throw new AppError(409, 'WA_BAD_NUMBER', '客户号码格式无效');
+        // 跨客户号码唯一性：同号登记多客户时来信归属必然歧义（掉 UNMATCHED），
+        // 模板照发只会制造不可回复的触达——发送前硬阻断要求先合并去重。
+        const siblings = (await repo.listCompanyChannels(p, companyId)).filter(
+          (c) => c.type === 'WHATSAPP' && confirmedOutreachChannel(c) && c.customerId !== customerId && phone(c.address) === to,
+        );
+        if (siblings.length)
+          throw new AppError(409, 'WA_NUMBER_CONFLICT', '该号码同时登记在其他客户名下，来信将无法归属——请先合并或去重渠道');
+        // 冷启动判定按拍板口径：无 WhatsApp 来信=冷启动（仅己方出站模板不算「往来」——
+        // 否则首封模板会自我放行后续守卫链），须客户状态完备；有来信=持续通道豁免状态闸。
+        const waInboundCount = await repo.countRecentChannelMessages(p, {
+          companyId,
+          customerId,
+          channelType: 'WHATSAPP',
+          direction: 'INBOUND',
+          since: '1970-01-01T00:00:00.000Z',
+        });
+        if (!waInboundCount && !['READY_FOR_OUTREACH', 'ACTIVE'].includes(customer.status))
+          throw new AppError(409, 'CUSTOMER_NOT_READY', '首次经 WhatsApp 触达须先完成客户核验');
+        // 服务端频率帽（垃圾信息向量硬约束，刻意不建群发 UI 不是服务端控制）：
+        // 计数口径=全部 WhatsApp 出站消息（含回复）——高估是滥用帽的安全方向，
+        // 且语义自洽：会话活跃期本就不需要模板触达。窗口事实源=会话消息落库（重启不丢）。
+        const hourAgo = new Date(Date.now() - 3_600_000).toISOString();
+        const dayAgo = new Date(Date.now() - 86_400_000).toISOString();
+        const [hourCount, dayCount, customerRecent] = await Promise.all([
+          repo.countRecentChannelMessages(p, { companyId, channelType: 'WHATSAPP', direction: 'OUTBOUND', since: hourAgo }),
+          repo.countRecentChannelMessages(p, { companyId, channelType: 'WHATSAPP', direction: 'OUTBOUND', since: dayAgo }),
+          repo.countRecentChannelMessages(p, {
+            companyId,
+            customerId,
+            channelType: 'WHATSAPP',
+            direction: 'OUTBOUND',
+            since: new Date(Date.now() - 20 * 3_600_000).toISOString(),
+          }),
+        ]);
+        if (hourCount >= WA_TEMPLATE_HOURLY_CAP || dayCount >= WA_TEMPLATE_DAILY_CAP)
+          throw new AppError(429, 'WA_RATE_LIMITED', '该业务号发送频率达系统上限（防垃圾信息硬约束），请稍后再试');
+        if (customerRecent > 0)
+          throw new AppError(409, 'WA_CUSTOMER_COOLDOWN', '20 小时内已向该客户发送过 WhatsApp 消息——会话活跃期无需模板触达');
         let mid: string;
         try {
           const response = await requestGraph('https://graph.facebook.com/' + cfg.version + '/' + route.phoneNumberId + '/messages', {
@@ -640,10 +746,10 @@ export function registerWhatsApp(app: FastifyInstance, repo: Repository, env: Se
         const ref = incomingKey(route.phoneNumberId, mid);
         const conv = conversation ?? (await repo.ensureConversation(p, companyId, customerId));
         const bodyText = String(mirror['bodyText'] ?? '');
-        const rendered = input.bodyParams.reduce(
-          (text, value, index) => text.replace(new RegExp('\\{\\{' + (index + 1) + '\\}\\}', 'g'), value),
-          bodyText,
-        );
+        // canonical renderer（@firefly/shared 唯一权威实现）：一遍式+函数式替换——
+        // 变量值含 $ 不被替换串语义腐蚀，含 {{n}} 字面量不被递归替换；
+        // 审计文本=客户实收内容的证据完整性依赖此实现与前端预览严格同构。
+        const rendered = renderWhatsAppTemplateBody(bodyText, input.bodyParams);
         await repo.createConversationMessage(p, {
           companyId,
           customerId,
@@ -661,7 +767,14 @@ export function registerWhatsApp(app: FastifyInstance, repo: Repository, env: Se
           action: 'whatsapp.template_sent',
           entityId: customerId,
           entityType: 'customer',
-          after: { companyId, phoneNumberId: route.phoneNumberId, template: input.templateName, language: input.language, reference: ref },
+          after: {
+            companyId,
+            phoneNumberId: route.phoneNumberId,
+            template: input.templateName,
+            language: input.language,
+            bodyParams: input.bodyParams,
+            reference: ref,
+          },
         });
         return { messageId: ref, accepted: true };
       },

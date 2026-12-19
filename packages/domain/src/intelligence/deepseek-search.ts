@@ -6,6 +6,7 @@
  *   彻底替代死板正则（解决「新能源汽车→光伏」「AOI软件→搜同行」「彩超→泛医疗」等跨行业精度问题）。
  */
 import type { ProductOfferingMode } from '@firefly/shared';
+import { assertModelCallAllowed, emitModelUsage } from '@firefly/shared';
 
 export type DeepSeekSearchResultItem = {
   title: string;
@@ -172,6 +173,8 @@ export function createDeepSeekWebTools(opts: {
     ].join('\n');
 
     try {
+      // BE-12：调用前余额闸（未注册钩子时无操作）。语义拆词是真实 token 调用。
+      await assertModelCallAllowed();
       const res = await fetchFn(`${baseUrl}/chat/completions`, {
         method: 'POST',
         headers: {
@@ -192,7 +195,18 @@ export function createDeepSeekWebTools(opts: {
         signal: AbortSignal.timeout(9_000),
       });
       if (!res.ok) return null;
-      const json = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+      const json = (await res.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+        usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+      };
+      // BE-12：真实 usage 上报（缺失如实零值不编造）。
+      await emitModelUsage({
+        provider: 'DeepSeek',
+        model,
+        promptTokens: json.usage?.prompt_tokens ?? 0,
+        completionTokens: json.usage?.completion_tokens ?? 0,
+        totalTokens: json.usage?.total_tokens ?? 0,
+      });
       const rawText = json.choices?.[0]?.message?.content?.trim() ?? '';
       if (!rawText) return null;
       const cleaned = rawText.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
@@ -215,7 +229,10 @@ export function createDeepSeekWebTools(opts: {
       if (queryPackCache.size > 128) queryPackCache.clear();
       queryPackCache.set(cacheKey, { expiresAt: Date.now() + 30 * 60_000, pack });
       return pack;
-    } catch {
+    } catch (error) {
+      // 余额闸（enforcement）必须传播——降级为 null 会让拦截形同虚设；
+      // 其余故障（网络/解析/超时）保持原语义：拆词是优化项，失败降级简易查询。
+      if (typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'INSUFFICIENT_BALANCE') throw error;
       return null;
     }
   }

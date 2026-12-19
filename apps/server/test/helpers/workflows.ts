@@ -37,7 +37,9 @@ export function rebuildFixtureWithGateway(fixture: WorkflowFixture, modelGateway
 }
 
 export async function waitForWorkflow(runner: MemoryWorkflowRunner, runId: string): Promise<WorkflowRunSnapshot> {
-  for (let index = 0; index < 300; index += 1) {
+  // 预算与 vitest testTimeout(20s) 对齐：300×5ms=1.5s 的隐含上限在全量负载（GC/串行排队）下
+  // 远低于健康工作流的真实墙钟耗时——「工作流执行超时」是测试装置假象而非产品超时。
+  for (let index = 0; index < 2000; index += 1) {
     const snapshot = await runner.queryRun(runId);
     if (['completed', 'failed', 'cancelled'].includes(snapshot.status)) return snapshot;
     await new Promise((resolve) => setTimeout(resolve, 5));

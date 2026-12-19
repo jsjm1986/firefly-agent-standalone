@@ -37,7 +37,7 @@ export type AnboBootstrapResult = {
  */
 export async function bootstrapAnboDemo(
   repository: Repository,
-  options: { seed?: AnboDemoSeed; trialDays?: number; tenantName?: string; principal?: Principal } = {},
+  options: { seed?: AnboDemoSeed; tenantName?: string; principal?: Principal } = {},
 ): Promise<AnboBootstrapResult> {
   const principal = options.principal ?? anboDemoPrincipal();
   await repository.bootstrapPrincipal(principal, options.tenantName ?? ANBO_DEMO_TENANT_NAME);

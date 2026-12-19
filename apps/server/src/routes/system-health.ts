@@ -28,7 +28,7 @@ export type SystemHealthDeps = {
   chatProvider?: ChatProvider;
   fetcher?: (
     url: string,
-    init?: { headers?: Record<string, string> },
+    init?: { headers?: Record<string, string>; signal?: AbortSignal },
   ) => Promise<{ ok: boolean; status: number; json: () => Promise<unknown> }>;
 };
 
@@ -197,6 +197,9 @@ export function registerSystemHealthRoutes(app: FastifyInstance, deps: SystemHea
       });
     }
 
+    // 角色分层（审查 P1 整改）：死信错误摘录/runId/细节文本属运维信息——
+    // VIEWER 只见告警级视图（有无/数量/标题），明细与处置入口留给运营角色。
+    const redacted = request.user.role === 'VIEWER';
     return {
       generatedAt: new Date().toISOString(),
       ok: items.length === 0,
@@ -204,7 +207,15 @@ export function registerSystemHealthRoutes(app: FastifyInstance, deps: SystemHea
         critical: items.filter((row) => row.severity === 'CRITICAL').length,
         warning: items.filter((row) => row.severity === 'WARNING').length,
       },
-      items,
+      items: redacted
+        ? items.map((row) => ({
+            key: row.key,
+            severity: row.severity,
+            title: row.title,
+            detail: '细节仅运营角色可见',
+            actionHint: '请联系运营或管理员处置',
+          }))
+        : items,
     };
   });
 
@@ -221,6 +232,10 @@ export function registerSystemHealthRoutes(app: FastifyInstance, deps: SystemHea
     const snapshot = await deps.workflowRunner?.queryRun?.(body.runId).catch(() => null);
     if (!snapshot || snapshot.tenantId !== request.user.tenantId) throw new AppError(404, 'RUN_NOT_FOUND', '任务不存在');
     if (snapshot.status !== 'failed') throw new AppError(409, 'RUN_NOT_DEAD', '仅失败终态的任务可处置');
+    // 死信口径与警示面一致：仅「重试次数耗尽」的终态可处置——普通失败任务不在死信面，
+    // 为其制造 dismiss 记录是无效数据（直调 API 防御）。
+    if (!String(snapshot.error ?? '').includes('重试次数耗尽'))
+      throw new AppError(409, 'RUN_NOT_DEAD', '仅自动重试已放弃的任务可处置为死信');
     await repository.updateWorkspaceRecord(request.user, companyId, 'DISPATCH', 'deadletter-dismiss:' + body.runId, {
       runId: body.runId,
       workflow: snapshot.workflow,

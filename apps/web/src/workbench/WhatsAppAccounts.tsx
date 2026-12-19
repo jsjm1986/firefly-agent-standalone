@@ -1,5 +1,6 @@
 import { App, Modal, Input } from 'antd';
 import { useEffect, useState } from 'react';
+import { renderWhatsAppTemplateBody, whatsAppTemplateParamViolation } from '@firefly/shared';
 import { apiRequest } from '../api/client';
 import { useWorkspace } from '../WorkspaceScope';
 import { useBench } from './state';
@@ -428,9 +429,9 @@ function TemplateSend({ customerId, onSent }: { customerId: string; onSent: () =
     return <p className="wb-muted">无可用已审批模板——请先在 Meta 商务管理平台创建并审批模板，然后到业务号区「同步模板」。</p>;
   const templateKeyOf = (t: Template) => t.phoneNumberId + '/' + t.name + '/' + t.language;
   const current = templates.find((t) => templateKeyOf(t) === selected);
-  const rendered = current
-    ? params.reduce((text, value, index) => (value ? text.split('{{' + (index + 1) + '}}').join(value) : text), current.bodyText)
-    : '';
+  // 与后端 canonical 渲染器严格同源：单遍替换——变量值含 {{n}} 字面文本不被二次替换，
+  // 预览所见即实发所得（旧逐段 split/join 递归替换腐蚀下预览与实发可不一致）。
+  const rendered = current ? renderWhatsAppTemplateBody(current.bodyText, params) : '';
   return (
     <div className="wa-template-send space-y-2 border-t pt-2">
       <strong>模板触达</strong>
@@ -458,16 +459,21 @@ function TemplateSend({ customerId, onSent }: { customerId: string; onSent: () =
           <p className="wb-muted" style={{ whiteSpace: 'pre-wrap' }}>
             {current.bodyText}
           </p>
-          {params.map((value, index) => (
-            <label key={index}>
-              变量 {'{{' + (index + 1) + '}}'}
-              <Input
-                value={value}
-                maxLength={1000}
-                onChange={(e) => setParams((prev) => prev.map((v, i) => (i === index ? e.target.value : v)))}
-              />
-            </label>
-          ))}
+          {params.map((value, index) => {
+            const violation = value ? whatsAppTemplateParamViolation(value) : null;
+            return (
+              <label key={index}>
+                变量 {'{{' + (index + 1) + '}}'}
+                <Input
+                  value={value}
+                  maxLength={1000}
+                  status={violation ? 'error' : undefined}
+                  onChange={(e) => setParams((prev) => prev.map((v, i) => (i === index ? e.target.value : v)))}
+                />
+                {violation ? <small style={{ color: '#b7392f' }}>{violation}</small> : null}
+              </label>
+            );
+          })}
           {params.every((v) => v.trim()) || params.length === 0 ? (
             <p style={{ whiteSpace: 'pre-wrap' }}>
               <small>发送预览：</small>
@@ -477,7 +483,7 @@ function TemplateSend({ customerId, onSent }: { customerId: string; onSent: () =
           ) : null}
           <button
             className="btn-wa"
-            disabled={busy || params.some((v) => !v.trim())}
+            disabled={busy || params.some((v) => !v.trim() || whatsAppTemplateParamViolation(v))}
             onClick={() =>
               modal.confirm({
                 title: '确认发送模板消息？',

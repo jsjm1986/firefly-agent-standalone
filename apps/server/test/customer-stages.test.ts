@@ -35,4 +35,23 @@ describe('客户池阶段枚举归口（FE-06）', () => {
     expect(src).toContain('五选一');
     expect(src).toContain('样品测试中');
   });
+
+  it('英文样品证据真实命中（backspace 控制符事故回归锁）', async () => {
+    // 事故回顾：正则中 \b 曾被写成字面 U+0008 控制字符——sample 系英文证据永不命中，
+    // 规则建议与 AI 建议两链同步静默死亡。行为级断言防静态检查绕过。
+    const { hasSampleEvidence } = await import('../src/workflows/customer-import.js');
+    for (const text of [
+      'samples sent last week',
+      'sample approved by buyer',
+      'sample testing in progress',
+      'Samples received and confirmed',
+    ]) {
+      expect(hasSampleEvidence(text), `证据「${text}」应命中`).toBe(true);
+    }
+    // 中文证据保持命中
+    expect(hasSampleEvidence('样品已收到，客户确认中')).toBe(true);
+    expect(hasSampleEvidence('上周已寄样')).toBe(true);
+    // 否定语义不命中
+    expect(hasSampleEvidence('no sample needed')).toBe(false);
+  });
 });

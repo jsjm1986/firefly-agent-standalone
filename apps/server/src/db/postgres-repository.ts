@@ -10,7 +10,6 @@ import { openWorkspace } from './registration.js';
  * - 【缺口修复】createQuoteVersion / listQuoteVersions（旧系统靠 quotation-postgres.cjs
  *   旁路直连 pool 绕过），语义对齐 quotation-postgres.cjs：公司级 advisory xact lock
  *   串行化 revision 分配与幂等判定，写 quotation_audit；
- * - 【偏差修复】consumeUsage 首次插入也强制执行配额上限（旧 SQL 只在 UPDATE 分支检查，
  *   首次扣减可超限，与内存实现不一致）；
  * - 【偏差修复】transitionOutreachDraft 支持 executionMode patch（内存实现支持，旧 SQL 丢字段）；
  * - 【偏差修复】collectLeads 的 nextAction 文案对齐内存实现（按有无联系人区分）。
@@ -372,8 +371,7 @@ export class PostgresRepository implements Repository {
       );
       const principal: Principal = { tenantId, userId, email, role: 'OWNER' };
       const trial = input.workspace;
-      const workspace =
-        trial && (await this.tx.run({ tenantId, client }, () => openWorkspace(this, principal, input.tenantName, trial.trialDays)));
+      const workspace = trial && (await this.tx.run({ tenantId, client }, () => openWorkspace(this, principal, input.tenantName)));
       await client.query('COMMIT');
       const createdAt = new Date().toISOString();
       return {
@@ -2167,6 +2165,29 @@ export class PostgresRepository implements Repository {
         )
       ).rows.map(mapConversationMessage),
     );
+  }
+
+  async countRecentChannelMessages(
+    principal: Principal,
+    input: { companyId: string; customerId?: string; channelType: string; direction?: string; since: string },
+  ): Promise<number> {
+    return this.tenantTx(principal.tenantId, async (c) => {
+      const conditions = ['tenant_id=$1', 'company_id=$2', 'channel_type=$3', 'occurred_at>=$4'];
+      const params: unknown[] = [principal.tenantId, input.companyId, input.channelType, input.since];
+      if (input.customerId) {
+        params.push(input.customerId);
+        conditions.push('customer_id=$' + params.length);
+      }
+      if (input.direction) {
+        params.push(input.direction);
+        conditions.push('direction=$' + params.length);
+      }
+      const { rows } = await c.query<{ count: string }>(
+        'SELECT count(*)::text AS count FROM conversation_messages WHERE ' + conditions.join(' AND '),
+        params as never[],
+      );
+      return Number(rows[0]?.count ?? 0);
+    });
   }
 
   async existingMessageReferences(principal: Principal, companyId: string, refs: string[]): Promise<Set<string>> {

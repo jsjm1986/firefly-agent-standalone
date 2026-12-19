@@ -53,6 +53,7 @@ export type AuthRoutesContext = {
   env: ServerEnv;
   repository: Repository;
   seedAnboDemo?: AnboDemoSeed;
+  metering?: import('../model/metering.js').MeteringStore;
 };
 
 export async function registerAuthRoutes(app: FastifyInstance, context: AuthRoutesContext): Promise<void> {
@@ -65,13 +66,28 @@ export async function registerAuthRoutes(app: FastifyInstance, context: AuthRout
     const body = registerSchema.parse(request.body);
     try {
       const created = await context.repository.registerTenantOwner({
-        workspace: { trialDays: context.env.TRIAL_DAYS },
+        workspace: { seedWorkspace: true },
         displayName: body.displayName,
         tenantName: body.tenantName,
         email: body.email.toLowerCase(),
         passwordHash: await hashPassword(body.password),
       });
       if (!created.workspace) throw new AppError(500, 'WORKSPACE_REQUIRED', '企业开通失败');
+      // 新租户种子额度（拍板：注册送种子余额，TRIAL_DAYS 安慰剂链已退役）——
+      // 幂等键天然防重：同租户种子入账至多一次。种子失败不击沉注册（账户已成立，可事后补登）。
+      const seedCents = context.env.NEW_TENANT_CREDIT_CENTS;
+      if (seedCents > 0 && context.metering) {
+        await context.metering
+          .adjustBalance(
+            created.tenant.id,
+            seedCents,
+            'ADJUSTMENT',
+            '新租户启用额度（$' + (seedCents / 100).toFixed(2) + '）',
+            undefined,
+            'tenant-seed:' + created.tenant.id,
+          )
+          .catch(() => undefined);
+      }
       const { company } = created.workspace;
       return reply.code(201).send({
         token: app.jwt.sign(created.principal, { expiresIn: '12h' }),

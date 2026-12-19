@@ -28,7 +28,7 @@ export async function assertContact(
   repository: Repository,
   principal: Principal,
   target: { companyId: string; customerId: string; channelId: string },
-  kind: 'outreach' | 'reply' | 'quotation',
+  kind: 'outreach' | 'reply' | 'quotation' | 'template',
   ownSendingId?: string,
 ) {
   const { companyId, customerId, channelId } = target;
@@ -60,13 +60,18 @@ export async function assertContact(
     throw new AppError(409, 'CUSTOMER_NOT_READY', '请先核对客户身份并确认可以联系，已验证的邮箱仍可接收来信。');
   const channel = channels.find((item) => item.id === channelId && item.companyId === companyId && confirmedOutreachChannel(item));
   if (!channel) throw new AppError(409, 'CHANNEL_NOT_READY', '请重新核对该客户的联系渠道');
-  if (kind === 'outreach') {
+  if (kind === 'outreach' || kind === 'template') {
     const { salesContext, decideSales, assertSalesRecipient } = await import('../workflows/sales-decision.js');
     const sales = decideSales(await salesContext(repository, principal, companyId), customer);
     assertSalesRecipient(sales, channel.address);
     if (sales.address && channel.type !== 'EMAIL')
       throw new AppError(409, 'PROCUREMENT_RECIPIENT_CHANGED', '本次需求需通过已核对的工作邮箱联系');
   }
+  // 模板语义注解：模板是主动触达营销向量，不是对具体来信的回复——
+  // 故不套用 EXISTING_CONVERSATION（可为仅有邮件往来的客户首开 WhatsApp 通道），
+  // 也不套用 REPLY_CHANNEL_CHANGED（跨渠道主动触达属合规营销动作）；
+  // 但销售收件人规则始终执行（kind 纳入上方 outreach 同一分支），不因已有会话豁免。
+  // 冷启动状态闸（无 WhatsApp 来信时要求 READY/ACTIVE）在端点层按通道往来判定。
   if (kind === 'reply' && conversation?.lastMessageAt) {
     const latest = (await repository.listRecentConversationMessages(principal, [conversation.id], 1)).get(conversation.id)?.messages.at(-1);
     if (latest?.direction === 'INBOUND' && latest.channelId !== channelId)

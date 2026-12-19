@@ -344,12 +344,17 @@ export async function runMarketFrontierExploreRound(
   );
 
   const skipNetworkProbe = deps.env?.NODE_ENV === 'test' && !deps.dnsResolver && !deps.fetchFn;
+  // 测试环境半桩防护：fetch 已桩而 DNS 未桩时，域层默认 resolver 会真实 resolveMx 外呼——
+  // 离线/VPN/全量负载下无常数界，是套件 flake 的物质根因。测试环境缺省即空桩，绝不真实出网；
+  // 需要 DNS 行为的测试显式注入 stub（discovery-frontier.test.ts 先例）。
+  const testSafeDns =
+    deps.env?.NODE_ENV === 'test' && !deps.dnsResolver ? { resolveMx: async () => [], resolveTxt: async () => [] } : undefined;
   const result = await executeFrontierExplorationRound(frontier, prospects, planInput, {
     ...(req.sliceId ? { sliceId: req.sliceId } : {}),
     sliceCount: req.sliceCount ?? 2,
     ...(req.snowballTarget ? { snowballTarget: req.snowballTarget } : {}),
     ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
-    ...(deps.dnsResolver ? { dnsResolver: deps.dnsResolver } : {}),
+    ...(deps.dnsResolver ? { dnsResolver: deps.dnsResolver } : testSafeDns ? { dnsResolver: testSafeDns } : {}),
     ...(deps.deepseekWebTools ? { deepseekWebTools: deps.deepseekWebTools } : {}),
     skipNetworkProbe,
     ...(deps.chatProvider

@@ -15,6 +15,7 @@ import { authenticate, requireRole } from '../auth/index.js';
 
 export type BillingRoutesDeps = {
   metering: MeteringStore;
+  enforcementEnabled?: boolean;
 };
 
 const centsToDisplay = (cents: number) => (cents / 100).toFixed(2);
@@ -42,7 +43,12 @@ export function registerBillingRoutes(app: FastifyInstance, deps: BillingRoutesD
       slot.calls += 1;
       byCapability.set(e.capability, slot);
     }
+    // 角色分层（审查 P1 整改）：角色契约约定账单由 OWNER/ADMIN 管理——
+    // 低角色可见余额与聚合摘要（业务自知所需），事件级任务映射/供应商模型明细
+    // 与台账备注（可含对公转账尾号等付款信息）仅管理员可见。
+    const privileged = ['OWNER', 'ADMIN'].includes(request.user.role);
     return {
+      enforcementEnabled: deps.enforcementEnabled ?? false,
       balance: {
         cents: balance.balanceCents,
         display: centsToDisplay(balance.balanceCents),
@@ -57,12 +63,14 @@ export function registerBillingRoutes(app: FastifyInstance, deps: BillingRoutesD
           .map(([capability, v]) => ({ capability, ...v, costDisplay: centsToDisplay(v.costCents) }))
           .sort((a, b) => b.costCents - a.costCents),
       },
-      events: events.map((e) => ({ ...e, costDisplay: centsToDisplay(e.costCents) })),
-      transactions: transactions.map((t) => ({
-        ...t,
-        amountDisplay: centsToDisplay(t.amountCents),
-        balanceAfterDisplay: centsToDisplay(t.balanceAfterCents),
-      })),
+      events: privileged ? events.map((e) => ({ ...e, costDisplay: centsToDisplay(e.costCents) })) : [],
+      transactions: privileged
+        ? transactions.map((t) => ({
+            ...t,
+            amountDisplay: centsToDisplay(t.amountCents),
+            balanceAfterDisplay: centsToDisplay(t.balanceAfterCents),
+          }))
+        : [],
     };
   });
 
@@ -72,19 +80,31 @@ export function registerBillingRoutes(app: FastifyInstance, deps: BillingRoutesD
         amountCents: z
           .number()
           .int()
+          .safe()
+          .min(-100_000_000, '单次调减幅度超限')
+          .max(100_000_000, '单次充值幅度超限（百万美元级）——大额请分批入账')
           .refine((v) => v !== 0, '金额不能为零'),
-        note: z.string().min(1).max(500),
+        note: z.string().trim().min(1, '备注必填留痕').max(500),
+        /** 幂等键：双击/重试同键不重复入账（前端按表单会话生成，刻意重复充值须新键）。 */
+        idempotencyKey: z.string().trim().min(8).max(120).optional(),
       })
       .parse(request.body);
     const kind = body.amountCents > 0 ? 'RECHARGE' : 'ADJUSTMENT';
-    const view = await deps.metering.adjustBalance(request.user.tenantId, body.amountCents, kind, body.note, request.user.userId);
+    const view = await deps.metering.adjustBalance(
+      request.user.tenantId,
+      body.amountCents,
+      kind,
+      body.note,
+      request.user.userId,
+      body.idempotencyKey,
+    );
     return {
       balance: { cents: view.balanceCents, display: centsToDisplay(view.balanceCents), currency: view.currency, updatedAt: view.updatedAt },
       kind,
     };
   });
 
-  app.get('/api/v1/billing/export', { preHandler: authenticate }, async (request, reply) => {
+  app.get('/api/v1/billing/export', { preHandler: requireRole('OWNER', 'ADMIN') }, async (request, reply) => {
     const query = z
       .object({
         since: z.string().datetime({ offset: true }).optional(),
@@ -92,8 +112,14 @@ export function registerBillingRoutes(app: FastifyInstance, deps: BillingRoutesD
       })
       .parse(request.query);
     const events = await deps.metering.listEvents(request.user.tenantId, { since: query.since, until: query.until, limit: 5000 });
-    const escape = (v: string) => (/[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
-    const header = '时间,能力,任务,供应商,模型,输入tokens,输出tokens,总tokens,成本(元)';
+    // CSV 公式注入防御：= + - @ 与制表/回车开头的字符串单元格前置单引号中和——
+    // 模型名可来自上游响应体（供应链异常路径），导出落到 Excel 不得可执行。
+    const neutralize = (v: string) => (/^[=+\-@\t\r]/.test(v) ? "'" + v : v);
+    const escape = (v: string) => {
+      const value = neutralize(v);
+      return /[",\n\r\t]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
+    };
+    const header = '时间,能力,任务,供应商,模型,输入tokens,输出tokens,总tokens,时长秒,成本(美元)';
     const rows = events.map((e) =>
       [
         e.createdAt,
@@ -104,11 +130,12 @@ export function registerBillingRoutes(app: FastifyInstance, deps: BillingRoutesD
         e.promptTokens,
         e.completionTokens,
         e.totalTokens,
+        e.durationSeconds ?? '',
         centsToDisplay(e.costCents),
       ].join(','),
     );
     const totalCents = events.reduce((sum, e) => sum + e.costCents, 0);
-    rows.push(`合计,,,,,,${events.reduce((s, e) => s + e.totalTokens, 0)},${centsToDisplay(totalCents)}`);
+    rows.push(`合计,,,,,,,${events.reduce((s, e) => s + e.totalTokens, 0)},,${centsToDisplay(totalCents)}`);
     const csv = '﻿' + [header, ...rows].join('\n');
     return reply
       .header('content-type', 'text/csv; charset=utf-8')

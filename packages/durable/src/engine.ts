@@ -255,6 +255,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  */
 export function isPermanentBusinessError(err: unknown): boolean {
   if (typeof err !== 'object' || err === null) return false;
+  // INSUFFICIENT_BALANCE（402 余额闸）豁免：余额是时间变量而非不变业务门槛——
+  // 充值后重放即可续跑；且闸在模型调用前拦截，退避重试零成本。
+  // 永久化会让长跑工作流在余额中途耗零时立即终态死亡，充值也无法救回（审查实证）。
+  const errCode = (err as { code?: unknown }).code;
+  if (errCode === 'INSUFFICIENT_BALANCE') return false;
   const code = (err as { statusCode?: unknown }).statusCode;
   return typeof code === 'number' && Number.isInteger(code) && code >= 400 && code < 500;
 }

@@ -45,6 +45,7 @@ type PriceEntry = {
   inputPricePerMillion: number;
   outputPricePerMillion: number;
   currency: string;
+  pricePerMinute?: number | null;
   updatedAt: string;
 };
 type LimitLane = { laneKey: string; entries: Array<{ limit: string; value: string; enforcement: string }> };
@@ -81,7 +82,7 @@ export function ModelSlotsPanel({ companyId, isAdmin }: { companyId: string; isA
   const { message } = App.useApp();
   const [data, setData] = useState<SlotsData | null>(null);
   const [loading, setLoading] = useState(true);
-  const [priceForm, setPriceForm] = useState({ provider: '', model: '', input: '', output: '', currency: 'USD' });
+  const [priceForm, setPriceForm] = useState({ provider: '', model: '', input: '', output: '', perMinute: '', currency: 'USD' });
   const [saving, setSaving] = useState(false);
 
   const reload = useCallback(async () => {
@@ -121,6 +122,7 @@ export function ModelSlotsPanel({ companyId, isAdmin }: { companyId: string; isA
             model: asString(row.model),
             inputPricePerMillion: asNumber(row.inputPricePerMillion),
             outputPricePerMillion: asNumber(row.outputPricePerMillion),
+            pricePerMinute: row.pricePerMinute == null ? null : asNumber(row.pricePerMinute),
             currency: asString(row.currency),
             updatedAt: asString(row.updatedAt),
           })),
@@ -168,19 +170,20 @@ export function ModelSlotsPanel({ companyId, isAdmin }: { companyId: string; isA
     try {
       await apiRequest(`/companies/${encodeURIComponent(companyId)}/model-prices`, {
         method: 'PUT',
-        body: JSON.stringify({
+        body: {
           provider: priceForm.provider.trim(),
           model: priceForm.model.trim(),
           inputPricePerMillion: Number(priceForm.input) || 0,
           outputPricePerMillion: Number(priceForm.output) || 0,
           currency: priceForm.currency,
-        }),
+          ...(Number(priceForm.perMinute) > 0 ? { pricePerMinute: Number(priceForm.perMinute) } : {}),
+        },
       });
       message.success('单价已登记');
-      setPriceForm({ provider: '', model: '', input: '', output: '', currency: 'USD' });
+      setPriceForm({ provider: '', model: '', input: '', output: '', perMinute: '', currency: 'USD' });
       void reload();
-    } catch {
-      message.error('单价登记失败（需管理员权限）');
+    } catch (error) {
+      message.error('单价登记失败：' + (error instanceof Error ? error.message : '未知错误'));
     } finally {
       setSaving(false);
     }
@@ -340,7 +343,7 @@ export function ModelSlotsPanel({ companyId, isAdmin }: { companyId: string; isA
 
           {/* 单价登记 */}
           <div className="settings-subsection">
-            <h4>模型单价登记（每百万 tokens）</h4>
+            <h4>模型单价登记（token 价为每百万 tokens 美元；分钟价为时长计量模型专用）</h4>
             {data.prices.length > 0 ? (
               <table className="rg-table" style={{ width: '100%', marginBottom: 10 }}>
                 <thead>
@@ -348,6 +351,7 @@ export function ModelSlotsPanel({ companyId, isAdmin }: { companyId: string; isA
                     <th>供应商/模型</th>
                     <th>输入单价</th>
                     <th>输出单价</th>
+                    <th>分钟单价</th>
                     <th>币种</th>
                     <th>更新时间</th>
                   </tr>
@@ -360,6 +364,7 @@ export function ModelSlotsPanel({ companyId, isAdmin }: { companyId: string; isA
                       </td>
                       <td>{price.inputPricePerMillion}</td>
                       <td>{price.outputPricePerMillion}</td>
+                      <td>{price.pricePerMinute ?? '—'}</td>
                       <td>{price.currency}</td>
                       <td style={{ fontSize: 11 }}>{formatFullTime(price.updatedAt)}</td>
                     </tr>
@@ -401,13 +406,21 @@ export function ModelSlotsPanel({ companyId, isAdmin }: { companyId: string; isA
                   value={priceForm.output}
                   onChange={(e) => setPriceForm((prev) => ({ ...prev, output: e.target.value }))}
                 />
+                <input
+                  className="rg-input"
+                  style={{ width: 90 }}
+                  placeholder="分钟价"
+                  type="number"
+                  title="按分钟单价（美元）——音视频转写等时长计量模型专用"
+                  value={priceForm.perMinute}
+                  onChange={(e) => setPriceForm((prev) => ({ ...prev, perMinute: e.target.value }))}
+                />
                 <select
                   className="rg-select"
                   value={priceForm.currency}
                   onChange={(e) => setPriceForm((prev) => ({ ...prev, currency: e.target.value }))}
                 >
                   <option value="USD">USD</option>
-                  <option value="CNY">CNY</option>
                 </select>
                 <button type="button" className="rg-btn rg-btn-sm" onClick={() => void savePrice()} disabled={saving}>
                   {saving ? '登记中…' : '登记单价'}

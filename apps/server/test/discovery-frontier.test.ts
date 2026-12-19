@@ -194,7 +194,13 @@ describe('全球三维非重复勘探图谱与潜在客户候选池', () => {
       return new Response('ok', { status: 200 });
     }) as typeof fetch;
 
-    const { app, repository, workflowRunner } = await createTestApp({}, { fetchFn: mockFetch, deepseekWebTools: mockDeepSeekTools });
+    // DNS 桩：缺省时 quickCheckDomainLive 走真实 resolveMx 外呼——离线/VPN/负载下无常数界，
+    // 是全量套件 flake 的物质根因（fetch 已桩而 DNS 裸奔的半桩状态比全无桩更隐蔽）。
+    const stubDns = { resolveMx: async () => [{ exchange: 'mx1.example.com', priority: 10 }], resolveTxt: async () => [] };
+    const { app, repository, workflowRunner } = await createTestApp(
+      {},
+      { fetchFn: mockFetch, deepseekWebTools: mockDeepSeekTools, dnsResolver: stubDns },
+    );
 
     try {
       const user = await registerUser(app, 'frontier-e2e@firefly.test', '便携彩超测试工厂');

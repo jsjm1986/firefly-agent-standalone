@@ -931,17 +931,20 @@ describe('buyer_discovery 工作流', () => {
     expect(output.leads.every((lead) => lead.countryCode === 'ES')).toBe(true);
   });
 
-  it('archive 拒绝：非安玻租户 sourceMode=archive 未显式 provider → SOURCE_NOT_AVAILABLE（修复前扣配额产模拟线索）', async () => {
+  it('archive 拒绝：非安玻租户 sourceMode=archive 未显式 provider → SOURCE_NOT_AVAILABLE', async () => {
     const fixture = createWorkflowFixture();
     const { company } = await seedCompanyWithProfile(fixture);
     await seedMarket(fixture, company.id);
     const run = await runWorkflow(fixture, 'buyer_discovery', { companyId: company.id, targetCount: 2, sourceMode: 'archive' });
     expect(run.status).toBe('failed');
     expect(run.error).toContain('该数据源尚未开放企业检索');
-    expect(run.completedSteps).not.toContain('consume-discovery-quota');
+    // 数据源拒绝须发生在任何产出与持久化之前——失败点位置保护（配额步骤退役后的诚实继任断言）
+    expect(run.completedSteps).not.toContain('archive-persist');
+    expect(run.completedSteps).not.toContain('call-model');
+    expect(run.completedSteps).not.toContain('validate-persist');
   });
 
-  it('archive 正向：安玻空间默认走归档证据分支，标注 archived-public 且不扣 DISCOVERY_LEAD', async () => {
+  it('archive 正向：安玻空间默认走归档证据分支，标注 archived-public 且不调实时模型', async () => {
     const fixture = createWorkflowFixture({}, new FakeModelGateway());
     fixture.principal.tenantId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
     const company = await fixture.repository.createCompany(fixture.principal, {
@@ -963,7 +966,8 @@ describe('buyer_discovery 工作流', () => {
     const run = await runWorkflow(fixture, 'buyer_discovery', { companyId: company.id, targetCount: 2 });
     expect(run.status).toBe('completed');
     expect(run.completedSteps).toContain('archive-persist');
-    expect(run.completedSteps).not.toContain('consume-discovery-quota');
+    // 归档证据分支不调实时模型——archived-public 语义的核心承诺
+    expect(run.completedSteps).not.toContain('call-model');
     const output = run.output as { job: { modelMode: string; resultCount: number } };
     expect(output.job.modelMode).toBe('archived-public');
     expect(output.job.resultCount).toBeGreaterThan(0);
@@ -1805,7 +1809,9 @@ describe('R3 范围继承与裁剪回归', () => {
       criteria: { buyerSegments: ['运营商'] },
     });
     expect(other.status).toBe('failed');
-    expect(other.completedSteps).not.toContain('consume-quota');
+    // 覆盖范围拒绝须发生在持久化之前——失败点位置保护
+    expect(other.completedSteps).not.toContain('validate-persist');
+    expect(other.completedSteps).not.toContain('archive-persist');
   });
 
   it('归档买家来源拒绝所选产品或税号超出覆盖范围', async () => {
@@ -1819,7 +1825,8 @@ describe('R3 范围继承与裁剪回归', () => {
     });
     expect(wrongProduct.status).toBe('failed');
     expect(wrongProduct.error).toContain('已有买家资料适用于玻璃制绝缘子');
-    expect(wrongProduct.completedSteps).not.toContain('consume-quota');
+    expect(wrongProduct.completedSteps).not.toContain('validate-persist');
+    expect(wrongProduct.completedSteps).not.toContain('archive-persist');
     const otherHs = await seedMarketWithScope(fixture, company.id, profile.id, { hsCode: '123456' });
     const hsRun = await runWorkflow(fixture, 'buyer_discovery', {
       companyId: company.id,

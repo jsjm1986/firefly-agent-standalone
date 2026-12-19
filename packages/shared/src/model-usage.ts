@@ -13,6 +13,8 @@ export type ModelUsageRecord = {
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;
+  /** 时长计量维度（秒）：音视频转写等无 token usage 的调用按真实时长上报。 */
+  durationSeconds?: number;
 };
 
 export type ModelBillingHooks = {

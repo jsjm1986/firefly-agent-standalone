@@ -11,28 +11,43 @@ describe('BE-12 计费路由', () => {
     expect(res.statusCode).toBe(401);
   });
 
-  it('初始余额为零，充值后余额+台账如实呈现', async () => {
+  it('注册种子额度入账+充值后余额+台账如实呈现+幂等键防双击', async () => {
     const { app } = await createTestApp();
     const { token } = await registerUser(app);
 
+    // 拍板「注册送种子余额」：新租户注册即入账启用额度（缺省 $50=5000 分），
+    // 台账首笔为 ADJUSTMENT 种子而非充值——试用语义由余额承载。
     const initial = await app.inject({ method: 'GET', url: '/api/v1/billing', headers: auth(token) });
     expect(initial.statusCode).toBe(200);
-    expect(initial.json().balance.cents).toBe(0);
+    expect(initial.json().balance.cents).toBe(5000);
+    expect(initial.json().transactions[0].kind).toBe('ADJUSTMENT');
+    expect(initial.json().transactions[0].note).toContain('新租户启用额度');
 
     const recharge = await app.inject({
       method: 'POST',
       url: '/api/v1/billing/recharge',
       headers: auth(token),
-      payload: { amountCents: 50000, note: '首充 500 元' },
+      payload: { amountCents: 50000, note: '首充 500 元', idempotencyKey: 'test-key-0001' },
     });
     expect(recharge.statusCode).toBe(200);
-    expect(recharge.json().balance.cents).toBe(50000);
-    expect(recharge.json().balance.display).toBe('500.00');
+    expect(recharge.json().balance.cents).toBe(55000);
+    expect(recharge.json().balance.display).toBe('550.00');
+
+    // 幂等键重放：同键双击不重复入账（真金白银路径防重）
+    const replay = await app.inject({
+      method: 'POST',
+      url: '/api/v1/billing/recharge',
+      headers: auth(token),
+      payload: { amountCents: 50000, note: '首充 500 元', idempotencyKey: 'test-key-0001' },
+    });
+    expect(replay.statusCode).toBe(200);
+    expect(replay.json().balance.cents).toBe(55000);
 
     const view = await app.inject({ method: 'GET', url: '/api/v1/billing', headers: auth(token) });
     const body = view.json();
-    expect(body.balance.cents).toBe(50000);
-    expect(body.transactions).toHaveLength(1);
+    expect(body.balance.cents).toBe(55000);
+    // 种子+充值=两笔台账（幂等重放不产生第三笔）
+    expect(body.transactions).toHaveLength(2);
     expect(body.transactions[0].kind).toBe('RECHARGE');
     expect(body.transactions[0].note).toBe('首充 500 元');
     expect(body.summary.spend30dCents).toBe(0);

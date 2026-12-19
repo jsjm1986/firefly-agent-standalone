@@ -54,8 +54,19 @@ it('主动探测：200 落 OK、401 落 AUTH_ERROR、网络异常落 UNREACHABLE
   expect(account.health.state).toBe('AUTH_ERROR');
   expect(account.health.lastError).toContain('401');
 
-  // 场景二：恢复 200 → OK 翻转且 lastSuccessAt 落库
+  // 场景二：5 分钟冷却期内的重复探测不重新外呼——返回缓存结果（防 Meta API 放大语义锁定）：
+  // graph 已恢复 200，冷却期内仍返回缓存的 AUTH_ERROR。
   graphStatus = 200;
+  const cooled = await app.inject({ url: base + '/probe', headers, method: 'POST', payload: {} });
+  expect(cooled.json().results['11']).toBe('AUTH_ERROR');
+
+  // 场景三：冷却期外（checkedAt 拨回 6 分钟前）→ 真实重新探测翻转 OK
+  const healthKey = 'wa-health:11';
+  const record = (await setup.repository.listWorkspaceRecords(p, companyId, 'DISPATCH', healthKey))[0];
+  await setup.repository.updateWorkspaceRecord(p, companyId, 'DISPATCH', healthKey, {
+    ...(record!.data as Record<string, unknown>),
+    checkedAt: new Date(Date.now() - 6 * 60_000).toISOString(),
+  } as never);
   const probe2 = await app.inject({ url: base + '/probe', headers, method: 'POST', payload: {} });
   expect(probe2.json().results['11']).toBe('OK');
   const view2 = await app.inject({ url: base, headers });

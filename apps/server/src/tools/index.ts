@@ -1858,7 +1858,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
             plan.dailyLimit +
             ' 家，剩余 ' +
             (plan.days - plan.completed) +
-            ' 轮。按轮消耗研究额度，只生成候选，不联系客户。',
+            ' 轮。研究调用模型按实际用量计费，只生成候选，不联系客户。',
         };
       },
     },
@@ -2238,10 +2238,11 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
         balanceCents: balance?.balanceCents ?? 0,
         spend30dCents: recent.reduce((sum, e) => sum + e.costCents, 0),
         tokens30d: recent.reduce((sum, e) => sum + e.totalTokens, 0),
+        currency: balance?.currency ?? 'USD',
         byCapability: [...byCapability.entries()].map(([capability, row]) => ({ capability, ...row })),
       };
       return {
-        output: { ...summary, currency: 'CNY', model: '余额制·按实际 token 用量计扣，余额不足时 AI 调用将被拦截' },
+        output: { ...summary, model: '余额制·按实际 token 用量计扣，余额不足时 AI 调用将被拦截' },
         summary: '已读取余额与用量摘要',
         ui: billingBlocks(summary),
       };
@@ -2289,7 +2290,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
         const company = await ctx.repository.getCompany(ctx.principal, companyId);
         return {
           args: { companyId, text },
-          userSummary: '将以下原文保存到「' + company?.displayName + '」并使用一次画像分析额度。\n' + text,
+          userSummary: '将以下原文保存到「' + company?.displayName + '」并执行画像分析（按 token 实际用量计费）。\n' + text,
         };
       },
     },
@@ -2422,7 +2423,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
             segments +
             signals +
             (exploratory ? '产品或用途尚未核对，本次仅供探索。' : '') +
-            (scope.recheckSourcesOnly ? '只复查已有网页和公共采购接口，不调用模型搜索。' : '使用一次研究额度。') +
+            (scope.recheckSourcesOnly ? '只复查已有网页和公共采购接口，不调用模型搜索。' : '调用模型研究，按 token 实际用量计费。') +
             '只生成报告，等你选择市场后再找买家。',
         };
       },
@@ -3511,7 +3512,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
       'external',
     ),
 
-    // ---- 第二波核心修复：触达主链 / 商机 / 市场 / 配额接线 ----
+    // ---- 第二波核心修复：触达主链 / 商机 / 市场 ----
 
     writeTool(
       'customer_register_channel',
@@ -4175,47 +4176,53 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
       },
     ),
 
-    readTool('memory_suggest', '基于最近会话消息建议客户记忆条目（消耗 AI 配额）。', z.object({ customerId: id }), async (input, ctx) => {
-      const customer = await ctx.repository.getCustomer(ctx.principal, input.customerId);
-      if (!customer || (ctx.companyId && ctx.companyId !== customer.companyId)) throw new AppError(404, 'CUSTOMER_NOT_FOUND', '客户不存在');
-      const conversation = await ctx.repository.getCustomerConversation(ctx.principal, input.customerId);
-      const messages = conversation ? (await ctx.repository.listConversationMessages(ctx.principal, conversation.id)).slice(-35) : [];
-      if (!messages.length)
+    readTool(
+      'memory_suggest',
+      '基于最近会话消息建议客户记忆条目（按 token 实际用量计费）。',
+      z.object({ customerId: id }),
+      async (input, ctx) => {
+        const customer = await ctx.repository.getCustomer(ctx.principal, input.customerId);
+        if (!customer || (ctx.companyId && ctx.companyId !== customer.companyId))
+          throw new AppError(404, 'CUSTOMER_NOT_FOUND', '客户不存在');
+        const conversation = await ctx.repository.getCustomerConversation(ctx.principal, input.customerId);
+        const messages = conversation ? (await ctx.repository.listConversationMessages(ctx.principal, conversation.id)).slice(-35) : [];
+        if (!messages.length)
+          return {
+            output: { items: [] },
+            summary: '暂无会话消息，无法建议记忆',
+            ui: [emptyNotice('暂无会话消息', '先有客户往来消息后才能建议记忆。')],
+          };
+        let items: unknown[] = [];
+        if (typeof ctx.modelGateway.suggestMemory === 'function') {
+          const rawSuggestions = await ctx.modelGateway.suggestMemory({ customer, conversation, messages } as never);
+          items = Array.isArray(rawSuggestions) ? rawSuggestions : arr(obj(rawSuggestions)['items']);
+        } else {
+          items = messages
+            .slice(-2)
+            .map((message) => ({ sourceMessageId: message.id, kind: '待确认', text: message.chineseText, quote: message.originalText }));
+        }
         return {
-          output: { items: [] },
-          summary: '暂无会话消息，无法建议记忆',
-          ui: [emptyNotice('暂无会话消息', '先有客户往来消息后才能建议记忆。')],
+          output: { items },
+          summary: `建议了 ${items.length} 条记忆条目`,
+          ui: items.length
+            ? [
+                uiBlock(
+                  'DataTable',
+                  {
+                    title: '记忆建议',
+                    columns: [
+                      { key: 'kind', title: '类型' },
+                      { key: 'text', title: '内容' },
+                    ],
+                    rows: items.map((item) => ({ kind: String(obj(item)['kind'] ?? ''), text: String(obj(item)['text'] ?? '') })),
+                  },
+                  '展示记忆建议',
+                ),
+              ]
+            : [emptyNotice('暂无可建议的记忆', '近期会话没有可提取的记忆信号。')],
         };
-      let items: unknown[] = [];
-      if (typeof ctx.modelGateway.suggestMemory === 'function') {
-        const rawSuggestions = await ctx.modelGateway.suggestMemory({ customer, conversation, messages } as never);
-        items = Array.isArray(rawSuggestions) ? rawSuggestions : arr(obj(rawSuggestions)['items']);
-      } else {
-        items = messages
-          .slice(-2)
-          .map((message) => ({ sourceMessageId: message.id, kind: '待确认', text: message.chineseText, quote: message.originalText }));
-      }
-      return {
-        output: { items },
-        summary: `建议了 ${items.length} 条记忆条目`,
-        ui: items.length
-          ? [
-              uiBlock(
-                'DataTable',
-                {
-                  title: '记忆建议',
-                  columns: [
-                    { key: 'kind', title: '类型' },
-                    { key: 'text', title: '内容' },
-                  ],
-                  rows: items.map((item) => ({ kind: String(obj(item)['kind'] ?? ''), text: String(obj(item)['text'] ?? '') })),
-                },
-                '展示记忆建议',
-              ),
-            ]
-          : [emptyNotice('暂无可建议的记忆', '近期会话没有可提取的记忆信号。')],
-      };
-    }),
+      },
+    ),
 
     companyWriteTool(
       'customer_import',

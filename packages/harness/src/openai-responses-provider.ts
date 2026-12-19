@@ -11,6 +11,7 @@
  * 错误语义与 OpenAiCompatibleChatProvider 一致：中文 + 脱敏 + 不跨供应商回退。
  */
 import { ChatProviderError, redactSecrets } from './chat-provider.js';
+import { assertModelCallAllowed, emitModelUsage } from '@firefly/shared';
 import type { ChatMessage, ChatProvider, ChatRequest, ChatResponse, ChatToolSpec } from './chat-provider.js';
 import type { ToolCallRequest } from './types.js';
 import { httpError, safeReadText } from './openai-chat-provider.js';
@@ -73,6 +74,9 @@ export class OpenAiResponsesProvider implements ChatProvider {
     const timeoutSignal = AbortSignal.timeout(this.timeoutMs);
     const signal = request.signal ? AbortSignal.any([request.signal, timeoutSignal]) : timeoutSignal;
 
+    // BE-12：调用前余额闸（未注册钩子时无操作）。
+    await assertModelCallAllowed();
+
     let response: Response;
     try {
       response = await this.fetchImpl(`${this.baseUrl}/responses`, {
@@ -110,6 +114,16 @@ export class OpenAiResponsesProvider implements ChatProvider {
         cause: error instanceof Error ? error.message : String(error),
       });
     }
+
+    // BE-12：真实 usage 上报（responses 协议命名 input/output/total_tokens；缺失如实零值不编造）。
+    const usageRaw = (parsed as { usage?: { input_tokens?: number; output_tokens?: number; total_tokens?: number } }).usage;
+    await emitModelUsage({
+      provider: this.providerLabel,
+      model: String(body.model),
+      promptTokens: usageRaw?.input_tokens ?? 0,
+      completionTokens: usageRaw?.output_tokens ?? 0,
+      totalTokens: usageRaw?.total_tokens ?? 0,
+    });
 
     return parseResponse(this.providerLabel, parsed);
   }

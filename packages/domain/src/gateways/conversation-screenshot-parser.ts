@@ -3,6 +3,7 @@
  * `系统文件/apps/api/dist/src/model/conversation-screenshot-parser.js`。
  * 中文提示词与错误文案原样保留。
  */
+import { assertModelCallAllowed, emitModelUsage } from '@firefly/shared';
 import { AppError } from '../errors.js';
 import { screenshotJsonSchema } from '../schemas/screenshot.js';
 
@@ -74,6 +75,9 @@ export class ConversationScreenshotParser {
     { mimeType, data }: ScreenshotParseInput,
   ): Promise<ScreenshotParseResult> {
     if (!endpoint.apiKey) throw new AppError(503, 'VISION_MODEL_NOT_CONFIGURED', '截图识别模型尚未配置');
+    // BE-12：调用前余额闸（未注册钩子时无操作）。租户余额闸不触发跨供应商 fallback——
+    // AppError(402) 无 details.status，parse() 的 quotaOrUnavailable 判定不命中，语义正确。
+    await assertModelCallAllowed();
     const imageUrl = `data:${mimeType};base64,${data.toString('base64')}`;
     let response: Response;
     try {
@@ -106,7 +110,19 @@ export class ConversationScreenshotParser {
       });
     }
     if (!response.ok) throw new AppError(502, 'VISION_MODEL_REJECTED', '截图识别服务未能处理该图片', { status: response.status });
-    const raw = (await response.json()) as { output_text?: string; output?: unknown };
+    const raw = (await response.json()) as {
+      output_text?: string;
+      output?: unknown;
+      usage?: { input_tokens?: number; output_tokens?: number; total_tokens?: number };
+    };
+    // BE-12：视觉解析真实 usage 上报（detail:high 成本不低；缺失如实零值不编造）。
+    await emitModelUsage({
+      provider: 'OpenAI-vision',
+      model: endpoint.model,
+      promptTokens: raw.usage?.input_tokens ?? 0,
+      completionTokens: raw.usage?.output_tokens ?? 0,
+      totalTokens: raw.usage?.total_tokens ?? 0,
+    });
     const outputText =
       typeof raw.output_text === 'string'
         ? raw.output_text

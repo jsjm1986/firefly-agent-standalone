@@ -140,10 +140,11 @@ export class OpenAISourceContentExtractor implements SourceContentExtractor {
     }
     const form = new FormData();
     form.append('model', this.transcriptionModel);
-    form.append('response_format', 'json');
+    // verbose_json 携带 duration——按时长计量的事实源（json 格式无时长字段）。
+    form.append('response_format', 'verbose_json');
     form.append('prompt', '这是工业B2B企业资料。请准确保留企业名、产品型号、技术规格、标准、认证、国家、项目、日期和商务术语。');
     form.append('file', new Blob([new Uint8Array(input.data)], { type: input.mimeType }), input.filename);
-    // BE-12：调用前余额闸（转写按分钟计费的精确计量无公开 usage 字段，闸仍生效）。
+    // BE-12：调用前余额闸。
     await assertModelCallAllowed();
     let response: Response;
     try {
@@ -164,8 +165,19 @@ export class OpenAISourceContentExtractor implements SourceContentExtractor {
         responseBody: await response.text(),
       });
     }
-    const payload = (await response.json()) as { text?: unknown };
+    const payload = (await response.json()) as { text?: unknown; duration?: unknown };
     if (typeof payload.text !== 'string') throw providerOutputError(this.providerLabel, '音视频转写', '未返回文本');
+    // BE-12 时长计量（拍板：按时长计量）：duration 为供应商返回的真实秒数——
+    // 缺失时如实零值不编造，事件仍以 tokens=0 落库保留调用事实。
+    const durationSeconds = typeof payload.duration === 'number' && Number.isFinite(payload.duration) ? payload.duration : 0;
+    await emitModelUsage({
+      provider: this.providerLabel,
+      model: this.transcriptionModel,
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0,
+      durationSeconds,
+    });
     const tag = this.providerLabel.toLowerCase();
     const warning =
       input.mimeType.startsWith('video/') || ['.mp4', '.mpeg', '.webm'].includes(extension)

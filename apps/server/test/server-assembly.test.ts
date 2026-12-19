@@ -85,7 +85,18 @@ describe('模型网关装配 · MODEL_PROVIDER 接线', () => {
     const app = await buildServer({ env: testEnv(), runMigrations: false });
     const health = await app.inject({ method: 'GET', url: '/api/v1/health' });
     expect(health.statusCode).toBe(200);
-    expect(health.json().database.mode).toBe('memory');
+    // 脱敏契约（A3 暴露面整改）：未认证仅知存活——拓扑明细不得泄露给未认证探测。
+    expect(health.json()).toEqual({ ok: true });
+    // 认证后拓扑明细可见——内存模式核验走认证路径（原断言意图不丢失）。
+    const reg = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/register',
+      payload: { tenantName: '健康测试', displayName: '测试员', email: 'health@example.com', password: 'passw0rd123' },
+    });
+    expect(reg.statusCode).toBe(201);
+    const token = (reg.json() as { token: string }).token;
+    const authed = await app.inject({ method: 'GET', url: '/api/v1/health', headers: { authorization: `Bearer ${token}` } });
+    expect(authed.json().database.mode).toBe('memory');
     await app.close();
   });
 });

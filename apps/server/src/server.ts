@@ -323,7 +323,7 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
   const modelPriceBook = pool ? createPostgresModelPriceBook(pool) : createMemoryModelPriceBook();
   // BE-12 余额制计量：存储单实例 + 模块级钩子注册（供应商边界断言/上报经 ALS 归属租户）。
   const meteringStore = pool ? createPostgresMeteringStore(pool) : createMemoryMeteringStore();
-  registerBillingHooks({
+  const billingHooks = registerBillingHooks({
     metering: meteringStore,
     priceBook: modelPriceBook,
     enforcementEnabled: env.BILLING_ENFORCEMENT_ENABLED,
@@ -489,6 +489,8 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
     repository,
     ...(options.emailDns ? { emailDns: options.emailDns as EmailDnsResolver } : {}),
     ...(options.fetchFn ? { fetchFn: options.fetchFn } : {}),
+    // DNS 解析桩透传：缺失时测试环境真实 resolveMx 外呼——慢/离线/VPN 下无常数界，是全量负载 flake 之源。
+    ...(options.dnsResolver ? { dnsResolver: options.dnsResolver } : {}),
     ...(options.pauseBetweenSends ? { pauseBetweenSends: options.pauseBetweenSends } : {}),
     ...(options.smtpTransport ? { smtpTransport: options.smtpTransport } : {}),
     ...(options.imapTransport ? { imapTransport: options.imapTransport } : {}),
@@ -617,7 +619,6 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
         }
       : {}),
     privateTenantId: env.FIREFLY_PRIVATE_TENANT_ID,
-    billingEnforcementEnabled: env.BILLING_ENFORCEMENT_ENABLED,
     syncInbox: (principal, companyId, requestId) => syncCompanyInbox(emailContext, principal, companyId, requestId),
     scheduleInbox: (principal, companyId, subscription, dueAt) =>
       scheduleCompanyInbox(workflowRunner!, principal, companyId, subscription, dueAt),
@@ -883,7 +884,12 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
       const run = await harnessStore.getRun(runId);
       const thread = run ? await harnessStore.getThread(run.threadId) : null;
       if (!thread?.tenantId) return fn();
-      return runWithMeteringContext({ tenantId: thread.tenantId, companyId: thread.companyId ?? undefined, capability: 'main-chat' }, fn);
+      // taskRunId 填 harness run id（三级归属在主对话车道补齐任务级）；
+      // 显式覆盖防「工作流内触发 postMessage」未来路径继承父级 runId 的泄漏。
+      return runWithMeteringContext(
+        { tenantId: thread.tenantId, companyId: thread.companyId ?? undefined, taskRunId: runId, capability: 'main-chat' },
+        fn,
+      );
     },
   });
 
@@ -960,47 +966,60 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
   await app.register(multipart);
 
   app.get('/health', async () => ({ ok: true, service: 'firefly-server' }));
-  app.get('/api/v1/health', async () => ({
-    ok: true,
-    database: pool
-      ? await repository.checkHealth().catch((error) => ({ ok: false, detail: error instanceof Error ? error.message : String(error) }))
-      : { ok: true, mode: 'memory' },
-    models: {
-      configuredProvider: env.MODEL_PROVIDER,
-      autoFallbackToDeepSeek: Boolean(env.OPENAI_API_KEY && env.DEEPSEEK_API_KEY && env.MODEL_PROVIDER !== 'fake'),
-      chat:
-        chatProvider instanceof FallbackChatProvider
-          ? chatProvider.getStatus()
-          : {
-              activeProvider: env.MODEL_PROVIDER === 'deepseek' ? 'DeepSeek' : env.MODEL_PROVIDER === 'fake' ? 'Fake' : 'OpenAI',
-              inFallback: false,
-              fallbackUntil: null,
-              lastReason: null,
-            },
-      gateway:
-        modelGateway instanceof HybridModelGateway
-          ? modelGateway.getStatus()
-          : {
-              mode: env.MODEL_PROVIDER,
-              inFallback: false,
-              fallbackUntil: null,
-              lastReason: null,
-            },
-    },
-    context: {
-      maxSteps: env.AGENT_MAX_STEPS,
-      maxTranscriptMessages: env.AGENT_MAX_TRANSCRIPT_MESSAGES,
-      compactionTriggerMessages: env.AGENT_COMPACTION_TRIGGER_MESSAGES,
-      compactionTriggerChars: env.AGENT_COMPACTION_TRIGGER_CHARS,
-      compactionKeepRecentTurns: env.AGENT_COMPACTION_KEEP_RECENT_TURNS,
-      slimToolResultAfterTurns: env.AGENT_SLIM_TOOL_AFTER_TURNS,
-      slimToolResultMaxChars: env.AGENT_SLIM_TOOL_MAX_CHARS,
-    },
-  }));
+  // 详细健康视图属部署侦察信息（供应商拓扑/降级状态/上下文调参）——
+  // 未认证调用方只得最小存活断言；持有有效会话的成员才见细节（审查 P2 整改）。
+  app.get('/api/v1/health', async (request) => {
+    let authenticated = false;
+    try {
+      await request.jwtVerify();
+      authenticated = true;
+    } catch {
+      authenticated = false;
+    }
+    if (!authenticated) return { ok: true };
+    return {
+      ok: true,
+      database: pool
+        ? await repository.checkHealth().catch((error) => ({ ok: false, detail: error instanceof Error ? error.message : String(error) }))
+        : { ok: true, mode: 'memory' },
+      models: {
+        configuredProvider: env.MODEL_PROVIDER,
+        autoFallbackToDeepSeek: Boolean(env.OPENAI_API_KEY && env.DEEPSEEK_API_KEY && env.MODEL_PROVIDER !== 'fake'),
+        chat:
+          chatProvider instanceof FallbackChatProvider
+            ? chatProvider.getStatus()
+            : {
+                activeProvider: env.MODEL_PROVIDER === 'deepseek' ? 'DeepSeek' : env.MODEL_PROVIDER === 'fake' ? 'Fake' : 'OpenAI',
+                inFallback: false,
+                fallbackUntil: null,
+                lastReason: null,
+              },
+        gateway:
+          modelGateway instanceof HybridModelGateway
+            ? modelGateway.getStatus()
+            : {
+                mode: env.MODEL_PROVIDER,
+                inFallback: false,
+                fallbackUntil: null,
+                lastReason: null,
+              },
+      },
+      context: {
+        maxSteps: env.AGENT_MAX_STEPS,
+        maxTranscriptMessages: env.AGENT_MAX_TRANSCRIPT_MESSAGES,
+        compactionTriggerMessages: env.AGENT_COMPACTION_TRIGGER_MESSAGES,
+        compactionTriggerChars: env.AGENT_COMPACTION_TRIGGER_CHARS,
+        compactionKeepRecentTurns: env.AGENT_COMPACTION_KEEP_RECENT_TURNS,
+        slimToolResultAfterTurns: env.AGENT_SLIM_TOOL_AFTER_TURNS,
+        slimToolResultMaxChars: env.AGENT_SLIM_TOOL_MAX_CHARS,
+      },
+    };
+  });
 
   await registerAuthRoutes(app, {
     env,
     repository,
+    ...(meteringStore ? { metering: meteringStore } : {}),
     seedAnboDemo:
       options.seedAnboDemo === false
         ? undefined
@@ -1033,6 +1052,7 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
     ...(options.fetchFn ? { fetcher: options.fetchFn as never } : {}),
   });
   await registerModelSlotsRoutes(app, {
+    invalidatePriceCache: () => billingHooks.invalidatePriceCache(),
     env,
     repository,
     modelGateway,
@@ -1041,7 +1061,7 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
     modelPriceBook,
     ...(options.fetchFn ? { fetcher: options.fetchFn as never } : {}),
   });
-  registerBillingRoutes(app, { metering: meteringStore });
+  registerBillingRoutes(app, { metering: meteringStore, enforcementEnabled: env.BILLING_ENFORCEMENT_ENABLED });
   registerWhatsApp(app, repository, env, options.fetchFn);
   await registerIntegrationRoutes(app, { env, repository });
   await registerMarketRoutes(app, { repository });

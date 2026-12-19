@@ -1886,9 +1886,12 @@ export function billingBlocks(input: {
   balanceCents: number;
   spend30dCents: number;
   tokens30d: number;
+  currency?: string;
   byCapability: Array<{ capability: string; costCents: number; totalTokens: number; calls: number }>;
 }): UiBlock[] {
-  const yuan = (cents: number) => `¥${formatNumber(cents / 100)}`;
+  // 币种符号随余额事实——此前硬编码 ¥ 与数据层 USD 错位（金钱事实错误标注，审查实证）。
+  const symbol = input.currency === 'CNY' ? '¥' : input.currency === 'EUR' ? '€' : '$';
+  const yuan = (cents: number) => `${symbol}${formatNumber(cents / 100)}`;
   const metrics = [
     { label: '账户余额', value: yuan(input.balanceCents), hint: input.balanceCents < 0 ? '已透支，请充值' : '余额制·按实际用量计扣' },
     { label: '近 30 天消耗', value: yuan(input.spend30dCents), hint: `${formatNumber(input.tokens30d)} tokens` },

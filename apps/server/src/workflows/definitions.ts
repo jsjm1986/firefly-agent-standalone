@@ -223,8 +223,6 @@ export type WorkflowDeps = {
   publicProcurement?: ProcurementReader;
   /** 私有案例租户 id：命中时复盘聚合剔除演练数据（对齐旧 privateCase 语义）。 */
   privateTenantId?: string;
-  /** 配额强制开关（对齐旧 env.BILLING_ENFORCEMENT_ENABLED）；装配层必须显式传入。 */
-  billingEnforcementEnabled?: boolean;
   /** 全自动外贸托管依赖（提供时注册 autopilot_cycle 工作流）。 */
   autopilot?: AutopilotDeps;
   /** 全球勘探依赖（提供时注册 frontier_explore_round 工作流）。 */
@@ -871,7 +869,6 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
         const conditional = !readiness.hasProduct || !readiness.hasUse;
         return { company, profile: businessProfile(profile, claims), claims, scope, anbo, useArchive, conditional, readiness };
       });
-      // 配额：对齐旧 requireEntitlement('AI_ACTION')，official/archive 同样扣减。
       // 市场研究可读取贸易统计、归档、公开采购或联网模型。
       let generated: unknown;
       let metaOverride: z.infer<typeof meta> | null = null;
@@ -1252,7 +1249,7 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
         const anbo = isAnboSpace(p, company);
         // 数据源约束 + 国家范围守卫（逐行移植旧 market.js discovery-jobs）。
         // 许可判断按「生效 provider」（同 market_research 修复）：否则非安玻租户的 archive
-        // 请求因 provider 缺省被放行，落入 live 分支扣 DISCOVERY_LEAD 配额产出模拟线索。
+        // 请求因 provider 缺省被放行，落入 live 分支产出模拟线索。
         const effectiveProvider =
           input.providerId ?? (input.sourceMode ? selectedProviders[input.sourceMode as keyof typeof selectedProviders] : undefined);
         if (!permittedInput('discovery', input.sourceMode ?? '', effectiveProvider, anbo)) {
@@ -1447,7 +1444,7 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
         for (const name of known.identities) priorIdentities.add(name);
         for (const domain of known.domains) priorDomains.add(domain);
       }
-      // AI_ACTION 配额只在确实研究新增买家时扣减。
+      // 模型调用只在确实研究新增买家时发生。
       const scopeCandidates = <
         T extends {
           countryCode: string;
@@ -2637,7 +2634,7 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
         nextStepAt: z.string().datetime().optional(),
       })
       .superRefine((value, issueCtx) => {
-        // 创建时恢复旧 createBody 全量必填校验（zod 拒绝 → 400 VALIDATION_ERROR，先于配额与模型）。
+        // 创建时恢复旧 createBody 全量必填校验（zod 拒绝 → 400 VALIDATION_ERROR，先于模型调用）。
         if (!value.create) return;
         const fail = (path: string, message: string): void => {
           issueCtx.addIssue({ code: 'custom', path: [path], message });

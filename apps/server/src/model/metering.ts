@@ -3,9 +3,9 @@
  *
  * 三表一体：metering_events（逐次计量，租户/任务/能力三级归属）+
  * tenant_balances（余额，分）+ balance_transactions（台账）。
- * 扣减原子性：pg 单事务内「条件更新余额（不足不扣）→ 插事件 → 插台账」，
- * 余额不足时整事务回滚并返回 insufficient 标记——不产生无台账的扣减，
- * 也不产生已扣费无计量事件的幽灵账单。
+ * 扣减原子性：pg 单事务内「原子 UPDATE 余额（行锁串行并发）→ 插事件 → 插台账」。
+ * 余额允许为负——预检闸才是限额手段，并发窗口的微小超扣如实呈现（对齐云计费惯例）；
+ * 绝不产生「已调用无计量事件」的幽灵消耗。
  *
  * 上下文归属经 AsyncLocalStorage：工作流执行器/会话循环/路由入口建立
  * 租户+任务+能力上下文，供应商边界上报 usage 时读取——不改二十余处调用签名。
@@ -56,6 +56,8 @@ export type MeteringEvent = {
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;
+  /** 时长计量维度（秒）：音视频转写无 token usage，按 verbose_json 返回的真实时长计费。null=纯 token 事件。 */
+  durationSeconds: number | null;
   costCents: number;
   currency: string;
   createdAt: string;
@@ -77,6 +79,7 @@ export type BalanceTransaction = {
   meteringEventId: string | null;
   note: string | null;
   actorUserId: string | null;
+  idempotencyKey: string | null;
   createdAt: string;
 };
 
@@ -91,6 +94,7 @@ export type RecordMeteringInput = {
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;
+  durationSeconds?: number | null;
   costCents: number;
   currency?: string;
 };
@@ -105,13 +109,15 @@ export interface MeteringStore {
   /** 调用前余额闸读取：余额（分）。无余额行视为 0。 */
   readBalanceCents(tenantId: string): Promise<number>;
   getBalanceView(tenantId: string): Promise<BalanceView>;
-  /** 管理员充值/调整：原子加额+台账。amountCents 正负皆可（充值正、调减负）。 */
+  /** 管理员充值/调整：原子加额+台账。amountCents 正负皆可（充值正、调减负）。
+   * idempotencyKey 携带时同键重放为幂等空操作（返回当前余额不重复入账）——双击/重试不双计。 */
   adjustBalance(
     tenantId: string,
     amountCents: number,
     kind: 'RECHARGE' | 'ADJUSTMENT',
     note: string,
     actorUserId?: string,
+    idempotencyKey?: string,
   ): Promise<BalanceView>;
   listEvents(tenantId: string, opts?: { limit?: number; since?: string; until?: string }): Promise<MeteringEvent[]>;
   listTransactions(tenantId: string, limit?: number): Promise<BalanceTransaction[]>;
@@ -123,6 +129,7 @@ export function createMemoryMeteringStore(): MeteringStore {
   const events: MeteringEvent[] = [];
   const balances = new Map<string, { balanceCents: number; currency: string; updatedAt: string }>();
   const transactions: BalanceTransaction[] = [];
+  const idempotencyKeys = new Set<string>();
   const now = () => new Date().toISOString();
   const ensure = (tenantId: string) => {
     if (!balances.has(tenantId)) balances.set(tenantId, { balanceCents: 0, currency: 'USD', updatedAt: now() });
@@ -145,6 +152,7 @@ export function createMemoryMeteringStore(): MeteringStore {
         promptTokens: input.promptTokens,
         completionTokens: input.completionTokens,
         totalTokens: input.totalTokens,
+        durationSeconds: input.durationSeconds ?? null,
         costCents: input.costCents,
         currency: input.currency ?? 'USD',
         createdAt: now(),
@@ -159,6 +167,7 @@ export function createMemoryMeteringStore(): MeteringStore {
         meteringEventId: event.id,
         note: null,
         actorUserId: null,
+        idempotencyKey: null,
         createdAt: now(),
       });
       return { outcome: 'recorded', event };
@@ -170,10 +179,13 @@ export function createMemoryMeteringStore(): MeteringStore {
       const bal = ensure(tenantId);
       return { tenantId, balanceCents: bal.balanceCents, currency: bal.currency, updatedAt: bal.updatedAt };
     },
-    async adjustBalance(tenantId, amountCents, kind, note, actorUserId) {
+    async adjustBalance(tenantId, amountCents, kind, note, actorUserId, idempotencyKey) {
       const bal = ensure(tenantId);
+      if (idempotencyKey && idempotencyKeys.has(tenantId + ':' + idempotencyKey))
+        return { tenantId, balanceCents: bal.balanceCents, currency: bal.currency, updatedAt: bal.updatedAt };
       bal.balanceCents += amountCents;
       bal.updatedAt = now();
+      if (idempotencyKey) idempotencyKeys.add(tenantId + ':' + idempotencyKey);
       transactions.push({
         id: randomUUID(),
         tenantId,
@@ -183,6 +195,7 @@ export function createMemoryMeteringStore(): MeteringStore {
         meteringEventId: null,
         note,
         actorUserId: actorUserId ?? null,
+        idempotencyKey: idempotencyKey ?? null,
         createdAt: now(),
       });
       return { tenantId, balanceCents: bal.balanceCents, currency: bal.currency, updatedAt: bal.updatedAt };
@@ -224,6 +237,7 @@ const mapEvent = (row: Record<string, unknown>): MeteringEvent => ({
   promptTokens: Number(row.prompt_tokens),
   completionTokens: Number(row.completion_tokens),
   totalTokens: Number(row.total_tokens),
+  durationSeconds: row.duration_seconds == null ? null : Number(row.duration_seconds),
   costCents: Number(row.cost_cents),
   currency: String(row.currency),
   createdAt: new Date(String(row.created_at)).toISOString(),
@@ -238,6 +252,7 @@ const mapTx = (row: Record<string, unknown>): BalanceTransaction => ({
   meteringEventId: row.metering_event_id ? String(row.metering_event_id) : null,
   note: row.note ? String(row.note) : null,
   actorUserId: row.actor_user_id ? String(row.actor_user_id) : null,
+  idempotencyKey: row.idempotency_key ? String(row.idempotency_key) : null,
   createdAt: new Date(String(row.created_at)).toISOString(),
 });
 
@@ -262,8 +277,8 @@ export function createPostgresMeteringStore(pool: PoolLike): MeteringStore {
         );
         const eventId = randomUUID();
         const ev = await client.query(
-          `INSERT INTO metering_events(id, tenant_id, company_id, task_run_id, capability, lane, provider, model, prompt_tokens, completion_tokens, total_tokens, cost_cents, currency)
-           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
+          `INSERT INTO metering_events(id, tenant_id, company_id, task_run_id, capability, lane, provider, model, prompt_tokens, completion_tokens, total_tokens, duration_seconds, cost_cents, currency)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
           [
             eventId,
             input.tenantId,
@@ -276,6 +291,7 @@ export function createPostgresMeteringStore(pool: PoolLike): MeteringStore {
             input.promptTokens,
             input.completionTokens,
             input.totalTokens,
+            input.durationSeconds ?? null,
             input.costCents,
             input.currency ?? 'USD',
           ],
@@ -309,7 +325,7 @@ export function createPostgresMeteringStore(pool: PoolLike): MeteringStore {
         updatedAt: new Date(String(row.updated_at)).toISOString(),
       };
     },
-    async adjustBalance(tenantId, amountCents, kind, note, actorUserId) {
+    async adjustBalance(tenantId, amountCents, kind, note, actorUserId, idempotencyKey) {
       const client = await pool.connect();
       try {
         await client.query('BEGIN');
@@ -323,10 +339,21 @@ export function createPostgresMeteringStore(pool: PoolLike): MeteringStore {
            WHERE tenant_id = $1 RETURNING balance_cents, currency, updated_at`,
           [tenantId, amountCents],
         );
+        // 幂等键唯一索引兜底：同键并发/重放在 INSERT 处撞 23505，整事务回滚后按幂等空操作返回当前余额——
+        // 余额 UPDATE 随回滚撤销，绝不双重入账。
         await client.query(
-          `INSERT INTO balance_transactions(id, tenant_id, kind, amount_cents, balance_after_cents, note, actor_user_id)
-           VALUES($1,$2,$3,$4,$5,$6,$7)`,
-          [randomUUID(), tenantId, kind, amountCents, Number(upd.rows[0]!.balance_cents), note, actorUserId ?? null],
+          `INSERT INTO balance_transactions(id, tenant_id, kind, amount_cents, balance_after_cents, note, actor_user_id, idempotency_key)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
+          [
+            randomUUID(),
+            tenantId,
+            kind,
+            amountCents,
+            Number(upd.rows[0]!.balance_cents),
+            note,
+            actorUserId ?? null,
+            idempotencyKey ?? null,
+          ],
         );
         await client.query('COMMIT');
         return {
@@ -337,6 +364,10 @@ export function createPostgresMeteringStore(pool: PoolLike): MeteringStore {
         };
       } catch (error) {
         await client.query('ROLLBACK').catch(() => undefined);
+        if (idempotencyKey && typeof error === 'object' && error !== null && (error as { code?: unknown }).code === '23505') {
+          const view = await this.getBalanceView(tenantId);
+          return view;
+        }
         throw error;
       } finally {
         client.release();

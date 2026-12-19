@@ -46,10 +46,10 @@ describe('workspace / ui-actions / 隔离 / seed', () => {
     });
     expect(integrations.statusCode).toBe(200);
     expect(integrations.json().integrations.some((row: { id: string }) => row.id === 'openai')).toBe(true);
-    // 双轨归口后账单唯一事实源为余额制端点：注册租户无种子额度（迁移种子仅覆盖既有租户）。
+    // 双轨归口后账单唯一事实源为余额制端点：注册租户获种子额度 5000 分（NEW_TENANT_CREDIT_CENTS 默认）。
     const billing = await app.inject({ method: 'GET', url: '/api/v1/billing', headers: auth(user.token) });
     expect(billing.statusCode).toBe(200);
-    expect(billing.json().balance.cents).toBe(0);
+    expect(billing.json().balance.cents).toBe(5000);
     expect(Array.isArray(billing.json().events)).toBe(true);
     await app.close();
   });

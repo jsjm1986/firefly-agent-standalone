@@ -50,7 +50,8 @@ export function notifyUnauthorized(): void {
 
 type RequestOptions = {
   method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
-  body?: unknown;
+  /** 请求体对象——本层统一 JSON.stringify。传入字符串几乎必然是双重编码 bug（审查 P0 教训），编译期拒绝。 */
+  body?: object;
   signal?: AbortSignal;
   anonymous?: boolean;
   /** 附加请求头（如报价保存的 idempotency-key）。 */

@@ -23,7 +23,7 @@ export async function dispatchOnce<T extends { messageId: string }>(
     state: 'SENDING',
     startedAt: new Date().toISOString(),
   });
-  if (!lock) throw new AppError(409, 'DUPLICATE_MAIL', '该邮件已提交，请先核对发送记录和邮箱回执，避免重复发送。');
+  if (!lock) throw new AppError(409, 'DUPLICATE_MAIL', '该内容已提交发送，请先核对发送记录与通道回执，避免重复发送。');
   let result: T;
   try {
     result = await send();

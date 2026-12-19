@@ -13,9 +13,9 @@ const STAGE_SAMPLING = '样品测试中';
 const STAGE_WON = '已成交复购';
 
 /** 样品阶段证据：确认/索取/寄送样品且未被否定。 */
-function hasSampleEvidence(text: string) {
+export function hasSampleEvidence(text: string) {
   if (/未寄样|不要样品|不需要样品|no sample/i.test(text)) return false;
-  return /样品(?:已|已发|寄出|收到|确认|测试|评估)|(?:寄|发|送|打)样|确认样品|要求寄样|(?:samples? (?:sent|received|ordered|shipped|under test)|sample testing|sample approved)/i.test(
+  return /样品(?:已|已发|寄出|收到|确认|测试|评估)|(?:寄|发|送|打)样|确认样品|要求寄样|\b(?:samples? (?:sent|received|ordered|shipped|under test)|sample testing|sample approved)\b/i.test(
     text,
   );
 }

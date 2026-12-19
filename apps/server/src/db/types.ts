@@ -76,8 +76,8 @@ export type Registration = {
 };
 
 export type RegisterTenantOwnerInput = {
-  /** 自助注册同时开通本方企业与试用。内部导入历史账号时可只建立租户。 */
-  workspace?: { trialDays: number };
+  /** 自助注册同时开通本方企业。内部导入历史账号时可只建立租户。 */
+  workspace?: { seedWorkspace: true };
   email: string;
   tenantName: string;
   displayName: string;
@@ -1500,6 +1500,14 @@ export interface Repository {
   createConversationMessage(principal: Principal, input: CreateConversationMessageInput): Promise<ConversationMessage>;
   updateConversationMessageTranslation(principal: Principal, messageId: string, chineseText: string): Promise<ConversationMessage | null>;
   listConversationMessages(principal: Principal, conversationId: string): Promise<ConversationMessage[]>;
+  /**
+   * 通道消息计数（速率帽与往来判定专用）——只计数不取行，窗口由 since 界定（含起点）。
+   * customerId 限定单客户；direction 限定方向；两者缺省即全量窗口计数。
+   */
+  countRecentChannelMessages(
+    principal: Principal,
+    input: { companyId: string; customerId?: string; channelType: string; direction?: string; since: string },
+  ): Promise<number>;
   /**
    * 批量取多个会话的最近消息（工作区聚合防 N+1 与全量加载）：
    * 每个会话最多返回 limit 条（按 occurredAt 最新的若干条，数组内保持时间升序），

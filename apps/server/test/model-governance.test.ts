@@ -308,4 +308,45 @@ describe('BE-10 模型槽位端点', () => {
     expect(prices.some((p) => p.model === 'deepseek-flash')).toBe(true);
     await app.close();
   });
+
+  it('平台操作员闸：非名册 OWNER 403——自助注册租户不能染指全局单价簿（审查 P0 回归）', async () => {
+    // 名册只含别人——当前注册 owner@example.com 不在名册
+    const { app } = await createTestApp({ PLATFORM_OPERATOR_EMAILS: 'platform-operator@maycran.example' });
+    const { token, company } = await registerUser(app);
+    const res = await app.inject({
+      method: 'PUT',
+      url: `/api/v1/companies/${company.id}/model-prices`,
+      headers: auth(token),
+      payload: { provider: 'deepseek', model: 'deepseek-flash', inputPricePerMillion: 0, outputPricePerMillion: 0, currency: 'USD' },
+    });
+    expect(res.statusCode).toBe(403);
+    expect((res.json() as { error: { code: string } }).error.code).toBe('PLATFORM_OPERATOR_REQUIRED');
+    await app.close();
+  });
+
+  it('平台操作员闸：空名册=写完全禁用（纯运维注入语义）', async () => {
+    const { app } = await createTestApp({ PLATFORM_OPERATOR_EMAILS: '' });
+    const { token, company } = await registerUser(app);
+    const res = await app.inject({
+      method: 'PUT',
+      url: `/api/v1/companies/${company.id}/model-prices`,
+      headers: auth(token),
+      payload: { provider: 'deepseek', model: 'deepseek-flash', inputPricePerMillion: 0.07, outputPricePerMillion: 0.28, currency: 'USD' },
+    });
+    expect(res.statusCode).toBe(403);
+    await app.close();
+  });
+
+  it('平台操作员闸：名册成员（大小写不敏感）放行', async () => {
+    const { app } = await createTestApp({ PLATFORM_OPERATOR_EMAILS: 'Owner@Example.com, other@x.com' });
+    const { token, company } = await registerUser(app);
+    const res = await app.inject({
+      method: 'PUT',
+      url: `/api/v1/companies/${company.id}/model-prices`,
+      headers: auth(token),
+      payload: { provider: 'deepseek', model: 'deepseek-flash', inputPricePerMillion: 0.07, outputPricePerMillion: 0.28, currency: 'USD' },
+    });
+    expect(res.statusCode).toBe(200);
+    await app.close();
+  });
 });

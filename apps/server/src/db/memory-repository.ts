@@ -5,7 +5,6 @@ import { openWorkspace } from './registration.js';
  *
  * 语义 1:1（含以下刻意保留的行为）：
  * - 乐观并发错误 MEMORY_CHANGED / MEMORY_REPLACED（addMemory）；
- * - 幂等：注册邮箱冲突抛纯 Error('AUTH_EMAIL_EXISTS')，用量超限抛纯 Error('USAGE_LIMIT_EXCEEDED')，
  *   邀请无效抛纯 Error('INVITATION_INVALID') —— 路由层按 message 识别，不得改为 AppError；
  * - 画像与事实主张初始状态为 'PENDING'（与 Postgres 实现的 'DRAFT' 分歧，旧系统原样）；
  * - createDiscoveryJob 按 dedupeKey 全租户去重；重复线索不回写证据/联系人，仅返回带新 jobId 的副本；
@@ -274,7 +273,7 @@ export class MemoryRepository implements Repository {
     this.tenants.set(tenant.id, tenant);
     this.members.set(member.id, member);
     this.identities.set(email, { ...principal, passwordHash: input.passwordHash, displayName: member.displayName, status: 'ACTIVE' });
-    const workspace = input.workspace && (await openWorkspace(this, principal, input.tenantName, input.workspace.trialDays));
+    const workspace = input.workspace && (await openWorkspace(this, principal, input.tenantName));
     return { principal, tenant, member, ...(workspace ? { workspace } : {}) };
   }
 
@@ -1317,6 +1316,22 @@ export class MemoryRepository implements Repository {
     return [...this.conversationMessages.values()]
       .filter((item) => item.tenantId === principal.tenantId && item.conversationId === conversationId)
       .sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
+  }
+
+  async countRecentChannelMessages(
+    principal: Principal,
+    input: { companyId: string; customerId?: string; channelType: string; direction?: string; since: string },
+  ): Promise<number> {
+    let count = 0;
+    for (const item of this.conversationMessages.values()) {
+      if (item.tenantId !== principal.tenantId || item.companyId !== input.companyId) continue;
+      if (item.channelType !== input.channelType) continue;
+      if (input.customerId && item.customerId !== input.customerId) continue;
+      if (input.direction && item.direction !== input.direction) continue;
+      if (item.occurredAt < input.since) continue;
+      count += 1;
+    }
+    return count;
   }
 
   async existingMessageReferences(principal: Principal, companyId: string, refs: string[]): Promise<Set<string>> {

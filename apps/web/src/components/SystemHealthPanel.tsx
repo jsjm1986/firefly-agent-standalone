@@ -7,6 +7,7 @@ import { App, Tag } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
 import { CheckCircleOutlined, ReloadOutlined, WarningOutlined } from '@ant-design/icons';
 import { apiRequest } from '../api/client';
+import { useWorkspace } from '../WorkspaceScope';
 import { asArray, asBoolean, asNumber, asRecord, asString, isRecord, pick } from '../utils/parse';
 import { formatFullTime } from '../utils/time';
 
@@ -30,6 +31,10 @@ type HealthData = {
 
 export function SystemHealthPanel({ companyId }: { companyId: string }) {
   const { message } = App.useApp();
+  // 死信处置端点要求写角色（OWNER/ADMIN/OPERATOR）——VIEWER 渲染按钮必吃 403，
+  // 按角色隐藏而非放任报错（与端点语义同源：writeRoles）。
+  const { role } = useWorkspace();
+  const canDismiss = ['OWNER', 'ADMIN', 'OPERATOR'].includes(role);
   const [data, setData] = useState<HealthData | null>(null);
   const [loading, setLoading] = useState(true);
   const [dismissing, setDismissing] = useState<string | null>(null);
@@ -82,7 +87,7 @@ export function SystemHealthPanel({ companyId }: { companyId: string }) {
     try {
       await apiRequest(`/companies/${encodeURIComponent(companyId)}/system-health/deadletter/dismiss`, {
         method: 'POST',
-        body: JSON.stringify({ runId: dl.runId, note: note.trim() }),
+        body: { runId: dl.runId, note: note.trim() },
       });
       message.success('已处置并不再警示，运行记录保留可查');
       await reload();
@@ -142,14 +147,16 @@ export function SystemHealthPanel({ companyId }: { companyId: string }) {
                           <span className="sh-deadletter-name">
                             {dl.workflow} <small>{dl.runId.slice(0, 8)}</small>
                           </span>
-                          <button
-                            type="button"
-                            className="rg-btn rg-btn-sm"
-                            disabled={dismissing === dl.runId}
-                            onClick={() => void dismissDeadletter(dl)}
-                          >
-                            {dismissing === dl.runId ? '处置中…' : '忽略此死信'}
-                          </button>
+                          {canDismiss ? (
+                            <button
+                              type="button"
+                              className="rg-btn rg-btn-sm"
+                              disabled={dismissing === dl.runId}
+                              onClick={() => void dismissDeadletter(dl)}
+                            >
+                              {dismissing === dl.runId ? '处置中…' : '忽略此死信'}
+                            </button>
+                          ) : null}
                         </li>
                       ))}
                     </ul>
