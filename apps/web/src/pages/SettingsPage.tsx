@@ -115,9 +115,184 @@ function MemberInvitation() {
   );
 }
 
+/* ---------- 账号安全：自助改密 + 成员密码重置（安全终审 Wave 1） ---------- */
+/** 密码规则与服务端 passwordSchema 对齐：至少 10 位、含字母与数字。 */
+function validatePasswordRule(value: string): string {
+  if (value.length < 10) return '新密码至少 10 位';
+  if (!/[A-Za-z]/.test(value)) return '新密码需包含字母';
+  if (!/\d/.test(value)) return '新密码需包含数字';
+  return '';
+}
+
+function ChangePasswordSection() {
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [error, setError] = useState('');
+  const [done, setDone] = useState(false);
+  const [pending, setPending] = useState(false);
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (pending) return;
+    setError('');
+    setDone(false);
+    const ruleError = validatePasswordRule(newPassword);
+    if (ruleError) {
+      setError(ruleError);
+      return;
+    }
+    if (newPassword !== confirm) {
+      setError('两次输入的新密码不一致');
+      return;
+    }
+    setPending(true);
+    try {
+      await apiRequest('/auth/change-password', { method: 'POST', body: { currentPassword, newPassword } });
+      setDone(true);
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirm('');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '修改失败，请稍后重试');
+    } finally {
+      setPending(false);
+    }
+  };
+
+  return (
+    <div className="settings-invite">
+      <h2>修改我的密码</h2>
+      <form className="rg-material-confirm" onSubmit={(event) => void submit(event)}>
+        <label>
+          当前密码
+          <input
+            type="password"
+            value={currentPassword}
+            onChange={(event) => setCurrentPassword(event.target.value)}
+            autoComplete="current-password"
+            disabled={pending}
+            required
+          />
+        </label>
+        <label>
+          新密码
+          <input
+            type="password"
+            value={newPassword}
+            onChange={(event) => setNewPassword(event.target.value)}
+            autoComplete="new-password"
+            disabled={pending}
+            required
+          />
+        </label>
+        <label>
+          再输一遍新密码
+          <input
+            type="password"
+            value={confirm}
+            onChange={(event) => setConfirm(event.target.value)}
+            autoComplete="new-password"
+            disabled={pending}
+            required
+          />
+        </label>
+        <div>
+          <button className="rg-btn rg-btn-primary" type="submit" disabled={pending}>
+            {pending ? '正在提交…' : '确认修改'}
+          </button>
+        </div>
+      </form>
+      {done ? <p className="settings-note">密码已更新。下次登录请使用新密码。</p> : null}
+      {error ? (
+        <p className="login-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+      <p className="settings-note">新密码至少 10 位，需同时包含字母和数字。忘记密码请联系平台运营方重置。</p>
+    </div>
+  );
+}
+
+function ResetMemberPasswordSection({ members }: { members: Array<Record<string, unknown>> }) {
+  const actionable = members.filter((m) => typeof m.email === 'string');
+  const [targetId, setTargetId] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  const [done, setDone] = useState('');
+  const [pending, setPending] = useState(false);
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (pending || !targetId) return;
+    setError('');
+    setDone('');
+    const ruleError = validatePasswordRule(password);
+    if (ruleError) {
+      setError(ruleError);
+      return;
+    }
+    setPending(true);
+    try {
+      await apiRequest(`/tenant/members/${targetId}/reset-password`, { method: 'POST', body: { newPassword: password } });
+      const email = actionable.find((m) => m.id === targetId)?.email ?? '';
+      setDone(`已为 ${String(email)} 重置密码，请将新密码私下传达给本人。`);
+      setPassword('');
+      setTargetId('');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '重置失败，请稍后重试');
+    } finally {
+      setPending(false);
+    }
+  };
+
+  if (actionable.length === 0) return null;
+  return (
+    <div className="settings-invite">
+      <h2>重置成员密码</h2>
+      <form className="rg-material-confirm" onSubmit={(event) => void submit(event)}>
+        <label>
+          成员
+          <select value={targetId} onChange={(event) => setTargetId(event.target.value)} disabled={pending} required>
+            <option value="">请选择成员</option>
+            {actionable.map((m) => (
+              <option key={String(m.id)} value={String(m.id)}>
+                {String(m.displayName ?? m.email)}（{String(m.email)}）
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          新密码
+          <input
+            type="password"
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+            autoComplete="off"
+            disabled={pending}
+            required
+          />
+        </label>
+        <div>
+          <button className="rg-btn rg-btn-primary" type="submit" disabled={pending || !targetId}>
+            {pending ? '正在重置…' : '确认重置'}
+          </button>
+        </div>
+      </form>
+      {done ? <p className="settings-note">{done}</p> : null}
+      {error ? (
+        <p className="login-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 /* ---------- 成员 ---------- */
 function MembersTab() {
   const [rows, setRows] = useState<Array<Record<string, unknown>>>([]);
+  const [members, setMembers] = useState<Array<Record<string, unknown>>>([]);
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [errorText, setErrorText] = useState('');
   const [canInvite, setCanInvite] = useState(false);
@@ -130,6 +305,7 @@ function MembersTab() {
         if (cancelled) return;
         setCanInvite(['OWNER', 'ADMIN'].includes(me.principal.role));
         const list = Array.isArray(payload) ? payload : asArray(pick(payload, 'members'));
+        setMembers(list.filter(isRecord));
         setRows(
           list.filter(isRecord).map((member) => ({
             name: asString(member.displayName) || asString(member.name) || '—',
@@ -166,7 +342,9 @@ function MembersTab() {
     );
   return (
     <div className="settings-section">
+      <ChangePasswordSection />
       {canInvite ? <MemberInvitation /> : null}
+      {canInvite ? <ResetMemberPasswordSection members={members} /> : null}
       <MiniTable
         columns={[
           { key: 'name', title: '姓名' },

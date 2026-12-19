@@ -238,6 +238,64 @@ export async function registerAuthRoutes(app: FastifyInstance, context: AuthRout
     const platformOperator = operators.includes(request.user.email.toLowerCase());
     return { principal: request.user, tenant, member, platformOperator };
   });
+
+  // 自助改密（安全终审 Wave 1）：141 家批次租户持初始密码，改密能力是凭证卫生的基本盘——
+  // 此前全系统无任何自助路径，忘记密码=永久锁死。核验当前密码后才允许轮换。
+  // 本端点是密码oracle，与登录同强度限流（IP 维度——认证只证明身份不免疫本机爆破）。
+  app.post(
+    '/api/v1/auth/change-password',
+    {
+      preHandler: authenticate,
+      config: {
+        rateLimit: {
+          max: context.env.RATE_LIMIT_LOGIN_MAX,
+          timeWindow: '5 minutes',
+          keyGenerator: rateLimitKey,
+          errorResponseBuilder: rateLimitErrorBuilder('尝试过于频繁，请 5 分钟后再试'),
+        },
+      },
+    },
+    async (request) => {
+      const body = z
+        .object({ currentPassword: z.string().min(1, '请输入当前密码').max(128), newPassword: passwordSchema })
+        .parse(request.body);
+      const identity = await context.repository.findAuthIdentity(request.user.email.toLowerCase());
+      if (!identity || identity.userId !== request.user.userId) {
+        throw new AppError(401, 'SESSION_PRINCIPAL_NOT_FOUND', '登录身份已失效，请重新登录');
+      }
+      // 401 在 web 客户端语义=「会话失效强制登出」（apiRequest 全局处理）——当前密码输错
+      // 是表单输入校验失败而非会话失效，必须以 400+专属码返回，否则用户被自己的错误密码踢出登录。
+      if (!(await verifyPassword(body.currentPassword, identity.passwordHash))) {
+        throw new AppError(400, 'INVALID_CURRENT_PASSWORD', '当前密码不正确');
+      }
+      await context.repository.platformSetUserPassword(request.user.userId, await hashPassword(body.newPassword));
+      // 审计只记事实不记密码——散列也不进审计流（与平台侧重置同纪律）
+      await context.repository.appendAudit(request.user, {
+        action: 'auth.password_changed',
+        entityType: 'user',
+        entityId: request.user.userId,
+      });
+      return { ok: true };
+    },
+  );
+
+  // OWNER/ADMIN 重置本租户成员密码——成员忘密的租户内恢复路径（平台侧重置是兜底）。
+  app.post('/api/v1/tenant/members/:userId/reset-password', { preHandler: authenticate }, async (request) => {
+    if (!['OWNER', 'ADMIN'].includes(request.user.role)) throw new AppError(403, 'FORBIDDEN', '无权执行此操作');
+    const { userId } = z.object({ userId: z.string().uuid() }).parse(request.params);
+    const body = z.object({ newPassword: passwordSchema }).parse(request.body);
+    const members = await context.repository.listTenantMembers(request.user);
+    const target = members.find((m) => m.id === userId);
+    if (!target) throw new AppError(404, 'MEMBER_NOT_FOUND', '成员不存在'); // 跨租户统一 404 防枚举
+    await context.repository.platformSetUserPassword(userId, await hashPassword(body.newPassword));
+    await context.repository.appendAudit(request.user, {
+      action: 'tenant.member_password_reset',
+      entityType: 'user',
+      entityId: userId,
+      after: { targetEmail: target.email, role: target.role },
+    });
+    return { ok: true };
+  });
 }
 
 export { ANBO_DEMO_EMAIL };
