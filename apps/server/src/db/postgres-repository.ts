@@ -2063,8 +2063,26 @@ export class PostgresRepository implements Repository {
   async updateConversation(principal: Principal, id: string, patch: UpdateConversationPatch): Promise<Conversation | null> {
     return this.tenantTx(principal.tenantId, async (c) => {
       const r = await c.query(
-        'UPDATE customer_conversations SET state=COALESCE($3,state),follow_up_at=CASE WHEN $4::boolean THEN $5::timestamptz ELSE follow_up_at END,updated_at=now() WHERE tenant_id=$1 AND id=$2 RETURNING *',
-        [principal.tenantId, id, patch.state ?? null, Object.prototype.hasOwnProperty.call(patch, 'followUpAt'), patch.followUpAt ?? null],
+        `UPDATE customer_conversations SET state=COALESCE($3,state),follow_up_at=CASE WHEN $4::boolean THEN $5::timestamptz ELSE follow_up_at END,
+          inquiry_type=CASE WHEN $6::boolean THEN $7::text ELSE inquiry_type END,
+          inquiry_heat=CASE WHEN $6::boolean THEN $8::text ELSE inquiry_heat END,
+          inquiry_summary=CASE WHEN $6::boolean THEN $9::text ELSE inquiry_summary END,
+          inquiry_signals=CASE WHEN $6::boolean THEN $10::jsonb ELSE inquiry_signals END,
+          inquiry_assessed_at=CASE WHEN $6::boolean THEN $11::timestamptz ELSE inquiry_assessed_at END,
+          updated_at=now() WHERE tenant_id=$1 AND id=$2 RETURNING *`,
+        [
+          principal.tenantId,
+          id,
+          patch.state ?? null,
+          Object.prototype.hasOwnProperty.call(patch, 'followUpAt'),
+          patch.followUpAt ?? null,
+          Object.prototype.hasOwnProperty.call(patch, 'inquiryAssessedAt'),
+          patch.inquiryType ?? null,
+          patch.inquiryHeat ?? null,
+          patch.inquirySummary ?? null,
+          JSON.stringify(patch.inquirySignals ?? []),
+          patch.inquiryAssessedAt ?? null,
+        ],
       );
       return r.rows[0] ? mapConversation(r.rows[0]) : null;
     });
@@ -2091,7 +2109,7 @@ export class PostgresRepository implements Repository {
         if (existing) return mapConversationMessage(existing);
       }
       const r = await c.query(
-        'INSERT INTO conversation_messages(id,tenant_id,company_id,conversation_id,customer_id,channel_id,channel_type,direction,origin,original_text,chinese_text,external_reference,occurred_at,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) ON CONFLICT DO NOTHING RETURNING *',
+        'INSERT INTO conversation_messages(id,tenant_id,company_id,conversation_id,customer_id,channel_id,channel_type,direction,origin,original_text,chinese_text,external_reference,occurred_at,created_by,read_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) ON CONFLICT DO NOTHING RETURNING *',
         [
           randomUUID(),
           principal.tenantId,
@@ -2107,6 +2125,7 @@ export class PostgresRepository implements Repository {
           input.externalReference,
           input.occurredAt,
           principal.userId,
+          input.direction === 'OUTBOUND' ? new Date().toISOString() : null,
         ],
       );
       if (!r.rows[0]) {
@@ -2216,6 +2235,16 @@ export class PostgresRepository implements Repository {
         .reverse()
         .map(mapConversationMessage),
     );
+  }
+
+  async markConversationInboundRead(principal: Principal, conversationId: string): Promise<number> {
+    return this.tenantTx(principal.tenantId, async (c) => {
+      const result = await c.query(
+        `UPDATE conversation_messages SET read_at=now() WHERE tenant_id=$1 AND conversation_id=$2 AND direction='INBOUND' AND read_at IS NULL`,
+        [principal.tenantId, conversationId],
+      );
+      return result.rowCount ?? 0;
+    });
   }
 
   async listRecentConversationMessages(

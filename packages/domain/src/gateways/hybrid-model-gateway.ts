@@ -30,6 +30,8 @@ import type {
   ModelGateway,
   OpportunityInput,
   OpportunityResult,
+  InquiryInput,
+  InquiryResult,
   OutreachInput,
   OutreachLocalizationInput,
   OutreachResult,
@@ -311,6 +313,24 @@ export class HybridModelGateway implements ModelGateway {
       'deepseek',
       () => this.openai.assessOpportunity(input),
       () => this.deepseek.assessOpportunity(input),
+    );
+  }
+
+  assessInquiry(input: InquiryInput): Promise<InquiryResult> {
+    if (!this.routeAllOpenAiFirst)
+      return this.withResilience(
+        '询盘意向评估',
+        'deepseek',
+        'openai',
+        () => this.deepseek.assessInquiry(input),
+        () => this.openai.assessInquiry(input),
+      );
+    return this.withResilience(
+      '询盘意向评估',
+      'openai',
+      'deepseek',
+      () => this.openai.assessInquiry(input),
+      () => this.deepseek.assessInquiry(input),
     );
   }
 

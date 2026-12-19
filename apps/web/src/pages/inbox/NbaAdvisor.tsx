@@ -65,20 +65,20 @@ export function deriveNba(input: {
   /* 实况判断：会话状态机的事实陈述 */
   if (conversation?.state === 'NEEDS_REPLY' && last?.direction === 'INBOUND') {
     situation = `客户最新来信待回复（${ageText(last.occurredAt)}）——趁热回复是转化窗口最高的动作。`;
-    action = { kind: 'reply', label: '聚焦回复框' };
+    action = { kind: 'reply', label: 'AI 预填回复' };
   } else if (conversation?.state === 'NEEDS_REPLY') {
     situation = '会话标记为待回复——核对往来后给出明确答复。';
-    action = { kind: 'reply', label: '聚焦回复框' };
+    action = { kind: 'reply', label: 'AI 预填回复' };
   } else if (conversation?.state === 'CHECK_HISTORY') {
     situation = '往来记录与客户状态需要核对——先确认会话该等客户还是该我方推进。';
   } else if (conversation?.state === 'FOLLOW_UP_DUE') {
     situation = '跟进计划已到期——客户长时间未收到我方推进，关系正在降温。';
-    action = { kind: 'compose', label: '起草跟进' };
+    action = { kind: 'compose', label: 'AI 起草跟进' };
   } else if (conversation?.state === 'WAITING_CUSTOMER' && last?.direction === 'OUTBOUND') {
     const waited = hoursSince(last.occurredAt);
     if (waited >= 72) {
       situation = `我方回复已发出 ${Math.floor(waited / 24)} 天无回音——值得一次轻量跟进，而非继续干等。`;
-      action = { kind: 'compose', label: '起草跟进' };
+      action = { kind: 'compose', label: 'AI 起草跟进' };
     } else {
       situation = '我方已回复，正在等待客户反应——暂无紧迫动作。';
     }

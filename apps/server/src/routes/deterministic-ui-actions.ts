@@ -24,6 +24,7 @@ import {
   successNotice,
 } from '../tools/ui-blocks.js';
 import type { BlockUpdate, HandlerInput, HandlerResult, ThreadRoutesContext, UiHandler } from './threads.js';
+import { assessConversationInquiryBestEffort } from '../conversations/inquiry-assessment.js';
 
 // 实体主键 id 一律 uuid（PG uuid 列）：非 UUID 输入在 zod 层 400，不再穿透为 22P02→500。
 // 例外：targetMarketId / memory 的 key 与 replaces 保持宽松字符串（recordKey/记忆键本就不是 uuid）。
@@ -227,6 +228,11 @@ async function importMessages(ctx: ThreadRoutesContext, input: HandlerInput): Pr
     entityId: conversation.id,
     after: { customerId: customer.id, importedCount: imported.length, duplicateCount: duplicated.length },
   });
+  /* 询盘意向钩子：手工/截图导入是生产主导来信路径。仅在确有新进 INBOUND 时触发；
+   * staleness 闸门在服务内（已评估过最新来信的会话不会重复花钱）；失败不拖累导入主链。 */
+  if (ctx.modelGateway && imported.some((m) => m.direction === 'INBOUND')) {
+    assessConversationInquiryBestEffort(ctx.repository, ctx.modelGateway, input.principal, customer.id);
+  }
   const refreshedCustomer = await ctx.repository.getCustomer(input.principal, customer.id);
   const timelineBlock = conversationTimelineBlock(finalMessages, customer.legalName);
   const notice = successNotice('会话消息已导入', `新增 ${imported.length} 条，跳过重复 ${duplicated.length} 条。`);

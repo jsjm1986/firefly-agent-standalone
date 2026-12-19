@@ -26,6 +26,8 @@ export type InboxMessage = {
   occurredAt: string;
   externalReference: string;
   origin: string;
+  /** 已读时刻（ISO）；缺省/null=未读。仅 INBOUND 有语义。 */
+  readAt?: string | null;
   /** 本地回声：录入提交成功后服务端读取尚未落地时的乐观展示，重新拉取到真实数据后被替换。 */
   pending?: boolean;
 };
@@ -74,6 +76,11 @@ export type InboxConversation = {
   lastMessageAt: string;
   latestInboundAt: string;
   latestOutboundAt: string;
+  /** 询盘意向（AI 派生事实）：null=未评估；GENERAL/LOW 不在列表行出标。 */
+  inquiryType?: string | null;
+  inquiryHeat?: string | null;
+  inquirySummary?: string | null;
+  inquiryAssessedAt?: string | null;
 };
 
 export type InboxFollowUp = {
@@ -126,7 +133,16 @@ export function parseMessage(raw: unknown, fallbackCustomerId: string): InboxMes
     occurredAt,
     externalReference: asString(raw.externalReference),
     origin: asString(raw.origin),
+    readAt: asString(raw.readAt) || null,
   };
+}
+
+/** 打开会话即读：服务端幂等标记该会话全部 INBOUND 来信已读（团队共享游标）。 */
+export async function markConversationRead(customerId: string): Promise<{ marked: number }> {
+  return apiRequest<{ marked: number }>(`/customers/${encodeURIComponent(customerId)}/messages/mark-read`, {
+    method: 'POST',
+    body: {},
+  });
 }
 
 function parseContact(raw: unknown): InboxContact | null {
@@ -213,8 +229,21 @@ function parseConversation(raw: unknown): InboxConversation | null {
     messageCount: Number(raw.messageCount ?? 0),
     latestInboundAt: asString(raw.latestInboundAt),
     latestOutboundAt: asString(raw.latestOutboundAt),
+    inquiryType: asString(raw.inquiryType) || null,
+    inquiryHeat: asString(raw.inquiryHeat) || null,
+    inquirySummary: asString(raw.inquirySummary) || null,
+    inquiryAssessedAt: asString(raw.inquiryAssessedAt) || null,
   };
 }
+
+/** 询盘意向中文标签（类型枚举与服务端 inquiry.ts 契约同义）。GENERAL 不出标——一般沟通没有分诊价值。 */
+export const INQUIRY_TYPE_LABELS: Record<string, string> = {
+  RFQ: '正式询价',
+  PRICE_INQUIRY: '问价',
+  SAMPLE_REQUEST: '样品请求',
+  ORDER_FOLLOWUP: '订单履约',
+  TECHNICAL_CONSULT: '技术咨询',
+};
 
 function parseFollowUp(raw: unknown): InboxFollowUp | null {
   if (!isRecord(raw)) return null;

@@ -696,6 +696,12 @@ export type Conversation = {
   lastMessageAt: string | null;
   latestInboundAt: string | null;
   latestOutboundAt: string | null;
+  /** 询盘意向（AI 派生事实）：NULL=未评估；评估过期由 inquiryAssessedAt 与最新 INBOUND 时效比较得出。 */
+  inquiryType: string | null;
+  inquiryHeat: string | null;
+  inquirySummary: string | null;
+  inquirySignals: string[];
+  inquiryAssessedAt: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -703,6 +709,11 @@ export type Conversation = {
 export type UpdateConversationPatch = {
   state?: string;
   followUpAt?: string | null;
+  inquiryType?: string | null;
+  inquiryHeat?: string | null;
+  inquirySummary?: string | null;
+  inquirySignals?: string[];
+  inquiryAssessedAt?: string | null;
 };
 
 export type ConversationMessage = {
@@ -721,6 +732,8 @@ export type ConversationMessage = {
   occurredAt: string;
   createdBy: string;
   createdAt: string;
+  /** 已读时刻（ISO）；NULL=未读。仅 INBOUND 有语义，OUTBOUND 恒 null。 */
+  readAt?: string | null;
 };
 
 export type CreateConversationMessageInput = {
@@ -1515,6 +1528,8 @@ export interface Repository {
    */
   existingMessageReferences(principal: Principal, companyId: string, refs: string[]): Promise<Set<string>>;
   olderMessages(principal: Principal, conversationId: string, before: string): Promise<ConversationMessage[]>;
+  /** 标记会话全部 INBOUND 未读消息为已读（团队共享游标语义），返回新标记条数。幂等。 */
+  markConversationInboundRead(principal: Principal, conversationId: string): Promise<number>;
 
   listRecentConversationMessages(
     principal: Principal,

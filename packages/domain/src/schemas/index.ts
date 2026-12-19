@@ -7,3 +7,4 @@ export * from './opportunity.js';
 export * from './review.js';
 export * from './content.js';
 export * from './screenshot.js';
+export * from './inquiry.js';

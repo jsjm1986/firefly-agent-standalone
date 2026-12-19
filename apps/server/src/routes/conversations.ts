@@ -10,6 +10,8 @@ import { AppError } from '@firefly/shared';
 import { customerVerification, confirmedOutreachChannel } from '../db/customer-verification.js';
 import type { Repository } from '../db/types.js';
 import type { WorkflowRunner } from '../workflows/runner.js';
+import type { ModelGateway } from '@firefly/domain';
+import { assessConversationInquiry } from '../conversations/inquiry-assessment.js';
 import { authenticate, requireRole, reviewRoles, writeRoles } from '../auth/index.js';
 import type { UploadStorage } from './sources.js';
 
@@ -17,6 +19,7 @@ export type ConversationRoutesContext = {
   repository: Repository;
   workflowRunner: WorkflowRunner;
   storage: UploadStorage;
+  modelGateway?: ModelGateway;
 };
 
 const notFound = (entity: string): AppError => new AppError(404, 'NOT_FOUND', `${entity}不存在`);
@@ -49,6 +52,35 @@ export async function registerConversationRoutes(app: FastifyInstance, context: 
     const conversation = await context.repository.getCustomerConversation(request.user, customerId);
     if (!conversation) throw notFound('客户会话');
     return { messages: await context.repository.olderMessages(request.user, conversation.id, before) };
+  });
+
+  /* 打开会话即读：团队共享游标语义——任一成员看过即对该团队已读。
+   * 用 authenticate 而非 write：VIEWER 也消费往来内容，其阅读行为同样是真实已读事实。幂等。 */
+  app.post('/api/v1/customers/:customerId/messages/mark-read', { preHandler: authenticate }, async (request) => {
+    const { customerId } = z.object({ customerId: z.string().uuid() }).parse(request.params);
+    const conversation = await context.repository.getCustomerConversation(request.user, customerId);
+    if (!conversation) throw notFound('客户会话');
+    const marked = await context.repository.markConversationInboundRead(request.user, conversation.id);
+    return { marked };
+  });
+
+  /* 询盘意向手动重估：force 语义——运营判定时效/内容已变可直接刷新。
+   * 自动链只在「有更新来信未评估」时触发（staleness 闸门在 service 内）。 */
+  app.post('/api/v1/customers/:customerId/inquiry-assess', { preHandler: requireRole(...writeRoles) }, async (request) => {
+    const { customerId } = z.object({ customerId: z.string().uuid() }).parse(request.params);
+    if (!context.modelGateway) throw new AppError(503, 'MODEL_NOT_CONFIGURED', '模型服务尚未配置');
+    if (!(await context.repository.getCustomer(request.user, customerId))) throw notFound('客户档案');
+    const outcome = await assessConversationInquiry(context.repository, context.modelGateway, request.user, customerId, { force: true });
+    if (!outcome.assessed) {
+      const reasonMap: Record<string, string> = {
+        NO_CONVERSATION: '尚无会话，无可评估内容',
+        NO_INBOUND: '尚无客户来信，无意向信号可判',
+        CUSTOMER_NOT_FOUND: '客户档案不存在',
+        FRESH: '意向评估已是最新',
+      };
+      throw new AppError(422, 'INQUIRY_NOT_ASSESSABLE', reasonMap[outcome.reason] ?? '当前不可评估');
+    }
+    return outcome;
   });
 
   app.get('/api/v1/customers/:customerId/verification', { preHandler: authenticate }, async (request) => {

@@ -48,6 +48,7 @@ import { conversationReplyJsonSchema, conversationReplySchema } from '../schemas
 import { followUpAnalysisJsonSchema, followUpAnalysisSchema } from '../schemas/follow-up.js';
 import { opportunityAssessmentJsonSchema, opportunityAssessmentSchema } from '../schemas/opportunity.js';
 import { reviewAnalysisJsonSchema, reviewAnalysisSchema } from '../schemas/review.js';
+import { inquiryAssessmentJsonSchema, inquiryAssessmentSchema } from '../schemas/inquiry.js';
 import { contentGenerationJsonSchema, contentGenerationSchema } from '../schemas/content.js';
 import { ModelProviderError, providerHttpError, providerOutputError, providerTransportError } from './model-provider-error.js';
 import type {
@@ -71,6 +72,8 @@ import type {
   ModelGateway,
   OpportunityInput,
   OpportunityResult,
+  InquiryInput,
+  InquiryResult,
   OutreachInput,
   OutreachLocalizationInput,
   OutreachResult,
@@ -984,6 +987,23 @@ export class OpenAiModelGateway implements ModelGateway {
       user: input,
     });
     const parsed = this.parseStructured(outputText, opportunityAssessmentSchema, '商机评估');
+    return { ...parsed, provider: this.providerName, model: this.workbenchModel, mode: 'live' };
+  }
+
+  async assessInquiry(input: InquiryInput): Promise<InquiryResult> {
+    const outputText = await this.structuredWorkbench({
+      name: 'inquiry_assessment',
+      schema: inquiryAssessmentJsonSchema,
+      system: [
+        '你是萤火AI的B2B询盘意向分析引擎，服务跨行业外贸企业运营人员。',
+        '只根据按时间排序的完整会话内容判断客户这串沟通的要事类型与意向热度；不得虚构数量、预算、项目或决策人。',
+        '类型语义：RFQ=含明确规格/数量/交付条件的正式询价；PRICE_INQUIRY=单纯问价；SAMPLE_REQUEST=要样品；ORDER_FOLLOWUP=已有订单的履约沟通；TECHNICAL_CONSULT=技术参数/认证咨询；GENERAL=以上都不是。',
+        '热度纪律：有回复不等于高意向。HIGH 需要会话内可引用的具体采购信号（数量/港口/交期/项目/型号之一加明确采购语境）或已有在飞商机；礼貌性回复、泛泛索取资料一律 LOW 或 MEDIUM。',
+        'summary 用一句中文说明这串沟通的要事，必须引用会话具体事项；signals 给出判定依据，转述会话内真实信号，最多 3 条。',
+      ].join('\n'),
+      user: input,
+    });
+    const parsed = this.parseStructured(outputText, inquiryAssessmentSchema, '询盘意向');
     return { ...parsed, provider: this.providerName, model: this.workbenchModel, mode: 'live' };
   }
 

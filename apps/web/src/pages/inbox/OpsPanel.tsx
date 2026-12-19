@@ -12,6 +12,7 @@ import { Alert, App, Button, Checkbox, Input, Modal, Select } from 'antd';
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { OutreachSequenceRecord } from '@firefly/shared';
+import { apiRequest } from '../../api/client';
 import { addMemory, registerChannel, updateCustomer, type InboxCustomer, type InboxMember, type InboxMessage } from '../../api/inbox';
 import { toggleCustomerSequence, type MailCenterEmailChannel } from '../../api/mail-center';
 import { CustomerVerification } from './CustomerVerification';
@@ -404,6 +405,60 @@ export function CustomerEditDialog({
 
 /* ---------- 右栏操作面板 ---------- */
 
+/** 画像速览卡：右栏第一层直接呈现切入角度与采购钩子（原型核心痛点语义）。
+ *  数据源自 AI 作业档案真实投影——无档案时整体隐藏，不做空态填充。 */
+function PersonaQuickCard({ companyId, customerId, onOpenAiTab }: { companyId: string; customerId: string; onOpenAiTab: () => void }) {
+  const [brief, setBrief] = useState<{ outreachAngle?: string; hookPoints?: string[] | string } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setBrief(null);
+    apiRequest<{ brief: { outreachAngle?: string; hookPoints?: string[] | string } }>(
+      `/companies/${encodeURIComponent(companyId)}/customers/${encodeURIComponent(customerId)}/ai-brief`,
+    )
+      .then((res) => {
+        if (!cancelled) setBrief(res.brief ?? null);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [companyId, customerId]);
+
+  const hooks = useMemo(() => {
+    const raw = brief?.hookPoints;
+    if (Array.isArray(raw)) return raw.filter(Boolean).slice(0, 2);
+    if (typeof raw === 'string' && raw.trim())
+      return raw
+        .split(/[,，、\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 2);
+    return [];
+  }, [brief]);
+
+  if (!brief?.outreachAngle && !hooks.length) return null;
+
+  return (
+    <section className="mc-rail-block mc-persona-quick">
+      <div className="mc-rail-block-head">
+        <h3>切入角度与采购钩子</h3>
+        <button type="button" className="inbox-text-action" onClick={onOpenAiTab}>
+          完整档案
+        </button>
+      </div>
+      {brief?.outreachAngle ? <p className="mc-persona-angle">{brief.outreachAngle}</p> : null}
+      {hooks.length ? (
+        <ul className="mc-persona-hooks">
+          {hooks.map((hook, i) => (
+            <li key={i}>{hook}</li>
+          ))}
+        </ul>
+      ) : null}
+    </section>
+  );
+}
+
 export function OpsPanel({
   companyId,
   customer,
@@ -538,6 +593,8 @@ export function OpsPanel({
             </div>
             <p className="mc-touch-hint">按渠道打开千人千面话术触达台——切入角度可选，AI 拟稿后人工复核发出。</p>
           </section>
+
+          {companyId ? <PersonaQuickCard companyId={companyId} customerId={customer.id} onOpenAiTab={() => setRailTab('ai')} /> : null}
 
           <section className="mc-rail-block">
             <div className="mc-rail-block-head">

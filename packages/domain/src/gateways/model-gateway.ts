@@ -8,6 +8,7 @@
 import type {
   ContentGeneration,
   ConversationReply,
+  InquiryAssessment,
   DiscoveryGeneration,
   FollowUpAnalysis,
   MarketGeneration,
@@ -45,6 +46,7 @@ export type ReplyResult = ConversationReply & ModelProvenance;
 export type FollowUpResult = FollowUpAnalysis & ModelProvenance;
 export type OpportunityResult = OpportunityAssessment & ModelProvenance;
 export type ReviewResult = ReviewAnalysis & ModelProvenance;
+export type InquiryResult = InquiryAssessment & ModelProvenance;
 export type ContentResult = ContentGeneration & ModelProvenance;
 export type LocalizedContent = ContentGeneration & ModelProvenance;
 
@@ -258,6 +260,16 @@ export type SupplySearchInput = {
   product: string;
   projects: { country: string; buyer: string; noticeId: string; title: string; companies: string[] }[];
 };
+/** 询盘意向评估输入：会话级派生事实，模型只读不写。 */
+export interface InquiryInput {
+  customer: { legalName: string; countryCode: string; buyerType: string };
+  channelType: string;
+  /** 按时间正序的会话消息（原文+译文），截断至最近 30 封。 */
+  messages: { direction: string; originalText: string; chineseText: string | null; occurredAt: string }[];
+  /** 是否已有在飞商机（影响 heat 判定的诚实锚点）。 */
+  activeOpportunity: boolean;
+}
+
 export interface ModelGateway {
   searchSupply?(input: SupplySearchInput): Promise<{ outputText: string; sourceUrls: Set<string> }>;
   generateEnterpriseProfile(input: EnterpriseProfileInput): Promise<ProfileResult>;
@@ -273,6 +285,7 @@ export interface ModelGateway {
   generateConversationReply(input: ConversationReplyInput): Promise<ReplyResult>;
   generateFollowUpAnalysis(input: FollowUpInput): Promise<FollowUpResult>;
   assessOpportunity(input: OpportunityInput): Promise<OpportunityResult>;
+  assessInquiry(input: InquiryInput): Promise<InquiryResult>;
   analyzeReview(input: ReviewInput): Promise<ReviewResult>;
   generateContent(input: ContentInput): Promise<ContentResult>;
   localizeContent(input: ContentLocalizationInput): Promise<LocalizedContent>;

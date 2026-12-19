@@ -12,6 +12,7 @@ import { domainKey as buyerDomain } from '../db/customer-intake.js';
 import { enterpriseSource } from './enterprise-brief.js';
 import { profilePassages } from './profile-passages.js';
 import { assertContact } from '../db/customer-verification.js';
+import { assessConversationInquiry } from '../conversations/inquiry-assessment.js';
 import {
   attachProcurementContacts,
   noticeContacts,
@@ -2347,6 +2348,7 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
           return { imported: 0, unmatched: 0, failed: 0, syncedAt: new Date().toISOString(), syncError: error.message };
         }
       });
+      let inquiryAssessedCount = 0;
       const queue = await ctx.step('find-mail-needing-reply', async () => {
         const pending: Array<{ conversationId: string; channelId: string }> = [];
         const reused: ReplyDraft[] = [];
@@ -2372,6 +2374,19 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
           if (statuses.get(conversation.customerId) === 'VERIFYING') {
             unverified.push({ conversationId: conversation.id, message: '已收取来信，请先完成客户核验再拟稿。' });
             continue;
+          }
+          /* 询盘意向钩子：来信已同步且会话需回复——此时正是运营最需要意向分诊的时刻。
+           * 内联评估（非 fire-and-forget）：durable step 保证幂等/可观测；每轮上限 5 次控制成本。
+           * staleness 闸门在服务内——已覆盖最新来信的会话不会重复花钱；单会话失败不阻塞分诊主链。 */
+          if (inquiryAssessedCount < 5) {
+            try {
+              const inquiry = await ctx.step(`inquiry-${conversation.id}`, async () =>
+                assessConversationInquiry(repository, gateway, principal, conversation.customerId),
+              );
+              if (inquiry.assessed) inquiryAssessedCount += 1;
+            } catch {
+              /* 单会话评估失败（模型抖动/余额闸）不阻塞邮件分诊 */
+            }
           }
           const draft = await reusableReply(
             repository,

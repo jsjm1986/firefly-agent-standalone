@@ -1224,6 +1224,11 @@ export class MemoryRepository implements Repository {
       lastMessageAt: null,
       latestInboundAt: null,
       latestOutboundAt: null,
+      inquiryType: null,
+      inquiryHeat: null,
+      inquirySummary: null,
+      inquirySignals: [],
+      inquiryAssessedAt: null,
       createdAt: timestamp,
       updatedAt: timestamp,
     };
@@ -1268,6 +1273,8 @@ export class MemoryRepository implements Repository {
       tenantId: principal.tenantId,
       createdBy: principal.userId,
       createdAt: now(),
+      /* 未读语义写路径：OUTBOUND 是我方落笔当然已读；INBOUND 客户来信默认未读待阅。 */
+      readAt: input.direction === 'OUTBOUND' ? now() : null,
     };
     this.conversationMessages.set(message.id, message);
     const conversation = this.conversations.get(input.conversationId);
@@ -1353,6 +1360,17 @@ export class MemoryRepository implements Repository {
     const rows = await this.listConversationMessages(principal, conversationId);
     const end = rows.findIndex((row) => row.id === before);
     return end < 1 ? [] : rows.slice(Math.max(0, end - 50), end);
+  }
+
+  async markConversationInboundRead(principal: Principal, conversationId: string): Promise<number> {
+    let marked = 0;
+    for (const item of this.conversationMessages.values()) {
+      if (item.tenantId !== principal.tenantId || item.conversationId !== conversationId) continue;
+      if (item.direction !== 'INBOUND' || item.readAt) continue;
+      item.readAt = new Date().toISOString();
+      marked += 1;
+    }
+    return marked;
   }
 
   async listRecentConversationMessages(

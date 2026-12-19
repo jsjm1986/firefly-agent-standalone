@@ -89,7 +89,7 @@ describe('deriveNba', () => {
     expect(model!.steps[0]).toContain('核验');
   });
 
-  it('待回复会话+最近来信：实况含时效，动作聚焦回复框', () => {
+  it('待回复会话+最近来信：实况含时效，动作直达 AI 预填', () => {
     const model = deriveNba({
       ...base,
       customer: customer(),

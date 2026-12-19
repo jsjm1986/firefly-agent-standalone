@@ -427,6 +427,11 @@ export function mapConversation(row: PgRow): Conversation {
     lastMessageAt: isoOrNull(row.last_message_at),
     latestInboundAt: isoOrNull(row.latest_inbound_at),
     latestOutboundAt: isoOrNull(row.latest_outbound_at),
+    inquiryType: row.inquiry_type == null ? null : str(row.inquiry_type),
+    inquiryHeat: row.inquiry_heat == null ? null : str(row.inquiry_heat),
+    inquirySummary: row.inquiry_summary == null ? null : str(row.inquiry_summary),
+    inquirySignals: Array.isArray(row.inquiry_signals) ? (row.inquiry_signals as unknown[]).map((x) => String(x)) : [],
+    inquiryAssessedAt: isoOrNull(row.inquiry_assessed_at),
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
   };
@@ -449,6 +454,7 @@ export function mapConversationMessage(row: PgRow): ConversationMessage {
     occurredAt: iso(row.occurred_at),
     createdBy: str(row.created_by),
     createdAt: iso(row.created_at),
+    readAt: row.read_at ? iso(row.read_at) : null,
   };
 }
 

@@ -30,7 +30,9 @@ import { Link, useSearchParams } from 'react-router-dom';
 import type { OutreachSequenceRecord } from '@firefly/shared';
 import { useWorkspace, conversationUrl } from '../WorkspaceScope';
 import {
+  INQUIRY_TYPE_LABELS,
   loadInboxData,
+  markConversationRead,
   type ImportMessageLine,
   type InboxConversation,
   type InboxCustomer,
@@ -554,6 +556,32 @@ export function InboxPage() {
     setQuickIntent('');
   }, [selected?.id]);
 
+  /* 打开会话即读：选中客户且有未读 INBOUND 时幂等打点；本地乐观消除蓝点，回源后以服务端为准。 */
+  useEffect(() => {
+    if (!selected?.id) return;
+    const unread = messagesFor(selected.id).some((m) => m.direction === 'INBOUND' && !m.readAt && !m.pending);
+    if (!unread) return;
+    const customerId = selected.id;
+    const nowIso = new Date().toISOString();
+    void markConversationRead(customerId)
+      .then(() => {
+        setData((current) => {
+          if (!current) return current;
+          const bucket = current.messagesByCustomer[customerId];
+          if (!bucket) return current;
+          return {
+            ...current,
+            messagesByCustomer: {
+              ...current.messagesByCustomer,
+              [customerId]: bucket.map((m) => (m.direction === 'INBOUND' && !m.readAt ? { ...m, readAt: nowIso } : m)),
+            },
+          };
+        });
+      })
+      .catch(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected?.id]);
+
   useEffect(() => {
     if (!selected?.id || selectedMessages.length < 2) return;
     const el = threadScrollRef.current;
@@ -605,8 +633,10 @@ export function InboxPage() {
   const handleNbaAction = useCallback(
     (action: NbaAction) => {
       if (action.kind === 'reply') {
-        setComposerExpanded(false);
-        requestAnimationFrame(() => quickInputRef.current?.focus());
+        /* C 类链路缩短：回复动作直达 AI 预填——用户审核/编辑/发出，而非面对空输入框。
+         * composer 依据往来有无自动选择 reply_thread/new_outreach 模式；手工快速输入框始终在场备用。 */
+        setComposerExpanded(true);
+        setComposerSeed({ nonce: Date.now(), autoAiDraft: true });
       } else if (action.kind === 'compose') {
         setComposerExpanded(true);
         setComposerSeed({ nonce: Date.now(), autoAiDraft: true });
@@ -694,6 +724,12 @@ export function InboxPage() {
           {rows.map((row) => {
             const preview = row.lastMessage ? mailPreviewSnippet(row.lastMessage) : null;
             const isDemo = Boolean(row.customer.isExercise || row.primaryEmail?.toLowerCase().endsWith('.invalid'));
+            const primaryContact =
+              row.customer.contacts.find((c) => c.fullName && c.email) ?? row.customer.contacts.find((c) => c.fullName) ?? null;
+            const hasUnread = row.messages.some((m) => m.direction === 'INBOUND' && !m.readAt && !m.pending);
+            const inquiryLabel = row.conversation?.inquiryType ? INQUIRY_TYPE_LABELS[row.conversation.inquiryType] : null;
+            const inquiryHot = row.conversation?.inquiryHeat === 'HIGH';
+            const inquiryWarm = row.conversation?.inquiryHeat === 'MEDIUM';
             const statusInfo = rowStatusMeta(row.customer, row.conversation, dueSet.has(row.customer.id), row.openDrafts, row.sequence);
             const snippetLine = preview
               ? preview.subject
@@ -712,7 +748,15 @@ export function InboxPage() {
                 >
                   <div className="mc-row-top">
                     <span className="mc-row-name">
-                      <strong>{customerDisplayName(row.customer)}</strong>
+                      {hasUnread ? <i className="mc-row-unread-dot" aria-label="有未读来信" /> : null}
+                      {primaryContact ? (
+                        <>
+                          <strong>{primaryContact.fullName}</strong>
+                          {primaryContact.jobTitle ? <span className="mc-row-title-role">{primaryContact.jobTitle}</span> : null}
+                        </>
+                      ) : (
+                        <strong>{customerDisplayName(row.customer)}</strong>
+                      )}
                       {isDemo ? <span className="mc-demo-mark">示例</span> : null}
                     </span>
                     {row.lastMessage || row.conversation?.lastMessageAt ? (
@@ -722,15 +766,28 @@ export function InboxPage() {
                     ) : null}
                   </div>
 
+                  {primaryContact ? <div className="mc-row-company">{customerDisplayName(row.customer)}</div> : null}
+
                   <p className="mc-row-preview">{snippetLine}</p>
 
                   <div className="mc-row-foot">
+                    {inquiryLabel && (inquiryHot || inquiryWarm) ? (
+                      <span
+                        className={`mc-row-inquiry${inquiryHot ? ' is-hot' : ''}`}
+                        title={row.conversation?.inquirySummary || undefined}
+                      >
+                        {inquiryHot ? `高意向·${inquiryLabel}` : inquiryLabel}
+                      </span>
+                    ) : null}
                     <span className={`mc-row-status is-${statusInfo.tone}`}>
                       <i aria-hidden="true" />
                       <span>{statusInfo.text}</span>
                     </span>
                     <span className="mc-row-right">
                       {preview?.needsTranslation ? <span className="mc-row-untr">待译</span> : null}
+                      {row.lastMessage?.origin === 'MANUAL_IMPORT' && row.lastMessage.channelType !== 'EMAIL' ? (
+                        <span className="mc-row-archive">{channelZh(row.lastMessage.channelType)}截图归档</span>
+                      ) : null}
                       {row.channelTypes.length ? (
                         <span className="mc-row-ch">{row.channelTypes.slice(0, 2).map(channelZh).join(' / ')}</span>
                       ) : row.primaryEmail ? (

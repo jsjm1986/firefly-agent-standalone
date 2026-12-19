@@ -32,6 +32,8 @@ import type {
   ReplyResult,
   ReviewInput,
   ReviewResult,
+  InquiryInput,
+  InquiryResult,
 } from './model-gateway.js';
 import type { ScreenshotParseInput, ScreenshotParseResult } from './conversation-screenshot-parser.js';
 
@@ -517,6 +519,45 @@ export class FakeModelGateway implements ModelGateway {
         `系统优先级：${input.deterministicContext.priority}`,
         `建议渠道：${input.deterministicContext.suggestedChannelType ?? '待人工选择'}`,
       ],
+    };
+  }
+
+  async assessInquiry(input: InquiryInput): Promise<InquiryResult> {
+    const inbound = input.messages.filter((m) => m.direction === 'INBOUND');
+    const latest = inbound.at(-1);
+    const corpus = ((latest?.chineseText ?? '') + ' ' + (latest?.originalText ?? '')).toLowerCase();
+    const has = (...keys: string[]) => keys.some((k) => corpus.includes(k));
+    const inquiryType = !latest
+      ? 'GENERAL'
+      : has('rfq', '报价', 'quote', 'quotation', '价格', 'price', 'pricing', '多少钱', '单价')
+        ? has('rfq', '报价', 'quote', 'quotation')
+          ? 'RFQ'
+          : 'PRICE_INQUIRY'
+        : has('样品', 'sample')
+          ? 'SAMPLE_REQUEST'
+          : has('订单', 'order', '发货', 'shipment', '交期', 'delivery')
+            ? 'ORDER_FOLLOWUP'
+            : has('参数', 'spec', 'technical', '技术', '认证', 'certificate', 'iec')
+              ? 'TECHNICAL_CONSULT'
+              : 'GENERAL';
+    const concreteSignal = has('数量', 'quantity', 'pcs', 'units', '港口', 'port', '交期', '项目', 'project', '型号', 'model');
+    const heat = !latest
+      ? 'LOW'
+      : input.activeOpportunity || (inquiryType !== 'GENERAL' && concreteSignal)
+        ? 'HIGH'
+        : inquiryType !== 'GENERAL'
+          ? 'MEDIUM'
+          : 'LOW';
+    return {
+      provider: 'firefly',
+      model: 'deterministic-demo-v1',
+      mode: 'simulated',
+      inquiryType: inquiryType as InquiryResult['inquiryType'],
+      heat: heat as InquiryResult['heat'],
+      summary: latest
+        ? `客户最近来信涉及${inquiryType === 'RFQ' ? '正式询价' : inquiryType === 'PRICE_INQUIRY' ? '价格询问' : inquiryType === 'SAMPLE_REQUEST' ? '样品请求' : inquiryType === 'ORDER_FOLLOWUP' ? '订单履约' : inquiryType === 'TECHNICAL_CONSULT' ? '技术咨询' : '一般沟通'}`
+        : '尚无客户来信，无意向信号',
+      signals: latest ? [concreteSignal ? '来信含数量/港口/项目等具体采购信号' : '来信为一般性询问，未见具体采购参数'] : ['无会话内容'],
     };
   }
 

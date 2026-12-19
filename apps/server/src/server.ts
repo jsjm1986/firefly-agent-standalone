@@ -1037,7 +1037,12 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
   });
   await registerThreadRoutes(app, { repository, runtime, harnessStore, modelGateway, workflowUiBinder, workflowRunner, env });
   await registerContentAssetRoutes(app, { env, repository, storage: (options.uploadStorage as never) ?? uploadStorage });
-  await registerConversationRoutes(app, { repository, workflowRunner, storage: (options.uploadStorage as never) ?? uploadStorage });
+  await registerConversationRoutes(app, {
+    repository,
+    workflowRunner,
+    storage: (options.uploadStorage as never) ?? uploadStorage,
+    modelGateway,
+  });
   await registerOperationRoutes(app, { env, repository });
   await registerTaskRoutes(app, { workflowRunner, repository });
   await registerSocialRoutes(app, { env, repository, ...(options.fetchFn ? { fetcher: options.fetchFn as never } : {}) });
