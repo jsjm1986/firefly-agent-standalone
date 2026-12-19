@@ -21,7 +21,8 @@
     "test": "vitest run --maxWorkers=1",
     "typecheck": "cd packages/shared && npx tsc --noEmit -p . && cd ../domain && npx tsc --noEmit -p . && cd ../harness && npx tsc --noEmit -p . && cd ../durable && npx tsc --noEmit -p . && cd ../../apps/server && npx tsc --noEmit -p .",
     "format": "prettier --write 'apps/**/*.ts' 'apps/**/*.tsx' 'apps/**/*.css' 'packages/**/*.ts'",
-    "format:check": "prettier --check 'apps/**/*.ts' 'apps/**/*.tsx' 'apps/**/*.css' 'packages/**/*.ts'"
+    "format:check": "prettier --check 'apps/**/*.ts' 'apps/**/*.tsx' 'apps/**/*.css' 'packages/**/*.ts'",
+    "ci": "npm run typecheck && npm run format:check && npm test"
   },
   "devDependencies": {
     "@types/node": "^24.7.2",
