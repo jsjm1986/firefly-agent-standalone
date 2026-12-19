@@ -277,6 +277,8 @@ type RetryPolicy = { maximumAttempts: number, initialIntervalMs: number, backoff
 1. `domain/trade-core.cjs` → `domain/trade/`：BigInt 有理数报价引擎、Incoterms 2020 规则、币种/保险/费用校验、问题清单生成、快照。**这是最重要的确定性模块，逐行语义保留**，配套测试移植。
 2. `domain/account-queue.js`：客户队列（VERIFY/FIRST_TOUCH/REPLY/FOLLOW/OPPORTUNITY/ENGAGED/CLOSED）。
 3. `domain/customer-intake.js`：三重去重统一裁决（2026-12-19）——公司名归一化+国家为主键，域名仅在名称兼容（`intakeNamesCompatible`：归一化相等或一方包含另一方）时佐证，绝不单独构成合并依据；域名命中但名称不兼容（集团不同法人共用官网）按独立实体入池并留 `profile.sharedDomainNote` 复核标注。宁可保留疑似重复也不制造不可逆错误合并；collectLeads 刻意不按域名合并的既有决策与此同向。`MEMORY_CHANGED`/`MEMORY_REPLACED` 乐观并发。
+
+4. **BE-04 入池契约定版立场（2026-12-19）**：对照优化方案 4.1「十九字段不全不入池」的核对裁决——文档原案与系统刻意的「先入池后补全」哲学正面冲突（入池即建补全任务、来信认领仅凭一邮箱即可建档），不予照搬。分层契约的实际落地形态：入池最低契约=legalName+countryCode zod 强制+`assessIntakeQuality` 噪声闸（422 `INTAKE_QUALITY_REJECTED` 带原因码）；触达前契约=L1 默认级审批流+通道核验前置，未经核验的联系方式不进自动外发。评分体系沿用现有 fitScore/intentScore/reachabilityScore 三维（承载文档五段评分同义信息），不另立百分制细则。占位黑名单按核对报告结论处理——文档字面模式（`+700000xxx`、`doe-jane@`）与演示生成器实际输出不匹配，照抄会漏拦，故以噪声闸的实际生效模式为准。
 4. `domain/trade-intelligence.js`：UN Comtrade 拉取/缓存/限流/基线 HS854610。
 5. `domain/integration-directory.js`：集成目录。
 6. `domain/market-scope.js`、`domain/research-origin.js`。
