@@ -327,23 +327,16 @@ export class PostgresHarnessStore implements HarnessStore {
 
   async findRunsByStatus(statuses: AgentRun['status'][]): Promise<AgentRun[]> {
     if (statuses.length === 0) return [];
-    const index = await this.pool.query('SELECT DISTINCT tenant_id FROM harness_run_index');
-    if (index.rows.length === 0) return [];
+    // 两阶段扫描（安全终审 Wave 3 空转拆解）：阶段一 SECURITY DEFINER 函数跨租户
+    // 只读探测——单查询替代逐租户事务（143 租户每 800ms 的 ≈180 事务/秒空转归于
+    // 一次索引扫）；阶段二命中行按租户事务正道逐条水合——命中在零活动期是稀有
+    // 事件，成本与负载解耦。探测阶段不读租户数据本体，只读运行元数据。
+    const probe = await this.pool.query('SELECT * FROM public.harness_scan_active_runs($1::text[])', [statuses]);
+    if (probe.rows.length === 0) return [];
     const all: AgentRun[] = [];
-    // 批量并发查询（每批最多 6 个租户），配合 idx_agent_runs_tenant_status 索引消除串行全表扫描
-    const tenantIds = index.rows.map((row) => String(row.tenant_id));
-    for (let i = 0; i < tenantIds.length; i += 6) {
-      const batch = tenantIds.slice(i, i + 6);
-      const chunks = await Promise.all(
-        batch.map((tenantId) =>
-          this.tenantTx(
-            tenantId,
-            async (client) =>
-              (await client.query('SELECT * FROM agent_runs WHERE tenant_id=$1 AND status = ANY($2::text[])', [tenantId, statuses])).rows,
-          ),
-        ),
-      );
-      for (const rows of chunks) all.push(...rows.map(mapRun));
+    for (const row of probe.rows) {
+      const hydrated = await this.getRun(String(row.run_id));
+      if (hydrated && statuses.includes(hydrated.status)) all.push(hydrated);
     }
     return all;
   }
