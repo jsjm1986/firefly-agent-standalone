@@ -200,6 +200,8 @@ export type ProspectPoolItem = {
   aiVerdict?: AiBuyerVerdict;
   aiBuyerCategory?: string;
   aiDemandReason?: string;
+  /** BE-03 逐字锚定：demandReason 的原文证据切片（服务端校验出自取证材料，缺失即无依据）。 */
+  aiEvidenceQuote?: string;
   aiOutreachAngle?: string;
   aiQualificationStage?: 'SNIPPET_AI' | 'WEBSITE_DEEP_AI' | 'HEURISTIC';
   status: ProspectPoolStatus;

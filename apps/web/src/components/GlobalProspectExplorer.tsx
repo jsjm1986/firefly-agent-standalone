@@ -1354,9 +1354,17 @@ export function GlobalProspectExplorer({
                                 <>
                                   <strong className="pe-ai-reason-label">AI 需求研判：</strong>
                                   {item.aiDemandReason}
+                                  {item.aiEvidenceQuote ? (
+                                    <blockquote className="pe-evidence-quote" title="逐字摘自取证原文，服务端已校验">
+                                      「{item.aiEvidenceQuote}」
+                                    </blockquote>
+                                  ) : null}
                                 </>
                               ) : (
-                                item.summary
+                                <>
+                                  <strong className="pe-ai-reason-label pe-raw-label">检索摘录（未经 AI 研判）：</strong>
+                                  {item.summary}
+                                </>
                               )}
                             </div>
                             {item.discoveredEmails?.length || portalLink || item.lei ? (
@@ -1509,6 +1517,11 @@ export function GlobalProspectExplorer({
                                       {item.aiQualificationStage === 'WEBSITE_DEEP_AI' ? '（已核实目标官网正文）' : '（基于检索摘要研判）'}
                                     </span>
                                     {item.aiDemandReason ? <p className="pe-detail-excerpt">{item.aiDemandReason}</p> : null}
+                                    {item.aiEvidenceQuote ? (
+                                      <blockquote className="pe-evidence-quote" title="逐字摘自取证原文，服务端已校验">
+                                        「{item.aiEvidenceQuote}」
+                                      </blockquote>
+                                    ) : null}
                                     {item.aiOutreachAngle ? <p className="pe-detail-angle">建议切入：{item.aiOutreachAngle}</p> : null}
                                   </div>
                                 ) : null}

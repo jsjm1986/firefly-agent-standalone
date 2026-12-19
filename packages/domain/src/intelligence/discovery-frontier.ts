@@ -1550,7 +1550,7 @@ export async function executeFrontierExplorationRound(
       mode: autoMode,
       companyName: topNew.legalName,
       domain: topNew.domain,
-      hint: topNew.aiDemandReason || topNew.summary,
+      ...(topNew.aiDemandReason ? { hint: topNew.aiDemandReason } : {}),
       productAnchor,
     });
     if (!slices.some((s) => s.id === snowSlice.id)) {

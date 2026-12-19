@@ -1083,3 +1083,21 @@
     transition: none;
   }
 }
+
+/* BE-03 证据锚定：AI 研判的逐字原文引用块 + 未研判摘录的诚实标识 */
+.pe-evidence-quote {
+  display: block;
+  margin: 4px 0 0;
+  padding: 4px 8px;
+  border-left: 2px solid var(--accent, #2563eb);
+  background: rgba(37, 99, 235, 0.05);
+  color: #475569;
+  font-size: 11.5px;
+  line-height: 1.5;
+  font-style: normal;
+  word-break: break-all;
+}
+.pe-raw-label {
+  color: #94a3b8;
+  font-weight: 500;
+}

@@ -10,6 +10,7 @@
  * 6. recommendCrossIndustryMarketsWithAi：不强依赖海关 HS 统计，直接按企业画像与产品推荐最易出单的 3–5 个目标国家与买方画像。
  */
 import { normalizedFactText } from '../db/profile-facts.js';
+import { verdictEvidenceAnchor } from './evidence-anchor.js';
 import { isProductFact } from './profile-readiness.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
@@ -481,6 +482,7 @@ const qualificationResponseSchema = z.object({
       buyerCategory: z.string().trim().min(1).max(40).default('待核买方'),
       cleanCompanyName: z.string().trim().min(2).max(80).optional(),
       demandReason: z.string().trim().min(2).max(200),
+      evidenceQuote: z.string().trim().max(220).optional(),
       outreachAngle: z.string().trim().max(180).optional(),
     }),
   ),
@@ -534,7 +536,8 @@ export async function qualifyProspectsWithAi(
     '3. demandReason 用 1 句大白话中文说明「它为什么可能需要我方产品 / 用在哪个业务环节」（被拦截项则写清拦截原因，如「德国同品类制造商，属竞争对手」）。',
     '4. outreachAngle 用 1 句简短中文写首封开发信最容易打动对方的切入点（被拦截项可省略）。',
     '5. 若输入 name 看起来是网页 SEO 标题（如「某某产品 in 国家」或纯域名如 foo.com.sa），请从 summary/excerpt/domain 中提炼该企业真实简称填入 cleanCompanyName（若原 name 已是干净企业名则省略）。',
-    '6. 严格输出单个 JSON 对象：{ "evaluations": [{ "id", "verdict", "matchScore", "buyerCategory", "cleanCompanyName"?, "demandReason", "outreachAngle" }] }，必须覆盖输入列表中的每一个 id。',
+    '6. 严格输出单个 JSON 对象：{ "evaluations": [{ "id", "verdict", "matchScore", "buyerCategory", "cleanCompanyName"?, "demandReason", "evidenceQuote"?, "outreachAngle" }] }，必须覆盖输入列表中的每一个 id。',
+    '7. evidenceQuote 为通过项必填：**逐字摘抄**该候选 summary 或 excerpt 中最能支撑需求判断的原文片段（8–120 字符），不得改写、翻译或概括——系统会逐字校验，摘抄不属实则需求依据作废。被拦截项可省略。',
   ].join('\n');
 
   const compactCandidates = batch.map((c) => ({
@@ -593,13 +596,18 @@ export async function qualifyProspectsWithAi(
         !/^[a-z0-9-]+\.[a-z]{2,}(?:\.[a-z]{2,})?$/i.test(ev.cleanCompanyName)
           ? ev.cleanCompanyName
           : cand.legalName;
+      // BE-03 逐字锚定：demandReason 仅当 evidenceQuote 通过服务端确定性子串校验才成立——
+      // 校验材料与 AI 实际所见一致（同样的切片）；编造/转述/翻译的伪依据连同 quote 一并作废，
+      // 裁决与分数不受影响（证据污染不等于主体误判）。
+      const snippetMaterial = `${cand.summary.slice(0, 130)}\n${cand.evidenceExcerpt.slice(0, 220)}`;
+      const anchored = verdictEvidenceAnchor(ev.evidenceQuote, snippetMaterial);
       const enriched: ProspectPoolItem = {
         ...cand,
         legalName: cleanName,
         aiVerdict: ev.verdict,
         aiBuyerCategory: ev.buyerCategory,
         buyerRole: ev.buyerCategory || cand.buyerRole,
-        aiDemandReason: ev.demandReason,
+        ...(anchored.ok ? { aiDemandReason: ev.demandReason, aiEvidenceQuote: ev.evidenceQuote!.trim() } : {}),
         ...(ev.outreachAngle ? { aiOutreachAngle: ev.outreachAngle } : {}),
         aiQualificationStage: 'SNIPPET_AI',
         matchScore: Math.round(ev.matchScore),
@@ -629,6 +637,7 @@ const deepWebsiteQualifySchema = z.object({
   matchScore: z.coerce.number().min(0).max(100).catch(75),
   buyerCategory: z.string().trim().min(1).max(40),
   demandReason: z.string().trim().min(4).max(240),
+  evidenceQuote: z.string().trim().max(240).optional(),
   outreachAngle: z.string().trim().min(4).max(220),
 });
 
@@ -651,7 +660,7 @@ export async function deepQualifyProspectWebsiteWithAi(
         {
           role: 'system',
           content:
-            '你是严谨的 B2B 外贸商机审核专家。请根据目标企业的【真实官网内容】对照【我方企业画像与产品】，核实它是否是真实下游潜在客户（注意辨别同行竞争对手/上游供应商），并给出精准需求依据和可直接用于开发信的首轮破冰切入点。严禁编造官网未提及的业务。严格输出单个 JSON：{ "verdict", "matchScore", "buyerCategory", "demandReason", "outreachAngle" }。',
+            '你是严谨的 B2B 外贸商机审核专家。请根据目标企业的【真实官网内容】对照【我方企业画像与产品】，核实它是否是真实下游潜在客户（注意辨别同行竞争对手/上游供应商），并给出精准需求依据和可直接用于开发信的首轮破冰切入点。严禁编造官网未提及的业务。严格输出单个 JSON：{ "verdict", "matchScore", "buyerCategory", "demandReason", "evidenceQuote", "outreachAngle" }。evidenceQuote 必须**逐字摘抄**官网正文中最能支撑需求判断的原文片段（8–120 字符），不得改写、翻译或概括——系统会逐字校验，摘抄不属实则需求依据作废。',
         },
         {
           role: 'user',
@@ -674,13 +683,15 @@ export async function deepQualifyProspectWebsiteWithAi(
     const parsed = raw ? deepWebsiteQualifySchema.safeParse(raw) : null;
     if (!parsed || !parsed.success) return prospect;
 
+    // BE-03 逐字锚定：与初筛同一约束——quote 不是官网摘录逐字切片时需求依据作废
+    const anchored = verdictEvidenceAnchor(parsed.data.evidenceQuote, websiteExcerpt.slice(0, 3500));
     return {
       ...prospect,
       aiVerdict: parsed.data.verdict,
       matchScore: Math.round(parsed.data.matchScore),
       aiBuyerCategory: parsed.data.buyerCategory,
       buyerRole: parsed.data.buyerCategory,
-      aiDemandReason: parsed.data.demandReason,
+      ...(anchored.ok ? { aiDemandReason: parsed.data.demandReason, aiEvidenceQuote: parsed.data.evidenceQuote!.trim() } : {}),
       aiOutreachAngle: parsed.data.outreachAngle,
       aiQualificationStage: 'WEBSITE_DEEP_AI',
     };

@@ -114,7 +114,14 @@ function createMockAiDemandProvider(): ChatProvider {
       // 3) 宽网批量 AI 需求研判与同行拦截
       if (sys.includes('潜在客户资格审查专家')) {
         const match = usr.match(/=== 待研判候选企业列表 ===\n([\s\S]+)$/);
-        const list = match ? (JSON.parse(match[1]!) as Array<{ id: string; name: string; domain: string }>) : [];
+        const list = match
+          ? (JSON.parse(match[1]!) as Array<{ id: string; name: string; domain: string; summary?: string; excerpt?: string }>)
+          : [];
+        // 合规模型行为模拟：evidenceQuote 逐字摘自输入材料（与生产 prompt 要求一致）
+        const verbatimQuote = (item: { summary?: string; excerpt?: string }) => {
+          const source = (item.excerpt || item.summary || '').trim();
+          return source.length >= 12 ? source.slice(0, 80).trim() : undefined;
+        };
         return {
           content: JSON.stringify({
             evaluations: list.map((item) => {
@@ -142,6 +149,7 @@ function createMockAiDemandProvider(): ChatProvider {
                 matchScore: 91,
                 buyerCategory: '医药冷链物流运营商',
                 demandReason: '德国 GDP 认证医药冷链承运商，日常 2-8°C 药品箱运高频采购相变蓄冷板耗材。',
+                ...(verbatimQuote(item) ? { evidenceQuote: verbatimQuote(item)! } : {}),
                 outreachAngle: '寄送 2-8°C 72小时恒温测试样板，对标现用德国品牌降本并缩短补货交期。',
               };
             }),
@@ -152,12 +160,17 @@ function createMockAiDemandProvider(): ChatProvider {
 
       // 4) Stage-2 官网正文深度 AI 核实
       if (sys.includes('B2B 外贸商机审核专家')) {
+        // 合规模型行为模拟：从用户消息中的官网摘录段逐字取切片作为 evidenceQuote
+        const siteMatch = usr.match(/=== 目标企业官网正文摘录 ===\n([\s\S]+)$/);
+        const siteText = (siteMatch?.[1] ?? '').trim();
+        const deepQuote = siteText.length >= 12 ? siteText.slice(0, 90).trim() : undefined;
         return {
           content: JSON.stringify({
             verdict: 'QUALIFIED_BUYER',
             matchScore: 95,
             buyerCategory: 'GDP 医药冷链承运商',
             demandReason: '官网明确运营全德 2-8°C 医药冷链与临床样本温控配送车队，年周转超 20 万箱，高度匹配我方定制相变蓄冷板。',
+            ...(deepQuote ? { evidenceQuote: deepQuote } : {}),
             outreachAngle: '直接联系 procurement@thermologistik.de，针对其 2-8°C 临床样本箱提供 96 小时相变蓄冷板样品与降本方案。',
           }),
           toolCalls: [],

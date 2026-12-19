@@ -6382,7 +6382,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
                     p.discoveredEmails?.length ? `邮箱 ${p.discoveredEmails[0]}` : '',
                     p.lei ? `法人码 ${p.lei}` : '',
                     p.mxVerified ? '邮局可收信' : '',
-                    p.aiDemandReason || p.summary || '',
+                    p.aiDemandReason || '',
                   ]
                     .filter(Boolean)
                     .join(' · ')
