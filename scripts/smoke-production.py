@@ -37,11 +37,11 @@ def skip(domain, name, why):
 # ============ 0. 认证链 ============
 st, cfg, _ = req('GET', '/api/v1/auth/config')
 check('认证', 'auth/config 公开配置', st == 200 and 'selfRegistrationEnabled' in cfg, f'{st}')
-st, login, _ = req('POST', '/api/v1/auth/login', body={'login': 'egoint', 'password': __import__('os').environ.get('SMOKE_PASSWORD', 'testpass123')})
+st, login, _ = req('POST', '/api/v1/auth/login', body={'login': __import__('os').environ.get('SMOKE_LOGIN', 'egoint@ai.egoint.com'), 'password': __import__('os').environ.get('SMOKE_PASSWORD', '')})
 token = login.get('token', '')
 if not check('认证', 'egoint 登录签发令牌', st == 200 and len(token) > 100, f'{st}'):
     print('登录失败，冒烟终止'); sys.exit(1)
-st, badlogin, _ = req('POST', '/api/v1/auth/login', body={'login': 'egoint', 'password': 'wrong'})
+st, badlogin, _ = req('POST', '/api/v1/auth/login', body={'login': __import__('os').environ.get('SMOKE_LOGIN', 'egoint@ai.egoint.com'), 'password': 'wrong'})
 check('认证', '错误密码拒绝 401/400', st in (400, 401), f'{st}')
 st, me, _ = req('GET', '/api/v1/me', token=token)
 check('认证', 'me 身份投影', st == 200, f'{st}')
