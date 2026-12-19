@@ -49,6 +49,10 @@ firefly-agent/
 - scrypt 密码哈希（移植旧 `auth/password.js` 逻辑）。
 - 租户隔离：repository 方法接收 principal 按 tenantId 过滤 + Postgres RLS 双通道收束（`set_config('app.tenant_id', …, true)` + `FORCE ROW LEVEL SECURITY`）。生产连接角色两分：业务流量走 `firefly_app`（NOBYPASSRLS——DATABASE_URL），平台跨租户运维走 `firefly_service`（BYPASSRLS——DATABASE_SERVICE_URL，缺省回退同池）。受限角色无 DDL/DML 面外权限：SECURITY DEFINER 函数（durable_*、email_connection_*）是其唯一通道且须显式 GRANT EXECUTE（迁移 20261271/20261273——遗漏授权曾致 boot 崩溃循环）；无租户上下文路径（登录前身份查询、邀请接受、平台后台）全部由 service 池承载。启动迁移由 `RUN_MIGRATIONS_ON_BOOT=false` 关闭，迁移是部署工序的高权限显式动作；注意 loadEnv 显式键清单与 zod schema 双轨——新增 env 键必须两处同加。
 - 端点速率限制（`apps/server/src/rate-limit.ts`）：登录/注册/邀请按 IP 分桶，对话消息按票根哈希分桶。键提取只信 `cf-connecting-ip`（Cloudflare 边缘覆写——服务绑 loopback，到达即过隧道故头部可信），`x-forwarded-for` 首跳次选；`remoteAddress` 恒为 127.0.0.1 无区分度。errorResponseBuilder 必须携带 statusCode+code 否则被错误处理器归一为 500（事故级假阴性）。阈值 env：RATE_LIMIT_LOGIN_MAX=10、REGISTER=8、MESSAGES=20（每分钟）。
+- 行为定义类写工具审批门：company_memory_save/delete、product_spec_compile/update、company_profile_contract_update、market_playbook_update、buyer_brief_update、assessment_directives_update 一律 `approval:'always'`——全工具对全线程暴露，买家邮件/获客网页等外部内容可间接驱动模型改写企业红线，无人审批即注入后门。工具描述必须与审批语义一致（描述对模型撒谎即提示词污染）。
+- 证据诚实双车道同一纪律：模型产出的「依据/原文参考」必须逐字锚定——找客车道 source-check `matchedEvidence`（>=16 字归一化子串），评估车道 `anchorAssessmentOverlayEvidence`（未命中语料即降级 INFERENCE+撤下原文参考+如实标注）。草稿证据绝不自动补挂：模型零引用即零依据，宁可警告「仅询问需求」不捏造。
+- 计量三维：token（输入/输出分段）+ 时长（转写按分钟）+ 按次（Search/Fetch 工具 API）。按次计费严格对齐官方法则——仅 HTTP 200 且产出结果的请求计费（空结果不计）；余额闸一律在 try 外（fail-soft catch 不得吞 402）。单价簿模型键约定：deepseek-web-search / deepseek-web-fetch（迁移 20261274/75）。
+- 回复语言三级裁决：人工明确设置（buyer brief preferredLanguage）> 买家实际来信检测（`detectLetterLanguage`——非拉丁脚本字符占比直判，拉丁语系停用词指纹，证据不足返回 null 不妄判）> 国码窄映射回落。触达车道保持国码宽映射（冷邮件无来信可跟随）。
 - 安玻演练租户 `eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee`（登录名 `egoint`，邮箱 `egoint@ai.egoint.com`），`DEMO_LOGIN_PASSWORD` 开启。（历史配额豁免已随配额骨架退役失效）
 - 角色权限矩阵沿用旧系统：OPERATOR 可执行日常运营；REVIEWER 可复核；VIEWER 只读；OWNER/ADMIN 管理成员、集成、账单。
 
