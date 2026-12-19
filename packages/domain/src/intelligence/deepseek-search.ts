@@ -77,6 +77,9 @@ export function createDeepSeekWebTools(opts: {
     if (params.oriQuestion?.trim()) {
       body['ori_question'] = params.oriQuestion.trim().slice(0, 128);
     }
+    // BE-12 计量闭合：/tools/search 按次计费——闸在 try 外，余额不足必须击沉找客循环，
+    // 绝不被下方 fail-soft 吞成「空结果」继续白烧（安全终审实证漏计量洞）。
+    await assertModelCallAllowed();
     try {
       const res = await fetchFn(`${baseUrl}/tools/search`, {
         method: 'POST',
@@ -88,6 +91,15 @@ export function createDeepSeekWebTools(opts: {
         signal: AbortSignal.timeout(10_000),
       });
       if (!res.ok) return [];
+      // 成功响应即按次成本发生——结果为空也是真实消耗。
+      await emitModelUsage({
+        provider: 'DeepSeek',
+        model: 'deepseek-web-search',
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 0,
+        callCount: 1,
+      });
       const json = (await res.json()) as {
         results?: Array<{
           title?: string;
@@ -121,6 +133,8 @@ export function createDeepSeekWebTools(opts: {
 
   async function fetchUrl(url: string): Promise<{ title: string; content: string } | null> {
     if (!/^https?:\/\//i.test(url)) return null;
+    // BE-12 计量闭合：/tools/fetch 按次计费——闸在 try 外。
+    await assertModelCallAllowed();
     try {
       const res = await fetchFn(`${baseUrl}/tools/fetch`, {
         method: 'POST',
@@ -132,6 +146,14 @@ export function createDeepSeekWebTools(opts: {
         signal: AbortSignal.timeout(12_000),
       });
       if (!res.ok) return null;
+      await emitModelUsage({
+        provider: 'DeepSeek',
+        model: 'deepseek-web-fetch',
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 0,
+        callCount: 1,
+      });
       const json = (await res.json()) as { title?: string; content?: string };
       const content = (json.content ?? '').trim();
       if (!content) return null;

@@ -58,6 +58,8 @@ export type MeteringEvent = {
   totalTokens: number;
   /** 时长计量维度（秒）：音视频转写无 token usage，按 verbose_json 返回的真实时长计费。null=纯 token 事件。 */
   durationSeconds: number | null;
+  /** 按次计量维度：Search/Fetch 类工具 API 调用次数。null=非按次事件。 */
+  callCount: number | null;
   costCents: number;
   currency: string;
   createdAt: string;
@@ -95,6 +97,7 @@ export type RecordMeteringInput = {
   completionTokens: number;
   totalTokens: number;
   durationSeconds?: number | null;
+  callCount?: number | null;
   costCents: number;
   currency?: string;
 };
@@ -153,6 +156,7 @@ export function createMemoryMeteringStore(): MeteringStore {
         completionTokens: input.completionTokens,
         totalTokens: input.totalTokens,
         durationSeconds: input.durationSeconds ?? null,
+        callCount: input.callCount ?? null,
         costCents: input.costCents,
         currency: input.currency ?? 'USD',
         createdAt: now(),
@@ -238,6 +242,7 @@ const mapEvent = (row: Record<string, unknown>): MeteringEvent => ({
   completionTokens: Number(row.completion_tokens),
   totalTokens: Number(row.total_tokens),
   durationSeconds: row.duration_seconds == null ? null : Number(row.duration_seconds),
+  callCount: row.call_count == null ? null : Number(row.call_count),
   costCents: Number(row.cost_cents),
   currency: String(row.currency),
   createdAt: new Date(String(row.created_at)).toISOString(),
@@ -299,8 +304,8 @@ export function createPostgresMeteringStore(pool: PoolLike): MeteringStore {
         );
         const eventId = randomUUID();
         const ev = await client.query(
-          `INSERT INTO metering_events(id, tenant_id, company_id, task_run_id, capability, lane, provider, model, prompt_tokens, completion_tokens, total_tokens, duration_seconds, cost_cents, currency)
-           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
+          `INSERT INTO metering_events(id, tenant_id, company_id, task_run_id, capability, lane, provider, model, prompt_tokens, completion_tokens, total_tokens, duration_seconds, call_count, cost_cents, currency)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING *`,
           [
             eventId,
             input.tenantId,
@@ -314,6 +319,7 @@ export function createPostgresMeteringStore(pool: PoolLike): MeteringStore {
             input.completionTokens,
             input.totalTokens,
             input.durationSeconds ?? null,
+            input.callCount ?? null,
             input.costCents,
             input.currency ?? 'USD',
           ],

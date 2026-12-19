@@ -15,6 +15,8 @@ export type ModelUsageRecord = {
   totalTokens: number;
   /** 时长计量维度（秒）：音视频转写等无 token usage 的调用按真实时长上报。 */
   durationSeconds?: number;
+  /** 按次计量维度：DeepSeek Search/Fetch 等无 token usage 的工具 API 按调用次数上报（每次调用记 1）。 */
+  callCount?: number;
 };
 
 export type ModelBillingHooks = {

@@ -31,10 +31,23 @@ export type BillingHooksDeps = {
  * - 非 USD 单价行拒绝折算（成本记零如实缺省）——无汇率机制的换算即虚构。 */
 export function costCentsOf(
   usage: ModelUsageRecord,
-  price: { inputPricePerMillion: number; outputPricePerMillion: number; pricePerMinute?: number | null; currency?: string } | undefined,
+  price:
+    | {
+        inputPricePerMillion: number;
+        outputPricePerMillion: number;
+        pricePerMinute?: number | null;
+        pricePerCall?: number | null;
+        currency?: string;
+      }
+    | undefined,
 ): number {
   if (!price) return 0;
   if (price.currency && price.currency !== 'USD') return 0;
+  // 按次计费：Search/Fetch 类工具 API 无 token usage，按调用次数折算。
+  if (usage.callCount != null && usage.callCount > 0 && price.pricePerCall) {
+    const cents = Math.round(usage.callCount * price.pricePerCall * 100);
+    return Math.max(1, cents);
+  }
   if (usage.durationSeconds != null && usage.durationSeconds > 0 && price.pricePerMinute) {
     const cents = Math.round((usage.durationSeconds / 60) * price.pricePerMinute * 100);
     return Math.max(1, cents);
@@ -108,6 +121,8 @@ export function registerBillingHooks(deps: BillingHooksDeps): { invalidatePriceC
             usage.durationSeconds != null && Number.isFinite(usage.durationSeconds) && usage.durationSeconds > 0
               ? usage.durationSeconds
               : null,
+          callCount:
+            usage.callCount != null && Number.isFinite(usage.callCount) && usage.callCount > 0 ? Math.round(usage.callCount) : null,
           costCents,
         });
         recordFailureCount = 0;

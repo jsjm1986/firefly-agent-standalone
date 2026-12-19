@@ -11,6 +11,8 @@ export type ModelPriceEntry = {
   outputPricePerMillion: number;
   /** 按分钟单价（美元）：音视频转写等时长计量模型专用，与 token 单价互斥——登记即生效。 */
   pricePerMinute?: number | null;
+  /** 按次单价（美元）：Search/Fetch 类无 token usage 的工具 API 专用（模型键按部署约定登记，如 deepseek-web-search）。 */
+  pricePerCall?: number | null;
   currency: string;
   updatedAt: string;
 };
@@ -43,6 +45,7 @@ export function createPostgresModelPriceBook(pool: Queryable): ModelPriceBook {
     inputPricePerMillion: Number(row.input_price_per_million ?? 0),
     outputPricePerMillion: Number(row.output_price_per_million ?? 0),
     pricePerMinute: row.price_per_minute == null ? null : Number(row.price_per_minute),
+    pricePerCall: row.price_per_call == null ? null : Number(row.price_per_call),
     currency: String(row.currency ?? 'USD'),
     updatedAt: new Date(String(row.updated_at)).toISOString(),
   });
@@ -53,12 +56,13 @@ export function createPostgresModelPriceBook(pool: Queryable): ModelPriceBook {
     },
     async upsert(entry) {
       const res = await pool.query(
-        `INSERT INTO model_price_book(provider, model, input_price_per_million, output_price_per_million, price_per_minute, currency, updated_at)
-         VALUES($1,$2,$3,$4,$5,$6,now())
+        `INSERT INTO model_price_book(provider, model, input_price_per_million, output_price_per_million, price_per_minute, price_per_call, currency, updated_at)
+         VALUES($1,$2,$3,$4,$5,$6,$7,now())
          ON CONFLICT(provider, model) DO UPDATE SET
            input_price_per_million = EXCLUDED.input_price_per_million,
            output_price_per_million = EXCLUDED.output_price_per_million,
            price_per_minute = EXCLUDED.price_per_minute,
+           price_per_call = EXCLUDED.price_per_call,
            currency = EXCLUDED.currency,
            updated_at = now()
          RETURNING *`,
@@ -68,6 +72,7 @@ export function createPostgresModelPriceBook(pool: Queryable): ModelPriceBook {
           entry.inputPricePerMillion,
           entry.outputPricePerMillion,
           entry.pricePerMinute ?? null,
+          entry.pricePerCall ?? null,
           entry.currency,
         ],
       );

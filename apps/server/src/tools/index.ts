@@ -5318,7 +5318,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
     {
       name: 'company_memory_save',
       description:
-        '持久化保存一条跨对话长期生效的企业经营偏好、选国/客群要求、报价/账期红线或邮件沟通风格（无需审批，立即写入并在托管设置中随时可编辑/删除）。',
+        '持久化保存一条跨对话长期生效的企业经营偏好、选国/客群要求、报价/账期红线或邮件沟通风格。写红线即写行为——保存须企业负责人批准后生效（托管设置中可随时编辑/删除）。',
       inputSchema: companyInput.extend({
         category: z
           .enum(COMPANY_MEMORY_CATEGORIES)
@@ -5329,7 +5329,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
         content: z.string().trim().min(4).max(180).describe('简明中文规则，不超过 180 字'),
       }),
       riskLevel: 'write',
-      approval: 'never',
+      approval: 'always',
       execute: async (ctx, rawInput) => {
         if (!['OWNER', 'ADMIN', 'OPERATOR'].includes(ctx.principal.role)) {
           throw new AppError(403, 'FORBIDDEN', '仅企业负责人、管理员或运营人员可保存企业长期记忆');
@@ -5370,7 +5370,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
         query: z.string().trim().min(1).max(100).optional().describe('关键词匹配删除（可选）'),
       }),
       riskLevel: 'write',
-      approval: 'never',
+      approval: 'always',
       execute: async (ctx, rawInput) => {
         if (!['OWNER', 'ADMIN', 'OPERATOR'].includes(ctx.principal.role)) {
           throw new AppError(403, 'FORBIDDEN', '仅企业负责人、管理员或运营人员可删除企业长期记忆');
@@ -5494,7 +5494,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
         productName: z.string().trim().min(1).max(160).optional().describe('指定产品名称；不传则编译企业全部主营产品'),
       }),
       riskLevel: 'write',
-      approval: 'never',
+      approval: 'always',
       execute: async (ctx, rawInput) => {
         if (!['OWNER', 'ADMIN', 'OPERATOR'].includes(ctx.principal.role)) {
           throw new AppError(403, 'FORBIDDEN', '仅企业负责人、管理员或运营人员可编译 AI 产品说明书');
@@ -5542,7 +5542,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
         '通过对话直接更新某款产品的 AI 作业说明书（如补充负向排除词防搜偏、添加无效买家剔除条件、增加对外禁说红线或修正行业规格），自动锁定用户修订项。',
       inputSchema: companyInput.merge(productAiSpecPatchSchema),
       riskLevel: 'write',
-      approval: 'never',
+      approval: 'always',
       execute: async (ctx, rawInput) => {
         if (!['OWNER', 'ADMIN', 'OPERATOR'].includes(ctx.principal.role)) {
           throw new AppError(403, 'FORBIDDEN', '仅企业负责人、管理员或运营人员可修改 AI 产品说明书');
@@ -5603,7 +5603,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
       description: '通过对话直接修订并锁定企业画像 AI 作业契约（如增加不做买方、对外沟通边界或严禁承诺红线），重跑画像不覆盖。',
       inputSchema: companyInput.merge(companyAiProfilePatchSchema),
       riskLevel: 'write',
-      approval: 'never',
+      approval: 'always',
       execute: async (ctx, rawInput) => {
         if (!['OWNER', 'ADMIN', 'OPERATOR'].includes(ctx.principal.role)) {
           throw new AppError(403, 'FORBIDDEN', '仅企业负责人、管理员或运营人员可修订企业画像契约');
@@ -5671,7 +5671,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
         '通过对话直接修订并锁定某个目标国家的 AI 作业打法（语种、通道顺序、优先级权重、当地关键词与排除词、合规门槛、商务护栏与禁说红线）。',
       inputSchema: companyInput.merge(marketAiPlaybookPatchSchema),
       riskLevel: 'write',
-      approval: 'never',
+      approval: 'always',
       execute: async (ctx, rawInput) => {
         if (!['OWNER', 'ADMIN', 'OPERATOR'].includes(ctx.principal.role)) {
           throw new AppError(403, 'FORBIDDEN', '仅企业负责人、管理员或运营人员可修订市场 AI 作业打法');
@@ -5736,7 +5736,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
         '通过对话直接修订并锁定某位客户的单客 AI 作业档案（绑定产品线、VIP 强制人工批示/暂停自动序列、沟通语种、破冰角度、单客毛利/条款覆盖、人工指令与红线）。',
       inputSchema: companyInput.extend({ customerId: z.string().uuid() }).merge(buyerAiBriefPatchSchema),
       riskLevel: 'write',
-      approval: 'never',
+      approval: 'always',
       execute: async (ctx, rawInput) => {
         if (!['OWNER', 'ADMIN', 'OPERATOR'].includes(ctx.principal.role)) {
           throw new AppError(403, 'FORBIDDEN', '仅企业负责人、管理员或运营人员可修订单客 AI 作业档案');
@@ -5803,7 +5803,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
       description: '通过对话直接修订并锁定外贸评估 AI 执行护栏（开启/关闭合规强制批示、付款底线、认证提示与产能节流上限）。',
       inputSchema: companyInput.merge(assessmentAiDirectivesPatchSchema),
       riskLevel: 'write',
-      approval: 'never',
+      approval: 'always',
       execute: async (ctx, rawInput) => {
         if (!['OWNER', 'ADMIN', 'OPERATOR'].includes(ctx.principal.role)) {
           throw new AppError(403, 'FORBIDDEN', '仅企业负责人、管理员或运营人员可修订外贸评估执行护栏');

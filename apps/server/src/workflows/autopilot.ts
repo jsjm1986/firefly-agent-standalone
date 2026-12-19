@@ -1427,7 +1427,8 @@ async function runAutopilotCycleInner(
         missingInformation: generated.missingInformation ?? [],
         recommendedNextAction: generated.recommendedNextAction || '复核后发送回复',
         warnings: generated.warnings ?? [],
-        evidenceClaimIds: evidenceIds.length ? evidenceIds : [scopedClaims[0]!.id],
+        // 诚实纪律：模型未引用即无依据——绝不补挂第一条无关 claim 冒充「依据」糊弄复核人
+        evidenceClaimIds: evidenceIds,
         basisMessageId: latestMsg.id,
         modelProvider: generated.provider,
         modelName: generated.model,
@@ -2344,7 +2345,8 @@ async function runAutopilotCycleInner(
           missingInformation: [],
           recommendedNextAction: stepHint,
           warnings: generated.warnings ?? [],
-          evidenceClaimIds: evidenceIds.length ? evidenceIds : [scopedClaims[0]!.id],
+          // 诚实纪律：模型未引用即无依据——绝不补挂第一条无关 claim 冒充「依据」糊弄复核人
+          evidenceClaimIds: evidenceIds,
           basisMessageId: latestMsg?.id ?? null,
           modelProvider: generated.provider,
           modelName: generated.model,

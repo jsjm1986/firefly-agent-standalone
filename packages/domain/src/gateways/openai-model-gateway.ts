@@ -412,6 +412,8 @@ export class OpenAiModelGateway implements ModelGateway {
   }
 
   private async deepSeekFetchUrl(url: string, signal?: AbortSignal): Promise<{ title: string; content: string } | null> {
+    // BE-12 计量闭合：按次计费工具 API——余额闸+成功计量（安全终审实证漏计量洞）。
+    await assertModelCallAllowed();
     const res = await fetch(`${this.baseUrl.replace(/\/$/, '')}/tools/fetch`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${this.apiKey}`, 'Content-Type': 'application/json' },
@@ -419,6 +421,14 @@ export class OpenAiModelGateway implements ModelGateway {
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000),
     });
     if (!res.ok) return null;
+    await emitModelUsage({
+      provider: this.providerName,
+      model: 'deepseek-web-fetch',
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0,
+      callCount: 1,
+    });
     const json = (await res.json()) as { title?: string; content?: string };
     const content = (json.content ?? '').trim();
     return content ? { title: (json.title ?? '').trim(), content } : null;
@@ -430,6 +440,8 @@ export class OpenAiModelGateway implements ModelGateway {
     for (const q of queries.slice(0, 3)) {
       const clean = q.replace(/\s+/g, ' ').trim().slice(0, 128);
       if (!clean) continue;
+      // BE-12 计量闭合：闸在 try 外——吞掉 402 等于余额闸形同虚设。
+      await assertModelCallAllowed();
       try {
         const res = await fetch(`${this.baseUrl.replace(/\/$/, '')}/tools/search`, {
           method: 'POST',
@@ -438,6 +450,14 @@ export class OpenAiModelGateway implements ModelGateway {
           signal: AbortSignal.timeout(10_000),
         });
         if (!res.ok) continue;
+        await emitModelUsage({
+          provider: this.providerName,
+          model: 'deepseek-web-search',
+          promptTokens: 0,
+          completionTokens: 0,
+          totalTokens: 0,
+          callCount: 1,
+        });
         const json = (await res.json()) as {
           results?: Array<{ url?: string; title?: string; summary?: string; snippet?: string }>;
         };
