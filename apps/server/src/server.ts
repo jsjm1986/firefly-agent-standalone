@@ -1218,8 +1218,12 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
   }, 30_000);
   watchdogTimer.unref();
   // BE-08 社媒发布守护：每分钟扫描到期 SCHEDULED 帖并逐条发布（瞬态失败留重试路径）。
+  // 扫描互斥锁（安全终审 Wave 1）：60s 间隔+单帖外发数秒——到期帖积压或社媒 API 抖动时
+  // 上一轮未跑完下一轮又起，双扫描器并发认领同一批帖。CAS 是最后防线，互斥锁消除常态自叠。
+  let socialScanRunning = false;
   const socialScan = async () => {
-    if (closing) return;
+    if (closing || socialScanRunning) return;
+    socialScanRunning = true;
     try {
       // 守护仅在 PG 模式有意义（内存模式仅供测试直调 scanDueSocialPosts）。
       if (!pool) return;
@@ -1235,6 +1239,8 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
       if (res.due > 0) app.log.info(`社媒发布扫描：到期 ${res.due} 帖，发布成功 ${res.published}、失败 ${res.failed}`);
     } catch (error) {
       if (!closing) app.log.warn({ err: error }, '社媒发布守护扫描失败');
+    } finally {
+      socialScanRunning = false;
     }
   };
   const socialScanTimer = setInterval(() => void socialScan(), 60_000);

@@ -1219,6 +1219,24 @@ export type SocialPost = {
   updatedAt: string;
 };
 
+export type SocialPostPatch = Partial<
+  Pick<
+    SocialPost,
+    | 'body'
+    | 'linkUrl'
+    | 'mediaAssetIds'
+    | 'scheduledAt'
+    | 'timezone'
+    | 'status'
+    | 'reviewedBy'
+    | 'reviewedAt'
+    | 'publishAttempts'
+    | 'lastError'
+    | 'externalPostId'
+    | 'publishedAt'
+  >
+>;
+
 export type CreateSocialPostInput = {
   companyId: string;
   accountId: string;
@@ -1677,26 +1695,14 @@ export interface Repository {
   createSocialPost(principal: Principal, input: CreateSocialPostInput): Promise<SocialPost>;
   getSocialPost(principal: Principal, id: string): Promise<SocialPost | null>;
   listSocialPosts(principal: Principal, companyId: string): Promise<SocialPost[]>;
-  updateSocialPost(
+  updateSocialPost(principal: Principal, id: string, patch: SocialPostPatch): Promise<SocialPost | null>;
+  /** CAS 变体（安全终审 Wave 1 重复外发整改）：仅当当前 status 命中 expectedStatuses 才应用补丁，
+   *  否则返回 null——发布认领「读状态→置 PUBLISHING」的原子化咽喉，并发执行者至多一人胜出。 */
+  updateSocialPostIfStatus(
     principal: Principal,
     id: string,
-    patch: Partial<
-      Pick<
-        SocialPost,
-        | 'body'
-        | 'linkUrl'
-        | 'mediaAssetIds'
-        | 'scheduledAt'
-        | 'timezone'
-        | 'status'
-        | 'reviewedBy'
-        | 'reviewedAt'
-        | 'publishAttempts'
-        | 'lastError'
-        | 'externalPostId'
-        | 'publishedAt'
-      >
-    >,
+    expectedStatuses: readonly string[],
+    patch: SocialPostPatch,
   ): Promise<SocialPost | null>;
   /** 排期执行扫描：到期 SCHEDULED 帖子（跨企业，守护进程用）。systemPrincipal 语义同看门狗。 */
   listDueSocialPosts(principal: Principal, nowIso: string): Promise<SocialPost[]>;

@@ -99,6 +99,7 @@ import type {
   CreateSocialPostInput,
   SocialAccount,
   SocialPost,
+  SocialPostPatch,
   SocialPostMetric,
   SocialComment,
   UpsertSocialCommentInput,
@@ -3230,6 +3231,40 @@ export class PostgresRepository implements Repository {
       if (patch.externalPostId !== undefined) push('external_post_id', patch.externalPostId);
       if (patch.publishedAt !== undefined) push('published_at', patch.publishedAt);
       const r = await c.query(`UPDATE social_posts SET ${sets.join(',')} WHERE tenant_id=$1 AND id=$2 RETURNING *`, values);
+      return r.rows[0] ? mapSocialPost(r.rows[0]) : null;
+    });
+  }
+
+  async updateSocialPostIfStatus(
+    principal: Principal,
+    id: string,
+    expectedStatuses: readonly string[],
+    patch: SocialPostPatch,
+  ): Promise<SocialPost | null> {
+    return this.tenantTx(principal.tenantId, async (c) => {
+      const sets: string[] = ['updated_at=now()'];
+      const values: unknown[] = [principal.tenantId, id];
+      const push = (column: string, value: unknown) => {
+        values.push(value);
+        sets.push(`${column}=$${values.length}`);
+      };
+      if (patch.body !== undefined) push('body', patch.body);
+      if (patch.linkUrl !== undefined) push('link_url', patch.linkUrl);
+      if (patch.mediaAssetIds !== undefined) push('media_asset_ids', JSON.stringify(patch.mediaAssetIds));
+      if (patch.scheduledAt !== undefined) push('scheduled_at', patch.scheduledAt);
+      if (patch.timezone !== undefined) push('timezone', patch.timezone);
+      if (patch.status !== undefined) push('status', patch.status);
+      if (patch.reviewedBy !== undefined) push('reviewed_by', patch.reviewedBy);
+      if (patch.reviewedAt !== undefined) push('reviewed_at', patch.reviewedAt);
+      if (patch.publishAttempts !== undefined) push('publish_attempts', patch.publishAttempts);
+      if (patch.lastError !== undefined) push('last_error', patch.lastError);
+      if (patch.externalPostId !== undefined) push('external_post_id', patch.externalPostId);
+      if (patch.publishedAt !== undefined) push('published_at', patch.publishedAt);
+      values.push(expectedStatuses as string[]);
+      const r = await c.query(
+        `UPDATE social_posts SET ${sets.join(',')} WHERE tenant_id=$1 AND id=$2 AND status = ANY($${values.length}) RETURNING *`,
+        values,
+      );
       return r.rows[0] ? mapSocialPost(r.rows[0]) : null;
     });
   }

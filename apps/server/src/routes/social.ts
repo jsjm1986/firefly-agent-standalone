@@ -225,6 +225,9 @@ export function registerSocialRoutes(app: FastifyInstance, context: SocialRoutes
     }
     const result = await executeSocialPost(repository, request.user, id, envRecord, fetcher);
     const updated = await repository.getSocialPost(request.user, id);
+    if (result.outcome === 'SKIPPED') {
+      throw new AppError(409, 'SOCIAL_POST_CLAIMED', '帖子正在发布中，请稍候查看结果');
+    }
     if (result.outcome !== 'PUBLISHED') {
       return { post: updated, outcome: 'FAILED', error: result.error ?? '发布失败' };
     }

@@ -59,10 +59,13 @@ export async function executeSocialPost(
   postId: string,
   env: Record<string, string | undefined>,
   fetcher: FetchLike,
-): Promise<{ outcome: 'PUBLISHED' | 'FAILED'; error?: string }> {
+): Promise<{ outcome: 'PUBLISHED' | 'FAILED' | 'SKIPPED'; error?: string }> {
   const post = await repository.getSocialPost(principal, postId);
   if (!post) return { outcome: 'FAILED', error: '帖子不存在' };
-  if (!['SCHEDULED', 'PUBLISHING'].includes(post.status)) return { outcome: 'FAILED', error: `帖子状态 ${post.status} 不可发布` };
+  // UNCERTAIN 纪律（安全终审 Wave 1）：PUBLISHING 不再是合法入口——发布途中崩溃的帖子
+  // 结局不确定（外发可能已成功），自动重发正是重复外发之源；卡死 PUBLISHING 需人工
+  // 对照社媒后台核实后走 FAILED→重新排期，系统绝不替人做「重发」决断。
+  if (post.status !== 'SCHEDULED') return { outcome: 'FAILED', error: `帖子状态 ${post.status} 不可发布` };
   const account = await repository.getSocialAccount(principal, post.accountId);
   if (!account) {
     await repository.updateSocialPost(principal, postId, {
@@ -80,7 +83,10 @@ export async function executeSocialPost(
     });
     return { outcome: 'FAILED', error: '账号不可用' };
   }
-  await repository.updateSocialPost(principal, postId, { status: 'PUBLISHING' });
+  // CAS 认领咽喉：读状态→置 PUBLISHING 必须原子——并发扫描（扫描互斥外的残余竞态/
+  // 手动立即发布与扫描相遇）下至多一个执行者胜出，败者 SKIPPED 不构成失败也不计数。
+  const claimed = await repository.updateSocialPostIfStatus(principal, postId, ['SCHEDULED'], { status: 'PUBLISHING' });
+  if (!claimed) return { outcome: 'SKIPPED', error: '帖子已被并发执行者认领' };
   let token: string;
   try {
     token = decryptSocialToken(env, account.tokenEncrypted);
@@ -139,7 +145,7 @@ export async function scanDueSocialPosts(
       due += 1;
       const res = await executeSocialPost(repository, principal, post.id, env, fetcher);
       if (res.outcome === 'PUBLISHED') published += 1;
-      else failed += 1;
+      else if (res.outcome !== 'SKIPPED') failed += 1;
     }
   }
   return { due, published, failed };

@@ -29,6 +29,7 @@ import type {
   ContentProject,
   SocialAccount,
   SocialPost,
+  SocialPostPatch,
   SocialPostMetric,
   SocialComment,
   UpsertSocialCommentInput,
@@ -2101,6 +2102,19 @@ export class MemoryRepository implements Repository {
     const updated: SocialPost = { ...row, ...patch, updatedAt: now() };
     this.socialPosts.set(id, updated);
     return updated;
+  }
+
+  async updateSocialPostIfStatus(
+    principal: Principal,
+    id: string,
+    expectedStatuses: readonly string[],
+    patch: SocialPostPatch,
+  ): Promise<SocialPost | null> {
+    // 内存模型的「原子性」：JS 单线程下同步检查+写入之间无交错窗口，与 PG CAS 语义等效。
+    const post = this.socialPosts.get(id);
+    if (!post || post.tenantId !== principal.tenantId) return null;
+    if (!expectedStatuses.includes(post.status)) return null;
+    return this.updateSocialPost(principal, id, patch);
   }
 
   async listDueSocialPosts(principal: Principal, nowIso: string): Promise<SocialPost[]> {
