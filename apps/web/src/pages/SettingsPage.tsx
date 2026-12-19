@@ -13,6 +13,7 @@ import { formatFullTime } from '../utils/time';
 import { QUOTA_ZH, ROLE_ZH } from '../utils/zh';
 import { MiniTable } from '../components/registry/shared';
 import { PageShell } from './PageShell';
+import { SystemHealthPanel } from '../components/SystemHealthPanel';
 import { AutopilotPolicyTab, NotificationsAndDataTab, QuickProfileConfirmTab, UnifiedMailTab } from './HostingSettingsPanels';
 import { CompanyMemoryTab } from './CompanyMemoryTab';
 
@@ -430,6 +431,7 @@ const TABS = [
   { key: 'memory', label: 'AI 经营记忆' },
   { key: 'mail', label: '邮箱与发信' },
   { key: 'notify', label: '推送与数据源' },
+  { key: 'health', label: '系统自检' },
   { key: 'team', label: '团队与套餐' },
 ] as const;
 
@@ -517,6 +519,7 @@ export function SettingsPage() {
           <p className="settings-note">请先在对话中上传资料建立企业档案，再管理 AI 长期经营记忆。</p>
         )
       ) : null}
+      {tab === 'health' ? companyId ? <SystemHealthPanel companyId={companyId} /> : <p className="settings-note">请先选择企业。</p> : null}
       {tab === 'mail' ? (
         companyId ? (
           <UnifiedMailTab companyId={companyId} isAdmin={isAdmin} />

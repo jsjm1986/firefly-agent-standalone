@@ -95,6 +95,7 @@ import { registerOperationRoutes } from './routes/operations.js';
 import { registerTaskRoutes } from './routes/tasks.js';
 import { registerSocialRoutes } from './routes/social.js';
 import { scanDueSocialPosts } from './social/publish-chain.js';
+import { registerSystemHealthRoutes } from './routes/system-health.js';
 import { registerWhatsApp } from './routes/whatsapp-cloud.js';
 import { registerIntegrationRoutes } from './routes/integrations.js';
 import { registerMarketRoutes } from './routes/market.js';
@@ -283,6 +284,8 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
   const latestMigration = (await listMigrationFiles(MIGRATIONS_DIR).catch(() => [] as string[])).at(-1);
   const repository = options.repository ?? (pool ? new PostgresRepository(pool, latestMigration) : new MemoryRepository());
   const harnessStore = options.harnessStore ?? (pool ? new PostgresHarnessStore(pool) : new MemoryHarnessStore());
+  // 数据源健康存取单一实例：探测记录与自检聚合共用（内存模式拆两会分裂事实）。
+  const dataSourceHealth = pool ? createPostgresDataSourceHealthStore(pool) : createMemoryDataSourceHealthStore();
   // hybrid 回退告警回调闭包引用后文的 app 与双向容灾实例：回调只在运行期触发，彼时均已完成初始化。
   let chatProviderRef: ChatProvider | undefined;
   let sourceExtractorRef: SourceContentExtractor | undefined;
@@ -895,6 +898,13 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
   await registerOperationRoutes(app, { env, repository });
   await registerTaskRoutes(app, { workflowRunner, repository });
   await registerSocialRoutes(app, { env, repository, ...(options.fetchFn ? { fetcher: options.fetchFn as never } : {}) });
+  await registerSystemHealthRoutes(app, {
+    env,
+    repository,
+    workflowRunner,
+    dataSourceHealth,
+    ...(options.fetchFn ? { fetcher: options.fetchFn as never } : {}),
+  });
   registerWhatsApp(app, repository, env, options.fetchFn);
   await registerIntegrationRoutes(app, { env, repository });
   await registerMarketRoutes(app, { repository });
@@ -915,7 +925,7 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
   await registerAiDossierRoutes(app, {
     repository,
     env,
-    dataSourceHealth: pool ? createPostgresDataSourceHealthStore(pool) : createMemoryDataSourceHealthStore(),
+    dataSourceHealth,
     workflowRunner: workflowRunner!,
     websiteReader: websiteSourceFetcher,
     announce: announceDeps,

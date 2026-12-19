@@ -282,6 +282,8 @@ type RetryPolicy = { maximumAttempts: number, initialIntervalMs: number, backoff
 
 5. **BE-08 社媒发布链（2026-12-19 落地）**：`social_accounts`+`social_posts` 两表；账号令牌 AES-256-GCM 加密落库（密钥回退链 SOCIAL_TOKEN_ENCRYPTION_KEY→EMAIL_TOKEN_ENCRYPTION_KEY），视图层脱敏永不出网。接入当前仅开放 MANUAL_TOKEN 路径（Facebook 主页/LinkedIn 组织页）——填入即测，真实外呼验证通过才落库；Zernio 聚合/官方应用直连在模型登记占位但诚实拒绝，不伪造成功。发布链状态机 DRAFT→REVIEWED→SCHEDULED→PUBLISHING→PUBLISHED/FAILED/CANCELLED 由 `social/publish-chain.ts` 确定性推进；**发前必审是硬约束**（DRAFT 无法直达排期/发布，409）。跨时区排期前端本地时间转 UTC 存储、展示如实标注时区。发布守护每 60 秒扫描到期 SCHEDULED 帖（PG 模式），复用同一执行咽喉；瞬态失败（限流/5xx/网络）如实标注「可重试」，权限类失败回标账号 ERROR。内容工坊 REVIEWED/EXPORTED 项目（FB/LI 平台）可一键带入拟稿区——「导出只是打标记」的断点自此接通真实发布管。**诚实边界**：无真实令牌时平台 API 形态无法端到端验证（填入即测即真实验证）。
 切片二（同日落地）：`social_post_metrics` 帖级洞察快照+`social_comments` 评论回流——同步为手动触发（`POST social-sync`），评论按平台帖号+评论号幂等去重；**未认领评论不自动并户**（对齐邮件中心未归属来信纪律），人工认领仅可关联既有客户（社媒显示名不足以支撑自动建档），认领后评论作 INBOUND 消息入客户会话（渠道类型随平台、UNVERIFIED），沟通中心可见可跟进。LinkedIn 组织页洞察/评论需额外权限申请，能力矩阵如实标注 false。
+
+6. **BE-13 系统自检常驻（2026-12-19）**：`GET system-health` 聚合六面真实状态为待处理项——租户急停（CRITICAL）、死信任务（与任务清单投影同口径：FAILED+「重试次数耗尽」）、邮箱连接 ERROR、社媒账号非 ACTIVE、数据源最近实测失败（BE-02 健康记录）、DeepSeek 网关余额低位（真实 `/user/balance` API，10 分钟缓存、8 秒超时保护、失败不穿透）。每项带严重级+处置指引，前端设置页「系统自检」页签纯呈现不做本地推断。计数口径统一（`customer-counting.ts`）与发信上限单点化已分别在前序与 BE-05 收口。
 4. `domain/trade-intelligence.js`：UN Comtrade 拉取/缓存/限流/基线 HS854610。
 5. `domain/integration-directory.js`：集成目录。
 6. `domain/market-scope.js`、`domain/research-origin.js`。
