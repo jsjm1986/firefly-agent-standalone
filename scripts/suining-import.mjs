@@ -44,6 +44,13 @@ const CATEGORY_ZH = {
 };
 // 参数标签权威源：数据集自带 parameterLabels 五语词典（含 v13- 哈希 opacity 键的全量解析——
 // 不自建映射，键只有经此词典解析才有语义；无标签裸键不渲染，入事实文本即是噪音）。
+// 值字符串化：源数据混装 str 与五语 dict——dict 取 zh（无 zh 退 en），杜绝 [object Object] 入事实
+function textValue(v) {
+  if (v == null) return '';
+  if (typeof v === 'object') return String(v.zh ?? v.en ?? '').trim();
+  return String(v).trim();
+}
+
 function paramLabel(key) {
   const entry = (data0.parameterLabels ?? {})[key];
   if (entry?.zh) return entry.zh;
@@ -109,10 +116,12 @@ async function api(path, options = {}) {
 function composeProductClaim(p) {
   const name = p.name?.zh ?? p.name?.en ?? '未命名产品';
   const parts = [`供应${name}`];
-  if (p.model && !/to-confirm/i.test(String(p.model))) parts.push(`型号 ${p.model}`);
+  const model = textValue(p.model);
+  if (model && !/to-confirm/i.test(model)) parts.push(`型号 ${model}`);
   const params = (p.parameters ?? [])
     .filter((x) => x.key !== 'model')
-    .map((x) => ({ label: paramLabel(x.key), value: x.value }))
+    .map((x) => ({ label: paramLabel(x.key), value: textValue(x.value) }))
+    .filter((x) => x.value)
     .filter((x) => x.label)
     .slice(0, 8);
   if (params.length) {
