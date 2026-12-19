@@ -29,6 +29,9 @@ import type {
   ContentProject,
   SocialAccount,
   SocialPost,
+  SocialPostMetric,
+  SocialComment,
+  UpsertSocialCommentInput,
   CreateSocialAccountInput,
   CreateSocialPostInput,
   Conversation,
@@ -149,6 +152,8 @@ export class MemoryRepository implements Repository {
   contentProjects = new Map<string, ContentProject>();
   socialAccounts = new Map<string, SocialAccount>();
   socialPosts = new Map<string, SocialPost>();
+  socialPostMetrics: SocialPostMetric[] = [];
+  socialComments = new Map<string, SocialComment>();
   audits: AuditEvent[] = [];
 
   private queued = Promise.resolve();
@@ -2023,6 +2028,73 @@ export class MemoryRepository implements Repository {
     return [...this.socialPosts.values()].filter(
       (row) => row.tenantId === principal.tenantId && row.status === 'SCHEDULED' && row.scheduledAt !== null && row.scheduledAt <= nowIso,
     );
+  }
+
+  async listPublishedSocialPosts(principal: Principal, companyId?: string): Promise<SocialPost[]> {
+    return [...this.socialPosts.values()].filter(
+      (row) => row.tenantId === principal.tenantId && row.status === 'PUBLISHED' && (!companyId || row.companyId === companyId),
+    );
+  }
+
+  async recordSocialPostMetric(principal: Principal, input: { postId: string; impressions: number; engagedUsers: number }): Promise<void> {
+    this.socialPostMetrics.push({
+      id: randomUUID(),
+      tenantId: principal.tenantId,
+      postId: input.postId,
+      fetchedAt: now(),
+      impressions: input.impressions,
+      engagedUsers: input.engagedUsers,
+    });
+  }
+
+  async latestSocialPostMetrics(principal: Principal, postIds: string[]): Promise<Map<string, SocialPostMetric>> {
+    const map = new Map<string, SocialPostMetric>();
+    for (const metric of this.socialPostMetrics) {
+      if (metric.tenantId !== principal.tenantId || !postIds.includes(metric.postId)) continue;
+      const prev = map.get(metric.postId);
+      if (!prev || metric.fetchedAt > prev.fetchedAt) map.set(metric.postId, metric);
+    }
+    return map;
+  }
+
+  async upsertSocialComment(principal: Principal, input: UpsertSocialCommentInput): Promise<{ created: boolean; comment: SocialComment }> {
+    const existing = [...this.socialComments.values()].find(
+      (row) => row.tenantId === principal.tenantId && row.postId === input.postId && row.externalCommentId === input.externalCommentId,
+    );
+    if (existing) return { created: false, comment: existing };
+    const timestamp = now();
+    const row: SocialComment = {
+      id: randomUUID(),
+      tenantId: principal.tenantId,
+      companyId: input.companyId,
+      accountId: input.accountId,
+      postId: input.postId,
+      externalCommentId: input.externalCommentId,
+      authorName: input.authorName,
+      authorExternalId: input.authorExternalId,
+      body: input.body,
+      occurredAt: input.occurredAt,
+      claimedCustomerId: null,
+      claimedAt: null,
+      claimedBy: null,
+      createdAt: timestamp,
+    };
+    this.socialComments.set(row.id, row);
+    return { created: true, comment: row };
+  }
+
+  async listSocialComments(principal: Principal, companyId: string): Promise<SocialComment[]> {
+    return [...this.socialComments.values()]
+      .filter((row) => row.tenantId === principal.tenantId && row.companyId === companyId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  async claimSocialComment(principal: Principal, id: string, customerId: string): Promise<SocialComment | null> {
+    const row = this.socialComments.get(id);
+    if (!row || row.tenantId !== principal.tenantId) return null;
+    const updated: SocialComment = { ...row, claimedCustomerId: customerId, claimedAt: now(), claimedBy: principal.userId };
+    this.socialComments.set(id, updated);
+    return updated;
   }
 
   async getTenantEmergencyStop(principal: Principal): Promise<TenantEmergencyStop | null> {

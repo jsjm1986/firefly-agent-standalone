@@ -33,6 +33,7 @@ export type SocialPost = {
   externalPostId: string;
   publishedAt: string;
   createdAt: string;
+  metrics: { impressions: number; engagedUsers: number; fetchedAt: string } | null;
 };
 
 function parseAccount(raw: unknown): SocialAccount | null {
@@ -72,6 +73,13 @@ function parsePost(raw: unknown): SocialPost | null {
     externalPostId: asString(raw.externalPostId),
     publishedAt: asString(raw.publishedAt),
     createdAt: asString(raw.createdAt),
+    metrics: isRecord(raw.metrics)
+      ? {
+          impressions: asNumber(raw.metrics.impressions),
+          engagedUsers: asNumber(raw.metrics.engagedUsers),
+          fetchedAt: asString(raw.metrics.fetchedAt),
+        }
+      : null,
   };
 }
 
@@ -116,6 +124,50 @@ export async function composeSocialPost(
   const post = parsePost(pick(res, 'post'));
   if (!post) throw new Error('帖子响应形状漂移');
   return post;
+}
+
+export type SocialComment = {
+  id: string;
+  postId: string;
+  authorName: string;
+  body: string;
+  occurredAt: string;
+  claimedCustomerId: string;
+  postBody: string;
+  createdAt: string;
+};
+
+export async function syncSocial(
+  companyId: string,
+): Promise<{ posts: number; metricsRecorded: number; commentsIngested: number; errors: string[] }> {
+  const res = await apiRequest(`/companies/${encodeURIComponent(companyId)}/social-sync`, { method: 'POST', body: {} });
+  return {
+    posts: asNumber(pick(res, 'posts')),
+    metricsRecorded: asNumber(pick(res, 'metricsRecorded')),
+    commentsIngested: asNumber(pick(res, 'commentsIngested')),
+    errors: asArray(pick(res, 'errors')).filter((x): x is string => typeof x === 'string'),
+  };
+}
+
+export async function loadSocialComments(companyId: string): Promise<SocialComment[]> {
+  const res = await apiRequest(`/companies/${encodeURIComponent(companyId)}/social-comments`);
+  return asArray(pick(res, 'items'))
+    .filter(isRecord)
+    .map((raw) => ({
+      id: asString(raw.id),
+      postId: asString(raw.postId),
+      authorName: asString(raw.authorName),
+      body: asString(raw.body),
+      occurredAt: asString(raw.occurredAt),
+      claimedCustomerId: asString(raw.claimedCustomerId),
+      postBody: asString(raw.postBody),
+      createdAt: asString(raw.createdAt),
+    }))
+    .filter((x) => x.id.length > 0);
+}
+
+export async function claimSocialComment(id: string, customerId: string): Promise<void> {
+  await apiRequest(`/social-comments/${encodeURIComponent(id)}/claim`, { method: 'POST', body: { customerId } });
 }
 
 export async function postAction(

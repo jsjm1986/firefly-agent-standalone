@@ -7,16 +7,21 @@
  */
 import { App, Input, Select, Tag } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
-import { ApiError } from '../api/client';
+import { ApiError, apiRequest } from '../api/client';
+import { asArray, asString, isRecord } from '../utils/parse';
 import {
+  claimSocialComment,
   connectSocialAccount,
   composeSocialPost,
   deleteSocialAccount,
   loadSocialAccounts,
+  loadSocialComments,
   loadSocialPosts,
   postAction,
+  syncSocial,
   testSocialAccount,
   type SocialAccount,
+  type SocialComment,
   type SocialPost,
 } from '../api/social';
 import { formatFullTime } from '../utils/time';
@@ -51,6 +56,10 @@ export function SocialPublishPanel({
   const { message } = App.useApp();
   const [accounts, setAccounts] = useState<SocialAccount[]>([]);
   const [posts, setPosts] = useState<SocialPost[]>([]);
+  const [comments, setComments] = useState<SocialComment[]>([]);
+  const [claimInputs, setClaimInputs] = useState<Record<string, string>>({});
+  const [claimOptions, setClaimOptions] = useState<Record<string, Array<{ value: string; label: string }>>>({});
+  const [claimSelections, setClaimSelections] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   // 接入表单
@@ -69,9 +78,14 @@ export function SocialPublishPanel({
 
   const reload = useCallback(async () => {
     try {
-      const [accs, pts] = await Promise.all([loadSocialAccounts(companyId), loadSocialPosts(companyId)]);
+      const [accs, pts, cmts] = await Promise.all([
+        loadSocialAccounts(companyId),
+        loadSocialPosts(companyId),
+        loadSocialComments(companyId),
+      ]);
       setAccounts(accs);
       setPosts(pts);
+      setComments(cmts);
       if (!draftAccount && accs.length > 0) setDraftAccount(accs[0]!.id);
     } catch {
       /* 首次加载失败保持空态 */
@@ -146,6 +160,27 @@ export function SocialPublishPanel({
       }
       await reload();
     });
+
+  const searchCustomers = async (commentId: string, term: string) => {
+    if (!term.trim()) return;
+    try {
+      const res = await apiRequest(
+        `/companies/${encodeURIComponent(companyId)}/customer-portfolio?search=${encodeURIComponent(term.trim())}&pageSize=10`,
+      );
+      const options = asArray((res as Record<string, unknown>)['items'])
+        .filter(isRecord)
+        .map((row) => {
+          const customer = isRecord(row['customer']) ? row['customer'] : {};
+          const id = asString(customer['id']);
+          const name = asString(customer['legalName']);
+          return id ? { value: id, label: name || id } : null;
+        })
+        .filter((x): x is { value: string; label: string } => x !== null);
+      setClaimOptions((prev) => ({ ...prev, [commentId]: options }));
+    } catch {
+      /* 搜索失败保持原选项 */
+    }
+  };
 
   const accountOf = (post: SocialPost) => accounts.find((a) => a.id === post.accountId);
 
@@ -295,7 +330,25 @@ export function SocialPublishPanel({
         <div className="sp-block">
           <div className="sp-block-head">
             <h3>发布队列</h3>
-            <span className="ct-section-note">共 {posts.length} 帖</span>
+            <span className="ct-section-note">
+              共 {posts.length} 帖
+              <button
+                type="button"
+                className="rg-btn rg-btn-sm"
+                style={{ marginLeft: 8 }}
+                disabled={busy === 'sync'}
+                onClick={() =>
+                  void run('sync', async () => {
+                    const res = await syncSocial(companyId);
+                    if (res.errors.length > 0) message.warning(`同步完成但有 ${res.errors.length} 条失败：${res.errors[0]}`);
+                    else message.success(`回流同步完成：${res.metricsRecorded} 帖指标、新增 ${res.commentsIngested} 条评论`);
+                    await reload();
+                  })
+                }
+              >
+                {busy === 'sync' ? '同步中…' : '同步数据与评论'}
+              </button>
+            </span>
           </div>
           <ul className="sp-post-list">
             {posts.map((post) => {
@@ -318,6 +371,7 @@ export function SocialPublishPanel({
                     {post.status === 'PUBLISHED' ? (
                       <small className="sp-published-note">
                         已发布 {post.publishedAt ? formatFullTime(post.publishedAt) : ''} · 平台帖号 {post.externalPostId || '—'}
+                        {post.metrics ? ` · 曝光 ${post.metrics.impressions} · 互动 ${post.metrics.engagedUsers}` : ''}
                       </small>
                     ) : null}
                     {post.status === 'FAILED' ? (
@@ -408,6 +462,63 @@ export function SocialPublishPanel({
                 </li>
               );
             })}
+          </ul>
+        </div>
+      ) : null}
+
+      {/* 评论回流通道——未认领评论不自动并户，人工认领后进客户会话 */}
+      {comments.length > 0 ? (
+        <div className="sp-block">
+          <div className="sp-block-head">
+            <h3>评论回流</h3>
+            <span className="ct-section-note">认领后评论进入该客户会话，可在沟通中心跟进</span>
+          </div>
+          <ul className="sp-post-list">
+            {comments.map((comment) => (
+              <li key={comment.id} className="sp-post-item">
+                <div className="sp-post-main">
+                  <span className="sp-post-meta">
+                    <strong>{comment.authorName || '未知用户'}</strong>
+                    <small>{comment.occurredAt ? formatFullTime(comment.occurredAt) : formatFullTime(comment.createdAt)}</small>
+                    {comment.claimedCustomerId ? <Tag color="#2e6b3f">已认领</Tag> : <Tag>待认领</Tag>}
+                  </span>
+                  <p className="sp-post-body">{comment.body}</p>
+                  <small className="sp-note">评论于帖子：{comment.postBody || '—'}</small>
+                </div>
+                {!comment.claimedCustomerId ? (
+                  <div className="sp-post-actions">
+                    <Select
+                      showSearch
+                      filterOption={false}
+                      style={{ width: 220 }}
+                      placeholder="搜索客户名称…"
+                      aria-label="认领客户"
+                      value={claimSelections[comment.id] || undefined}
+                      options={claimOptions[comment.id] ?? []}
+                      onSearch={(term) => void searchCustomers(comment.id, term)}
+                      onChange={(value) => {
+                        setClaimSelections((prev) => ({ ...prev, [comment.id]: value }));
+                        setClaimInputs((prev) => ({ ...prev, [comment.id]: value }));
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="rg-btn rg-btn-sm"
+                      disabled={busy === `claim:${comment.id}` || !(claimInputs[comment.id] ?? '').trim()}
+                      onClick={() =>
+                        void run(`claim:${comment.id}`, async () => {
+                          await claimSocialComment(comment.id, (claimInputs[comment.id] ?? '').trim());
+                          message.success('已认领——评论已进入该客户会话');
+                          await reload();
+                        })
+                      }
+                    >
+                      认领给客户
+                    </button>
+                  </div>
+                ) : null}
+              </li>
+            ))}
           </ul>
         </div>
       ) : null}

@@ -20,6 +20,8 @@ import type {
   ContentProject,
   SocialAccount,
   SocialPost,
+  SocialPostMetric,
+  SocialComment,
   Conversation,
   ConversationMessage,
   Customer,
@@ -793,5 +795,35 @@ export function mapSocialPost(row: PgRow): SocialPost {
     createdBy: str(row.created_by),
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
+  };
+}
+
+export function mapSocialPostMetric(row: PgRow): SocialPostMetric {
+  return {
+    id: str(row.id),
+    tenantId: str(row.tenant_id),
+    postId: str(row.post_id),
+    fetchedAt: iso(row.fetched_at),
+    impressions: Number(row.impressions ?? 0),
+    engagedUsers: Number(row.engaged_users ?? 0),
+  };
+}
+
+export function mapSocialComment(row: PgRow): SocialComment {
+  return {
+    id: str(row.id),
+    tenantId: str(row.tenant_id),
+    companyId: str(row.company_id),
+    accountId: str(row.account_id),
+    postId: str(row.post_id),
+    externalCommentId: str(row.external_comment_id),
+    authorName: str(row.author_name),
+    authorExternalId: str(row.author_external_id),
+    body: str(row.body),
+    occurredAt: row.occurred_at ? iso(row.occurred_at) : null,
+    claimedCustomerId: strOrNull(row.claimed_customer_id),
+    claimedAt: row.claimed_at ? iso(row.claimed_at) : null,
+    claimedBy: strOrNull(row.claimed_by),
+    createdAt: iso(row.created_at),
   };
 }

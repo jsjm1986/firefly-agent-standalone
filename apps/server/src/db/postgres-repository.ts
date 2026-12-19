@@ -52,6 +52,8 @@ import {
   mapContentProject,
   mapSocialAccount,
   mapSocialPost,
+  mapSocialPostMetric,
+  mapSocialComment,
   mapConversation,
   mapConversationMessage,
   mapCustomer,
@@ -101,6 +103,9 @@ import type {
   CreateSocialPostInput,
   SocialAccount,
   SocialPost,
+  SocialPostMetric,
+  SocialComment,
+  UpsertSocialCommentInput,
   CreateConversationMessageInput,
   CreateCustomerChannelInput,
   CreateDiscoveryJobInput,
@@ -3076,6 +3081,92 @@ export class PostgresRepository implements Repository {
         [principal.tenantId, nowIso],
       );
       return r.rows.map(mapSocialPost);
+    });
+  }
+
+  async listPublishedSocialPosts(principal: Principal, companyId?: string): Promise<SocialPost[]> {
+    return this.tenantTx(principal.tenantId, async (c) => {
+      const r = await c.query(
+        `SELECT * FROM social_posts WHERE tenant_id=$1 AND status='PUBLISHED' ${companyId ? 'AND company_id=$2' : ''} ORDER BY published_at DESC`,
+        companyId ? [principal.tenantId, companyId] : [principal.tenantId],
+      );
+      return r.rows.map(mapSocialPost);
+    });
+  }
+
+  async recordSocialPostMetric(principal: Principal, input: { postId: string; impressions: number; engagedUsers: number }): Promise<void> {
+    await this.tenantTx(principal.tenantId, async (c) => {
+      await c.query('INSERT INTO social_post_metrics (tenant_id, post_id, impressions, engaged_users) VALUES ($1,$2,$3,$4)', [
+        principal.tenantId,
+        input.postId,
+        input.impressions,
+        input.engagedUsers,
+      ]);
+    });
+  }
+
+  async latestSocialPostMetrics(principal: Principal, postIds: string[]): Promise<Map<string, SocialPostMetric>> {
+    if (!postIds.length) return new Map();
+    return this.tenantTx(principal.tenantId, async (c) => {
+      const r = await c.query(
+        `SELECT DISTINCT ON (post_id) * FROM social_post_metrics WHERE tenant_id=$1 AND post_id = ANY($2::uuid[]) ORDER BY post_id, fetched_at DESC`,
+        [principal.tenantId, postIds],
+      );
+      const map = new Map<string, SocialPostMetric>();
+      for (const row of r.rows) {
+        const metric = mapSocialPostMetric(row);
+        map.set(metric.postId, metric);
+      }
+      return map;
+    });
+  }
+
+  async upsertSocialComment(principal: Principal, input: UpsertSocialCommentInput): Promise<{ created: boolean; comment: SocialComment }> {
+    return this.tenantTx(principal.tenantId, async (c) => {
+      const r = await c.query(
+        `INSERT INTO social_comments (tenant_id, company_id, account_id, post_id, external_comment_id, author_name, author_external_id, body, occurred_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+         ON CONFLICT (tenant_id, post_id, external_comment_id) DO NOTHING
+         RETURNING *`,
+        [
+          principal.tenantId,
+          input.companyId,
+          input.accountId,
+          input.postId,
+          input.externalCommentId,
+          input.authorName,
+          input.authorExternalId,
+          input.body,
+          input.occurredAt,
+        ],
+      );
+      if (r.rows[0]) return { created: true, comment: mapSocialComment(r.rows[0]) };
+      const existing = await c.query('SELECT * FROM social_comments WHERE tenant_id=$1 AND post_id=$2 AND external_comment_id=$3', [
+        principal.tenantId,
+        input.postId,
+        input.externalCommentId,
+      ]);
+      return { created: false, comment: mapSocialComment(existing.rows[0]) };
+    });
+  }
+
+  async listSocialComments(principal: Principal, companyId: string): Promise<SocialComment[]> {
+    return this.tenantTx(principal.tenantId, async (c) => {
+      const r = await c.query('SELECT * FROM social_comments WHERE tenant_id=$1 AND company_id=$2 ORDER BY created_at DESC', [
+        principal.tenantId,
+        companyId,
+      ]);
+      return r.rows.map(mapSocialComment);
+    });
+  }
+
+  async claimSocialComment(principal: Principal, id: string, customerId: string): Promise<SocialComment | null> {
+    return this.tenantTx(principal.tenantId, async (c) => {
+      const r = await c.query(
+        'UPDATE social_comments SET claimed_customer_id=$3, claimed_at=now(), claimed_by=$4 WHERE tenant_id=$1 AND id=$2 RETURNING *',
+        [principal.tenantId, id, customerId, principal.userId],
+      );
+      return r.rows[0] ? mapSocialComment(r.rows[0]) : null;
     });
   }
 

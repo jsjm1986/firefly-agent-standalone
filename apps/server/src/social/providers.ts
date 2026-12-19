@@ -159,3 +159,100 @@ export async function publishToAccount(
   if (account.platform === 'LINKEDIN') return publishLinkedinPost(fetcher, token, account.externalPageId, input);
   return { ok: false, error: `未知平台 ${account.platform}`, retryable: false };
 }
+/* ---------- 数据回流（切片二）：Facebook 真实 API 形态；LinkedIn 能力如实标注不支持 ---------- */
+
+export type PostInsights = { ok: true; impressions: number; engagedUsers: number } | { ok: false; error: string };
+
+export type FetchedComment = {
+  externalCommentId: string;
+  authorName: string;
+  authorExternalId: string;
+  body: string;
+  occurredAt: string | null;
+};
+
+export type CommentsResult = { ok: true; comments: FetchedComment[] } | { ok: false; error: string };
+
+/** Facebook 帖洞察：post_impressions / post_engaged_users。 */
+export async function fetchFacebookInsights(fetcher: FetchLike, token: string, externalPostId: string): Promise<PostInsights> {
+  try {
+    const res = await fetcher(
+      `${GRAPH_BASE}/${encodeURIComponent(externalPostId)}/insights?metric=post_impressions,post_engaged_users&access_token=${encodeURIComponent(token)}`,
+    );
+    const payload = await res.json();
+    if (!res.ok) return { ok: false, error: errorMessage(payload, `Facebook 返回 ${res.status}`) };
+    const rows = Array.isArray((payload as Record<string, unknown>)['data'])
+      ? ((payload as Record<string, unknown>)['data'] as unknown[])
+      : [];
+    let impressions = 0;
+    let engagedUsers = 0;
+    for (const row of rows) {
+      if (!row || typeof row !== 'object') continue;
+      const name = String((row as Record<string, unknown>)['name'] ?? '');
+      const values = Array.isArray((row as Record<string, unknown>)['values'])
+        ? ((row as Record<string, unknown>)['values'] as unknown[])
+        : [];
+      const value = values[0] && typeof values[0] === 'object' ? Number((values[0] as Record<string, unknown>)['value'] ?? 0) : 0;
+      if (name === 'post_impressions') impressions = Number.isFinite(value) ? value : 0;
+      if (name === 'post_engaged_users') engagedUsers = Number.isFinite(value) ? value : 0;
+    }
+    return { ok: true, impressions, engagedUsers };
+  } catch (cause) {
+    return { ok: false, error: `网络不可达：${cause instanceof Error ? cause.message : String(cause)}` };
+  }
+}
+
+/** Facebook 帖评论：id/message/from/created_time。 */
+export async function fetchFacebookComments(fetcher: FetchLike, token: string, externalPostId: string): Promise<CommentsResult> {
+  try {
+    const res = await fetcher(
+      `${GRAPH_BASE}/${encodeURIComponent(externalPostId)}/comments?fields=id,message,from,created_time&limit=100&access_token=${encodeURIComponent(token)}`,
+    );
+    const payload = await res.json();
+    if (!res.ok) return { ok: false, error: errorMessage(payload, `Facebook 返回 ${res.status}`) };
+    const rows = Array.isArray((payload as Record<string, unknown>)['data'])
+      ? ((payload as Record<string, unknown>)['data'] as unknown[])
+      : [];
+    const comments: FetchedComment[] = [];
+    for (const row of rows) {
+      if (!row || typeof row !== 'object') continue;
+      const rec = row as Record<string, unknown>;
+      const from = rec['from'] && typeof rec['from'] === 'object' ? (rec['from'] as Record<string, unknown>) : {};
+      const id = typeof rec['id'] === 'string' ? rec['id'] : '';
+      if (!id) continue;
+      comments.push({
+        externalCommentId: id,
+        authorName: typeof from['name'] === 'string' ? from['name'] : '',
+        authorExternalId: typeof from['id'] === 'string' ? from['id'] : '',
+        body: typeof rec['message'] === 'string' ? rec['message'] : '',
+        occurredAt: typeof rec['created_time'] === 'string' ? rec['created_time'] : null,
+      });
+    }
+    return { ok: true, comments };
+  } catch (cause) {
+    return { ok: false, error: `网络不可达：${cause instanceof Error ? cause.message : String(cause)}` };
+  }
+}
+
+/** 平台分发：LinkedIn 组织页洞察/评论 API 需额外权限申请，能力矩阵如实标注 false，此处诚实拒绝。 */
+export async function fetchPostInsights(
+  fetcher: FetchLike,
+  account: Pick<SocialAccount, 'platform' | 'connectionPath' | 'externalPageId'>,
+  token: string,
+  externalPostId: string,
+): Promise<PostInsights> {
+  if (account.platform === 'FACEBOOK' && account.connectionPath === 'MANUAL_TOKEN')
+    return fetchFacebookInsights(fetcher, token, externalPostId);
+  return { ok: false, error: '该平台/接入路径暂不支持数据回流' };
+}
+
+export async function fetchPostComments(
+  fetcher: FetchLike,
+  account: Pick<SocialAccount, 'platform' | 'connectionPath' | 'externalPageId'>,
+  token: string,
+  externalPostId: string,
+): Promise<CommentsResult> {
+  if (account.platform === 'FACEBOOK' && account.connectionPath === 'MANUAL_TOKEN')
+    return fetchFacebookComments(fetcher, token, externalPostId);
+  return { ok: false, error: '该平台/接入路径暂不支持评论回流' };
+}

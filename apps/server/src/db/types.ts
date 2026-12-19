@@ -1195,6 +1195,43 @@ export type CreateSocialPostInput = {
   createdBy: string;
 };
 
+export type SocialPostMetric = {
+  id: string;
+  tenantId: string;
+  postId: string;
+  fetchedAt: string;
+  impressions: number;
+  engagedUsers: number;
+};
+
+export type SocialComment = {
+  id: string;
+  tenantId: string;
+  companyId: string;
+  accountId: string;
+  postId: string;
+  externalCommentId: string;
+  authorName: string;
+  authorExternalId: string;
+  body: string;
+  occurredAt: string | null;
+  claimedCustomerId: string | null;
+  claimedAt: string | null;
+  claimedBy: string | null;
+  createdAt: string;
+};
+
+export type UpsertSocialCommentInput = {
+  companyId: string;
+  accountId: string;
+  postId: string;
+  externalCommentId: string;
+  authorName: string;
+  authorExternalId: string;
+  body: string;
+  occurredAt: string | null;
+};
+
 // ---------------------------------------------------------------------------
 // 审计 / 工作区记录 / 报价 / 贸易单据
 // ---------------------------------------------------------------------------
@@ -1608,6 +1645,14 @@ export interface Repository {
   ): Promise<SocialPost | null>;
   /** 排期执行扫描：到期 SCHEDULED 帖子（跨企业，守护进程用）。systemPrincipal 语义同看门狗。 */
   listDueSocialPosts(principal: Principal, nowIso: string): Promise<SocialPost[]>;
+  /** 数据回流：已发布帖子清单（指标/评论拉取扫描用）。 */
+  listPublishedSocialPosts(principal: Principal, companyId?: string): Promise<SocialPost[]>;
+  recordSocialPostMetric(principal: Principal, input: { postId: string; impressions: number; engagedUsers: number }): Promise<void>;
+  latestSocialPostMetrics(principal: Principal, postIds: string[]): Promise<Map<string, SocialPostMetric>>;
+  /** 评论幂等入库：重复 externalCommentId 静默跳过，返回是否为新增。 */
+  upsertSocialComment(principal: Principal, input: UpsertSocialCommentInput): Promise<{ created: boolean; comment: SocialComment }>;
+  listSocialComments(principal: Principal, companyId: string): Promise<SocialComment[]>;
+  claimSocialComment(principal: Principal, id: string, customerId: string): Promise<SocialComment | null>;
 
   // ---- 全租户急停（BE-06）----
   getTenantEmergencyStop(principal: Principal): Promise<TenantEmergencyStop | null>;

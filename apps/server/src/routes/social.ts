@@ -16,6 +16,7 @@ import { authenticate, requireRole, writeRoles } from '../auth/index.js';
 import { encryptSocialToken, decryptSocialToken } from '../social/token-crypto.js';
 import { testAccountConnection, type FetchLike } from '../social/providers.js';
 import { assertPostTransition, schedulePost, executeSocialPost } from '../social/publish-chain.js';
+import { syncPublishedPosts } from '../social/sync.js';
 
 export type SocialRoutesContext = {
   env: ServerEnv;
@@ -153,7 +154,20 @@ export function registerSocialRoutes(app: FastifyInstance, context: SocialRoutes
   app.get('/api/v1/companies/:companyId/social-posts', { preHandler: authenticate }, async (request) => {
     const { companyId } = companyParams.parse(request.params);
     await requireCompany(request.user, companyId);
-    return { items: await repository.listSocialPosts(request.user, companyId) };
+    const posts = await repository.listSocialPosts(request.user, companyId);
+    const metrics = await repository.latestSocialPostMetrics(
+      request.user,
+      posts.map((post) => post.id),
+    );
+    return {
+      items: posts.map((post) => {
+        const metric = metrics.get(post.id);
+        return {
+          ...post,
+          metrics: metric ? { impressions: metric.impressions, engagedUsers: metric.engagedUsers, fetchedAt: metric.fetchedAt } : null,
+        };
+      }),
+    };
   });
 
   app.post('/api/v1/companies/:companyId/social-posts', { preHandler: requireRole(...writeRoles) }, async (request, reply) => {
@@ -253,5 +267,81 @@ export function registerSocialRoutes(app: FastifyInstance, context: SocialRoutes
     if (post.status !== 'DRAFT') throw new AppError(409, 'SOCIAL_POST_LOCKED', '仅草稿状态可编辑正文');
     const updated = await repository.updateSocialPost(request.user, id, input);
     return { post: updated };
+  });
+
+  /* ---------- 数据/评论回流（切片二） ---------- */
+
+  app.post('/api/v1/companies/:companyId/social-sync', { preHandler: requireRole(...writeRoles) }, async (request) => {
+    const { companyId } = companyParams.parse(request.params);
+    await requireCompany(request.user, companyId);
+    return syncPublishedPosts(repository, request.user, envRecord, fetcher, { companyId });
+  });
+
+  app.get('/api/v1/companies/:companyId/social-comments', { preHandler: authenticate }, async (request) => {
+    const { companyId } = companyParams.parse(request.params);
+    await requireCompany(request.user, companyId);
+    const comments = await repository.listSocialComments(request.user, companyId);
+    const posts = await repository.listSocialPosts(request.user, companyId);
+    const postMap = new Map(posts.map((post) => [post.id, post]));
+    return {
+      items: comments.map((comment) => {
+        const post = postMap.get(comment.postId);
+        return {
+          ...comment,
+          postBody: post ? (post.body.length > 80 ? `${post.body.slice(0, 80)}…` : post.body) : '',
+          postStatus: post?.status ?? '',
+        };
+      }),
+    };
+  });
+
+  // 评论认领：仅可关联既有客户——社媒评论者显示名不足以支撑自动建档（对齐入池质量纪律）。
+  // 认领后评论作为 INBOUND 消息进入该客户会话（渠道类型随平台），沟通中心可见可回复。
+  app.post('/api/v1/social-comments/:id/claim', { preHandler: requireRole(...writeRoles) }, async (request) => {
+    const { id } = idParams.parse(request.params);
+    const input = z.object({ customerId: z.string().uuid() }).parse(request.body);
+    const customer = await repository.getCustomer(request.user, input.customerId);
+    if (!customer) throw notFound('客户');
+    const claimed = await repository.claimSocialComment(request.user, id, input.customerId);
+    if (!claimed) throw notFound('评论');
+    const account = await repository.getSocialAccount(request.user, claimed.accountId);
+    const channelType = account?.platform === 'LINKEDIN' ? 'LINKEDIN' : 'FACEBOOK';
+    const channels = await repository.listCustomerChannels(request.user, input.customerId);
+    let channel = channels.find((row) => row.type === channelType && row.address === (claimed.authorExternalId || claimed.authorName));
+    if (!channel) {
+      channel = await repository.createCustomerChannel(request.user, {
+        companyId: claimed.companyId,
+        customerId: input.customerId,
+        contactId: null,
+        type: channelType,
+        scope: 'CONTACT',
+        address: claimed.authorExternalId || claimed.authorName,
+        displayName: claimed.authorName,
+        verificationStatus: 'UNVERIFIED',
+        sourceUrl: null,
+      });
+    }
+    const conversation = await repository.ensureConversation(request.user, claimed.companyId, input.customerId);
+    await repository.createConversationMessage(request.user, {
+      companyId: claimed.companyId,
+      conversationId: conversation.id,
+      customerId: input.customerId,
+      channelId: channel.id,
+      channelType,
+      direction: 'INBOUND',
+      origin: 'SOCIAL_COMMENT_CLAIM',
+      originalText: claimed.body,
+      chineseText: claimed.body,
+      externalReference: `social-comment:${claimed.externalCommentId}`,
+      occurredAt: claimed.occurredAt ?? claimed.createdAt,
+    });
+    await repository.appendAudit(request.user, {
+      action: 'social_comment.claimed',
+      entityType: 'social_comment',
+      entityId: id,
+      requestId: request.id,
+      after: { customerId: input.customerId, authorName: claimed.authorName },
+    });
+    return { comment: claimed };
   });
 }
