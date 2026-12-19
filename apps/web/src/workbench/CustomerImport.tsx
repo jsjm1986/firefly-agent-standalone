@@ -1,4 +1,5 @@
 import { App, Modal } from 'antd';
+import { CUSTOMER_STAGES } from '@firefly/shared';
 import { useState } from 'react';
 import { apiRequest } from '../api/client';
 import { useBench } from './state';
@@ -144,7 +145,7 @@ export function CustomerImport({ close }: { close: () => void }) {
                     value={rows[v.row - 1]?.stage || v.stage}
                     onChange={(e) => setRows(rows.map((r, i) => (i === v.row - 1 ? { ...r, stage: e.target.value } : r)))}
                   >
-                    {['待首次触达', '多渠道跟进中', '高意向/报价中', '已成交/复购'].map((s) => (
+                    {CUSTOMER_STAGES.map((s) => (
                       <option key={s}>{s}</option>
                     ))}
                   </select>

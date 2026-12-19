@@ -9,7 +9,7 @@ import { adviseStages, customerImportSchema, runCustomerImport } from '../workfl
 import { requireRole, writeRoles } from '../auth/index.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { AppError, readProcurementFindings, type ProspectPoolItem } from '@firefly/shared';
+import { AppError, normalizeCustomerStage, readProcurementFindings, type ProspectPoolItem } from '@firefly/shared';
 import { authenticate } from '../auth/index.js';
 import type { Repository, DiscoveryLeadMatch } from '../db/types.js';
 import { contactPolicies } from '../db/contact-policy.js';
@@ -193,7 +193,11 @@ export function registerWorkbench(app: FastifyInstance, repository: Repository, 
           salesProducts: plans.get(id)?.products ?? [],
           procurement: research(profile),
           source: String(profile['sourceLabel'] || ''),
-          importStage: profile['importStage'],
+          // FE-06：存量旧四段写法在投影边界归一（免数据迁移），前端另有一重防御归一。
+          importStage:
+            typeof profile['importStage'] === 'string'
+              ? (normalizeCustomerStage(profile['importStage']) ?? profile['importStage'])
+              : undefined,
           importNote: profile['importStage'] ? profile['businessSummary'] : undefined,
           isExercise: isExerciseCustomer({ profile, domain }),
           restriction: blocked.get(id)?.reason || actions.get(id)?.blocked,

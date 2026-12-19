@@ -18,7 +18,7 @@ it('参考价仅取报价日之前的近期数据，按目标币种换算', asyn
   for (const date of ['2025-02-30', '2025-03-01', '2025-04-01']) await expect(referenceRates('USD', date, xml)).rejects.toThrow();
 });
 it('拒绝截断否定句、编造原文、询价冒充成交和重复建议', async () => {
-  const stage = '已成交/复购';
+  const stage = '已成交复购';
   const suggestions = ['收到货款', '编造原文', '询价', '已收到首笔订单货款'].map((evidence, i) => ({ row: i + 1, stage, evidence }));
   const chat = { chat: async () => ({ content: JSON.stringify([...suggestions, ...suggestions]) }) } as unknown as ChatProvider;
   expect(

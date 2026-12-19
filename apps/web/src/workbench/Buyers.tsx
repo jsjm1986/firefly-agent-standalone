@@ -1,4 +1,5 @@
 import { FocusPicker } from '../pages/inbox/FocusPicker';
+import { CUSTOMER_STAGES, normalizeCustomerStage } from '@firefly/shared';
 import type { OutreachFocus } from '@firefly/shared';
 import { App, Modal } from 'antd';
 import { evidenceSignals, evidenceFilters } from './insights';
@@ -15,7 +16,8 @@ import { addresses, useCollect } from './Studio';
 import { Procurement } from './Procurement';
 import { CustomerImport } from './CustomerImport';
 
-const stages = ['全部私海', '待首次触达', '多渠道跟进中', '高意向/报价中', '已成交/复购'];
+// FE-06：筛选 chips 引用共享五段枚举（首项为全部入口），与导入词表/阶段推导同源。
+const stages = ['全部私海', ...CUSTOMER_STAGES];
 const channelNames: Record<string, string> = { EMAIL: '直邮', WHATSAPP: 'WhatsApp', FACEBOOK: 'FB', LINKEDIN: 'LinkedIn', WEBSITE: '官网' };
 export function Buyers({ crm }: { crm: boolean }) {
   const {
@@ -460,7 +462,9 @@ export function Buyers({ crm }: { crm: boolean }) {
                       </td>
                       <td className="max-w-[235px]">
                         <span className="tag tag-blue">
-                          {crm ? step + (c.importStage === step && step !== '待首次触达' ? ' · 历史导入' : '') : c.product || '产品待确认'}
+                          {crm
+                            ? step + (normalizeCustomerStage(c.importStage) === step && step !== '待首次触达' ? ' · 历史导入' : '')
+                            : c.product || '产品待确认'}
                         </span>
                         <div className="wb-muted mt-1">{crm ? c.restriction || c.nextAction : signal.join(' · ') || '采购意向待核实'}</div>
                       </td>

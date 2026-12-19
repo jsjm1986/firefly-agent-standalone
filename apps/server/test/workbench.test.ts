@@ -62,10 +62,10 @@ it('老客户阶段可修正，历史停联同步所有渠道，预览不写入�
         payload: { preview, rows: rows.map((r) => ({ ...r, stage, note: note ?? r.note })) },
       });
     const snapshot = async () => (await app.inject({ method: 'GET', url: url + '/workbench', headers })).json();
-    expect((await submit(true)).json().items[0]).toMatchObject({ stop: true, stage: '高意向/报价中' });
+    expect((await submit(true)).json().items[0]).toMatchObject({ stop: true, stage: '高意向报价' });
     expect((await snapshot()).customers).toHaveLength(0);
     expect((await submit(false, '多渠道跟进中')).statusCode).toBe(200);
-    expect((await submit(false, '已成交/复购', '已成交')).statusCode).toBe(200);
+    expect((await submit(false, '已成交复购', '已成交')).statusCode).toBe(200);
     const after = await snapshot();
     expect(after.customers[0]).toMatchObject({
       importStage: '多渠道跟进中',

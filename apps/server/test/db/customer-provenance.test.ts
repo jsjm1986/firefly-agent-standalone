@@ -197,7 +197,7 @@ it.skipIf(!databaseUrl)(
       const result = await app.inject({ url: base + '/workbench', headers });
       expect(result.statusCode, result.body).toBe(200);
       expect(result.json().channels).toMatchObject([{ verificationStatus: 'OPERATOR_CONFIRMED' }]);
-      expect(result.json().customers[0]).toMatchObject({ importStage: '高意向/报价中', restriction: expect.stringContaining('停止联系') });
+      expect(result.json().customers[0]).toMatchObject({ importStage: '高意向报价', restriction: expect.stringContaining('停止联系') });
     } finally {
       await app.close();
     }

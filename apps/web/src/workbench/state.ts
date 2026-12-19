@@ -11,6 +11,8 @@ export type Contact = {
   verificationStatus?: string;
   sourceUrl?: string;
 };
+import { CUSTOMER_STAGES, normalizeCustomerStage } from '@firefly/shared';
+
 export type Buyer = {
   id: string;
   legalName: string;
@@ -192,22 +194,34 @@ export function buyerCount(rows: Buyer[]) {
     0,
   );
 }
+const SAMPLE_SIGNAL = /样品|打样|寄样|\bsamples?\b/i;
+
+/**
+ * FE-06：阶段推导统一引用共享五段枚举；存量 importStage 旧写法经 normalize 归一，
+ * 样品阶段以导入标注或进行中商机标题的样品信号为据（报价投影无行项，不编造推断）。
+ */
 export function stage(c: Buyer, data: Snapshot) {
+  const imported = normalizeCustomerStage(c.importStage);
   if (
-    c.importStage === '已成交/复购' ||
+    imported === '已成交复购' ||
     data.orders.some((o) => o.customerId === c.id) ||
     data.opportunities.some((o) => o.customerId === c.id && o.status === 'WON')
   )
-    return '已成交/复购';
+    return CUSTOMER_STAGES[4];
   if (
-    c.importStage === '高意向/报价中' ||
+    imported === '样品测试中' ||
+    data.opportunities.some((o) => o.customerId === c.id && o.status === 'ACTIVE' && SAMPLE_SIGNAL.test(o.title))
+  )
+    return CUSTOMER_STAGES[3];
+  if (
+    imported === '高意向报价' ||
     data.quotes.some((q) => q.customerId === c.id && !q.simulation) ||
     data.opportunities.some((o) => o.customerId === c.id && o.status === 'ACTIVE')
   )
-    return '高意向/报价中';
-  return c.importStage === '多渠道跟进中' || data.conversations.some((o) => o.customerId === c.id && o.lastMessageAt)
-    ? '多渠道跟进中'
-    : '待首次触达';
+    return CUSTOMER_STAGES[2];
+  return imported === '多渠道跟进中' || data.conversations.some((o) => o.customerId === c.id && o.lastMessageAt)
+    ? CUSTOMER_STAGES[1]
+    : CUSTOMER_STAGES[0];
 }
 export function buyerKey(c: Buyer) {
   return [c.frontierKey || c.jobId || 'crm', c.id].join(':');
