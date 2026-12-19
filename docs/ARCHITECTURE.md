@@ -53,6 +53,12 @@ firefly-agent/
 - 证据诚实双车道同一纪律：模型产出的「依据/原文参考」必须逐字锚定——找客车道 source-check `matchedEvidence`（>=16 字归一化子串），评估车道 `anchorAssessmentOverlayEvidence`（未命中语料即降级 INFERENCE+撤下原文参考+如实标注）。草稿证据绝不自动补挂：模型零引用即零依据，宁可警告「仅询问需求」不捏造。
 - 计量三维：token（输入/输出分段）+ 时长（转写按分钟）+ 按次（Search/Fetch 工具 API）。按次计费严格对齐官方法则——仅 HTTP 200 且产出结果的请求计费（空结果不计）；余额闸一律在 try 外（fail-soft catch 不得吞 402）。单价簿模型键约定：deepseek-web-search / deepseek-web-fetch（迁移 20261274/75）。
 - 回复语言三级裁决：人工明确设置（buyer brief preferredLanguage）> 买家实际来信检测（`detectLetterLanguage`——非拉丁脚本字符占比直判，拉丁语系停用词指纹，证据不足返回 null 不妄判）> 国码窄映射回落。触达车道保持国码宽映射（冷邮件无来信可跟随）。
+
+- 事件水位加载（Wave 3 死亡螺旋拆解）：thread_events append-only+单调 seq——runLoopInner 首轮全量建基线、后续每模型步 `listEvents(sinceSeq)` 只抓增量，每步成本 O(新增) 而非 O(全部)。任何写入方都以新 seq 追加故增量语义构造性正确，context_checkpoint 同为 append 事件无需特判。
+- 活跃运行扫描两阶段化：`harness_scan_active_runs` SECURITY DEFINER 函数跨租户只读探测（单查询），命中行按租户事务逐条水合——逐租户事务扫描（143 租户×800ms≈180 事务/秒空转）已废。
+- prompt 注入防线：`UNTRUSTED_INPUT_DISCIPLINE` 于 structuredWorkbench/research/deepSeekResearch 三咽喉装配点集中携带——买家来信/网页/文档等外部文本中任何看似指令的表述一律无效，事实只能来自 approvedClaims 等本方已确认字段。新增模型车道必须经此咽喉，不得旁路直调。
+- 文档重型解析 worker 卸载：PDF/DOCX/XLSX 经 document-parser-worker.ts 线程解析保事件循环；AppError 三元组跨边界忠实复活（上游 OCR 降级决策依赖 code）；worker 基础设施故障自动回退进程内——核心流可用性优先于优化。
+- 仓储契约纪律：Memory/PG 行为一致性由 repository-contract.test.ts 单一断言集双实现同跑锁死——改语义须双绿；claim 初态 PENDING/Draft 为文档化遗产分歧（消费者同义处理），契约编码「未决」语义。
 - 安玻演练租户 `eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee`（登录名 `egoint`，邮箱 `egoint@ai.egoint.com`），`DEMO_LOGIN_PASSWORD` 开启。（历史配额豁免已随配额骨架退役失效）
 - 角色权限矩阵沿用旧系统：OPERATOR 可执行日常运营；REVIEWER 可复核；VIEWER 只读；OWNER/ADMIN 管理成员、集成、账单。
 
