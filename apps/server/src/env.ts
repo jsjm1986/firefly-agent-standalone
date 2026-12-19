@@ -118,6 +118,7 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
     'NODE_ENV',
     'DATABASE_URL',
     'DATABASE_SERVICE_URL',
+    'RUN_MIGRATIONS_ON_BOOT',
     'JWT_SECRET',
     'MODEL_PROVIDER',
     'WHATSAPP_CLOUD_CONFIG',
