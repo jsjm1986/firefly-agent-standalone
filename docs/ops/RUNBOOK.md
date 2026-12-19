@@ -64,6 +64,22 @@ curl -s -o /dev/null -w "%{http_code}" https://firefly.maycran.com/api/v1/health
 - **致命缺口**：备份同机同盘——SSD 死亡=数据+备份同灭。异地备份介质挂载后第一时间接入
 - **恢复演练**（每季度应做一次）：`pg_restore -l <dump>` 验完整性；恢复至临时库比对行数
 
+## 四之半、模型供应商额度事故（2026-12-19 实证入库）
+
+**体征**：市场研究/画像/获客类步骤 `call-model` 连续失败，错误含「账户余额不足」或 `credit_balance_exhausted`；12-12 曾真实发生一次（重试耗尽 run 终败）。
+
+**当前状态如实记录**：2026-12-19 探测实证 OpenAI 平台账户 **credit_balance_exhausted（零额度）**。系统经 hybrid 网关自动降级 DeepSeek 车道继续服务（10 分钟冷却近乎无感，当日全链彩排实证可用）——**业务不死，但智能车道（画像/市场/获客）全押 DeepSeek 单供应商**。
+
+**处置两选**：
+1. OpenAI 平台充值（platform.openai.com → Billing）——恢复双供应商冗余；
+2. 接受 DeepSeek 单押——则须密切盯 DeepSeek 余额（deepseek.com 控制台），它是此时唯一命脉。
+
+**探测口令**（零成本最小验证）：
+```sh
+curl -s https://api.openai.com/v1/chat/completions -H "Authorization: Bearer $OPENAI_API_KEY" \
+  -H 'Content-Type: application/json' -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"ping"}],"max_tokens":1}' | head -c 200
+```
+
 ## 五、密钥轮换工序
 
 OpenAI/DeepSeek key 更换后：编辑 prod `.env` → 按第二节工序重启 → 用一笔真实小额任务验证计量链。
