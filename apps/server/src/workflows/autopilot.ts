@@ -5,6 +5,7 @@
  * 收束为一条受分级自治护栏（L1 全自动 / L2 批示包一键放行 / L3 红线人工拍板）约束的持久化闭环。
  */
 import { salesBasis, assertSalesRecipient, decideSales, chooseSalesChannel, salesContext, salesDraftHint } from './sales-decision.js';
+import { isExerciseCustomer } from '../db/customer-counting.js';
 import { strategyForText } from './response-strategy.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -152,11 +153,6 @@ export type AutopilotDeps = {
   deepseekWebTools?: DeepSeekWebTools;
   dnsResolver?: BuyerDnsResolver;
 };
-
-const isExerciseCustomer = (c: { domain?: string | null; profile: Record<string, unknown> }): boolean =>
-  c.profile['dataStatus'] === 'CURATED_DEMO' ||
-  c.profile['sourceType'] === 'EXERCISE' ||
-  Boolean(c.domain?.toLowerCase().endsWith('.invalid'));
 
 async function latestMessageOf(repo: Repository, p: Principal, conversationId: string): Promise<ConversationMessage | undefined> {
   return (await repo.listRecentConversationMessages(p, [conversationId], 1)).get(conversationId)?.messages.at(-1);

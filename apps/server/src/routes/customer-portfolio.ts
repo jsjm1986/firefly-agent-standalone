@@ -5,6 +5,7 @@
  * 筛选 + queues/summary/groups 统计 + 分页； urgency 排序与原样保留。
  */
 import type { FastifyInstance } from 'fastify';
+import { isCountableCustomer } from '../db/customer-counting.js';
 import { z } from 'zod';
 import { AppError } from '@firefly/shared';
 import { loadCustomerQueue } from '../workflows/customer-queue.js';
@@ -147,7 +148,7 @@ export async function registerCustomerPortfolioRoutes(app: FastifyInstance, cont
       page: query.page,
       pageSize: query.pageSize,
       summary: {
-        all: rows.length,
+        all: rows.filter((row) => isCountableCustomer(row.customer)).length,
         needsAction: rows.filter((row) => row.needsAction).length,
         inactive: rows.filter((row) => row.daysInactive >= 30).length,
         activeOpportunities: rows.filter((row) => row.opportunity && ['ACTIVE', 'ON_HOLD'].includes(row.opportunity.status)).length,

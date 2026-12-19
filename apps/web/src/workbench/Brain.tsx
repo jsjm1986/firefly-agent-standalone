@@ -37,7 +37,7 @@ export function Pulse({ pilot }: { pilot?: AutopilotDashboard | null }) {
     ],
     [
       '私海客户池转化',
-      data ? data.customers.length + ' 家' : '—',
+      data ? data.customers.filter((c) => c.status !== 'DISQUALIFIED' && !c.isExercise).length + ' 家' : '—',
       data ? data.opportunities.filter((o) => o.status === 'ACTIVE').length + ' 笔商机跟进中' : '',
       MessageCircle,
       '#16a34a',

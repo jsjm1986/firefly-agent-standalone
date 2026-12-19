@@ -1,4 +1,5 @@
 import { listDigitalAssets, saveDigitalAsset } from '../workflows/digital-assets.js';
+import { isExerciseCustomer } from '../db/customer-counting.js';
 import { customerSalesPlan, salesContext } from '../workflows/sales-decision.js';
 import { outreachOutcomes, salesUnlocks } from '../workflows/sales-loop.js';
 import { responseStrategy } from '../workflows/response-strategy.js';
@@ -186,7 +187,7 @@ export function registerWorkbench(app: FastifyInstance, repository: Repository, 
           source: String(profile['sourceLabel'] || ''),
           importStage: profile['importStage'],
           importNote: profile['importStage'] ? profile['businessSummary'] : undefined,
-          isExercise: profile['sourceType'] === 'EXERCISE' || domain?.endsWith('.invalid'),
+          isExercise: isExerciseCustomer({ profile, domain }),
           restriction: blocked.get(id)?.reason || actions.get(id)?.blocked,
         }),
       ),

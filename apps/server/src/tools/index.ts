@@ -23,6 +23,7 @@ import { buyerFileQuery, buyerFiles, buyerReviewSchema, prepareBuyerReview, revi
 import { conversationForWork, workConversations } from '../workflows/customer-queue.js';
 import { customerDevelopment } from '../workflows/customer-development.js';
 import { contactPolicies, preferenceRequest, preparePreference, savePreference } from '../db/contact-policy.js';
+import { countCountableCustomers } from '../db/customer-counting.js';
 import { researchState, reconcileQuestions, profileGaps as currentProfileGaps, dueOpportunities } from '../workflows/business-state.js';
 import { assertCurrentClaimBasis } from '../db/profile-facts.js';
 import { assertContact } from '../db/customer-verification.js';
@@ -971,10 +972,12 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
         const now = Date.now();
         const overdue = followUps.filter((item) => Date.parse(item.dueAt) <= now).length;
         const activeOpportunities = opportunities.filter((item) => ['ACTIVE', 'ON_HOLD'].includes(item.status)).length;
+        const countableCustomers = countCountableCustomers(customers);
+        const excludedCustomers = customers.length - countableCustomers;
         const output = {
           company,
           counts: {
-            customers: customers.length,
+            customers: countableCustomers,
             conversations: conversations.length,
             openFollowUps: followUps.length,
             opportunities: opportunities.length,
@@ -984,9 +987,9 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
         };
         return {
           output,
-          summary: `工作台概览：客户 ${customers.length} 家，开放跟进 ${followUps.length} 项，商机 ${opportunities.length} 个`,
+          summary: `工作台概览：客户 ${countableCustomers} 家${excludedCustomers ? `（另有 ${excludedCustomers} 家演练或已停用客户不计入）` : ''}，开放跟进 ${followUps.length} 项，商机 ${opportunities.length} 个`,
           ui: workspaceOverviewBlocks({
-            customers: customers.length,
+            customers: countableCustomers,
             conversations: conversations.length,
             openFollowUps: followUps.length,
             overdueFollowUps: overdue,

@@ -9,6 +9,7 @@
  *    自动补充核验渠道与缺失官网域名、并对高价值动态（新招标/注销风险/域名失联）主动播报至主对话。
  */
 import { createHash } from 'node:crypto';
+import { isExerciseCustomer } from '../db/customer-counting.js';
 import {
   AppError,
   type BuyerDiscoveredContact,
@@ -57,14 +58,6 @@ type CadenceConfig = { vip: number; active: number; dormant: number };
 const DEFAULT_CADENCE: CadenceConfig = { vip: 7, active: 14, dormant: 30 };
 
 const inflightIntelKeys = new Set<string>();
-
-function isExerciseCustomer(c: Customer): boolean {
-  return (
-    c.profile?.['dataStatus'] === 'CURATED_DEMO' ||
-    c.profile?.['sourceType'] === 'EXERCISE' ||
-    Boolean(c.domain?.toLowerCase().endsWith('.invalid'))
-  );
-}
 
 async function loadCadenceConfig(repo: Repository, p: Principal, companyId: string): Promise<CadenceConfig> {
   const rows = await repo.listWorkspaceRecords(p, companyId, AUTOPILOT_POLICY_KIND, AUTOPILOT_POLICY_KEY).catch(() => []);

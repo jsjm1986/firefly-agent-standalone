@@ -233,6 +233,7 @@ type RetryPolicy = { maximumAttempts: number, initialIntervalMs: number, backoff
 **入池纪律（BE-00+BE-04，2026-12-19 起）**：自动入池机器的三道确定性约束，全部在巡检汇总中如实注明而非静默：
 
 - `run-once enabled 闸`：从未启用或已停用托管的企业，手动巡检不得按 schema 默认值执行自动入池（`autoEnrichAndImport` schema 默认 true 是 12-18 事故的直接根因——无闸手动巡检 + 默认开启 = 16 家静默入池）。闸门只约束当轮本地副本，不改写持久化策略。低水位自动补池与主入池闸同开同关（旁路已堵）。
+- `客户池统一计数口径`（`customer-counting.ts`，BE-13 指标字典种子）：任何回答「客户池有多少客户」的数字必须走同一规则——排除 DISQUALIFIED 与演练客户（`isCountableCustomer`）；演练判定三重标记合一（sourceType EXERCISE / dataStatus CURATED_DEMO / .invalid 占位域名），全仓演练判定只允许这一个出处（autopilot、buyer-intelligence、workbench 快照标记均已收口）。适用面：大脑简报 counts.customers、CRM 汇总条、工作台概览工具、Brain Pulse 卡。列表分页 total 与按状态分布分解不属于池规模计数，不适用本口径；DISQUALIFIED 与演练客户仍在列表可见并带标识。
 - `入池质量闸`（`intake-quality.ts`）：域名字符串/品类描述短语等 AI 提取噪声永远不具备入池资格——高精确度机械规则（宁漏勿冤），占位域名/邮箱按真实生成器模式（`.invalid`/`.example`）拦截，演练（EXERCISE）来源按用户决策豁免。`promoteFrontierPoolProspect` 为最后防线（422 如实拒绝），托管三处自动入池点先行评估并计数汇报。拦截不计入待入池水位，避免噪声压制低水位触发线。
 - `范围约束强制执行`：用户对话中明示的「不要入池」类约束经记忆抽取沉淀后，执行层确定性尊重（`detectAutoImportConstraint`，时间新近优先——许可覆盖禁止），命中即当轮强制关闭自动入池并引用规则原文告知。不再只是 prompt 软影响。
 - `批次血缘`：自动入池带结构化批次标记入 `profile.researchOrigins`（托管周期批次 `autopilot-cycle:<runId>`、勘探轮次批次 `frontier:<frontierKey>:r<n>`），与 discovery-job 血缘同构；portfolio 端点 `?batch=` 过滤兼容 `jobId`/`batchId` 双键。回滚无物理删除路径（10+ 表 FK 级联），只能 DISQUALIFIED 式软逆转+批次反查。

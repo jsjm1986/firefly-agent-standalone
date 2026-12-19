@@ -18,6 +18,8 @@ import {
 import { getLatestTradeAssessmentSummary } from './trade-assessment.js';
 import { getGlobalMarketPortfolio } from './global-market-portfolio.js';
 
+import { isCountableCustomer } from '../db/customer-counting.js';
+
 const obj = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 const unique = (values: string[]) => [...new Set(values.filter(Boolean))];
@@ -129,7 +131,7 @@ export async function enterpriseBrief(repo: Repository, p: Principal, companyId:
       });
     })
     .sort((a, b) => Number(b.selected) - Number(a.selected) || Number(!!a.reason) - Number(!!b.reason));
-  const names = new Map(customers.filter((c) => c.status !== 'DISQUALIFIED').map((c) => [c.id, c.legalName]));
+  const names = new Map(customers.filter(isCountableCustomer).map((c) => [c.id, c.legalName]));
   const opportunities = deals
     .filter((d) => ['ACTIVE', 'ON_HOLD'].includes(d.status) && names.has(d.customerId))
     .sort((a, b) => a.nextStepAt.localeCompare(b.nextStepAt))
