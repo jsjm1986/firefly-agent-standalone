@@ -2,6 +2,7 @@ import { Radar, Flame, CircleCheck, MessageCircle } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { AutopilotDashboard } from '@firefly/shared';
 import { useBench } from './state';
+import { TaskList } from './TaskList';
 
 export function Pulse({ pilot }: { pilot?: AutopilotDashboard | null }) {
   const { data, go, prospects, prospectCount } = useBench();
@@ -196,6 +197,8 @@ export function Monitor({ pilot, controls }: { pilot: AutopilotDashboard | null;
             刷新
           </button>
         </div>
+        <TaskList />
+        <div className="text-[11px] text-slate-400 pt-1 border-t border-slate-100">能力状态</div>
         <div className="space-y-2.5 text-[12.5px]">
           {[
             [

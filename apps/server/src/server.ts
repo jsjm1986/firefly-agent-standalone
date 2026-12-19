@@ -91,6 +91,7 @@ import { registerContentAssetRoutes } from './routes/content-assets.js';
 import { registerConversationRoutes } from './routes/conversations.js';
 import { registerMailCenterRoutes } from './routes/mail-center.js';
 import { registerOperationRoutes } from './routes/operations.js';
+import { registerTaskRoutes } from './routes/tasks.js';
 import { registerWhatsApp } from './routes/whatsapp-cloud.js';
 import { registerIntegrationRoutes } from './routes/integrations.js';
 import { registerMarketRoutes } from './routes/market.js';
@@ -887,6 +888,7 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
   await registerContentAssetRoutes(app, { env, repository, storage: (options.uploadStorage as never) ?? uploadStorage });
   await registerConversationRoutes(app, { repository, workflowRunner, storage: (options.uploadStorage as never) ?? uploadStorage });
   await registerOperationRoutes(app, { env, repository });
+  await registerTaskRoutes(app, { workflowRunner });
   registerWhatsApp(app, repository, env, options.fetchFn);
   await registerIntegrationRoutes(app, { env, repository });
   await registerMarketRoutes(app, { repository });

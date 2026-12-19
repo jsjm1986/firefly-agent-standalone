@@ -23,6 +23,7 @@ export type {
   DurableEventListener,
   RetryPolicy,
   RunSnapshot,
+  RunSummary,
   RunStatus,
   RunStepInfo,
   StartRunResult,

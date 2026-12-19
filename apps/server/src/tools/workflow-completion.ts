@@ -6,6 +6,7 @@
  * 对应的业务结果组件。实现只依赖 apps/server 内装配，不侵入 harness/durable 包。
  */
 import { createHash } from 'node:crypto';
+import { workflowLabel } from '../workflows/workflow-labels.js';
 import { validateUiBlock, type AgentEvent, type Principal, type UiBlock } from '@firefly/shared';
 import type { HarnessStore } from '@firefly/harness';
 import type {
@@ -59,35 +60,9 @@ const rec = (value: unknown): Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 const compact = (obj: Record<string, unknown>): Record<string, unknown> =>
   Object.fromEntries(Object.entries(obj).filter(([, value]) => value !== undefined));
-const WORKFLOW_ZH: Record<string, string> = {
-  profile_analysis: '企业画像分析',
-  market_research: '全球市场研究',
-  buyer_discovery: '精准获客',
-  outreach_generate: '触达草稿生成',
-  buyer_development: '目标市场客户开发',
-  buyer_enrichment: '买家补查',
-  mailbox_triage: '来信处理',
-  prepare_rfq: '询盘处理',
-  outreach_batch: '批量触达拟稿',
-  profile_gap_reminder: '企业画像补资料提醒',
-  conversation_reply: '会话回复拟稿',
-  followup_refresh: '跟进计划刷新',
-  opportunity_assess: '商机评估',
-  review_generate: '经营复盘生成',
-  content_generate: '内容生成',
-  source_extraction: '资料解析',
-  screenshot_parse: '截图解析',
-  email_sync: '邮箱同步',
-  autopilot_cycle_once: '手动托管巡检',
-};
-
 type Binding = { threadId: string; progressBlockId?: string };
 type OutcomeListener = (args: { snapshot: WorkflowRunSnapshot; sourceThreadId: string; workflowLabel: string }) => Promise<void>;
 type Deps = { repository: Repository; workflowRunner: WorkflowRunner; harnessStore: HarnessStore; onOutcome?: OutcomeListener };
-
-function workflowName(workflow: string): string {
-  return WORKFLOW_ZH[workflow] ?? workflow;
-}
 
 function terminalProgressBlock(snapshot: WorkflowRunSnapshot): UiBlock {
   const ok = snapshot.status === 'completed';
@@ -102,8 +77,8 @@ function terminalProgressBlock(snapshot: WorkflowRunSnapshot): UiBlock {
       detail: waiting
         ? '已保存业务进度，待补充资料或确认后可继续'
         : ok
-          ? `工作流「${workflowName(snapshot.workflow)}」已完成`
-          : `工作流「${workflowName(snapshot.workflow)}」失败：${snapshot.error ?? '未知原因'}`,
+          ? `工作流「${workflowLabel(snapshot.workflow)}」已完成`
+          : `工作流「${workflowLabel(snapshot.workflow)}」失败：${snapshot.error ?? '未知原因'}`,
     }),
     '更新工作流终态进度',
   );
@@ -173,7 +148,7 @@ function failureBlock(workflow: string, message: string, retryRunId?: string): U
   return uiBlock(
     'ErrorRecoveryCard',
     {
-      title: `${workflowName(workflow)}未完成`,
+      title: `${workflowLabel(workflow)}未完成`,
       message,
       code: 'WORKFLOW_FAILED',
       retryable: Boolean(retryRunId),
@@ -370,14 +345,14 @@ export async function buildWorkflowOutcomeBlocks(repository: Repository, snapsho
     case 'email_sync':
       return [
         successNotice(
-          `${workflowName(snapshot.workflow)}已完成`,
+          `${workflowLabel(snapshot.workflow)}已完成`,
           typeof output['message'] === 'string'
             ? output['message']
             : '该后台任务已完成；涉及人工确认或外部同步的结果请继续在对应工作台处理。',
         ),
       ];
     default:
-      return [successNotice('后台任务已完成', `工作流「${workflowName(snapshot.workflow)}」已完成。`)];
+      return [successNotice('后台任务已完成', `工作流「${workflowLabel(snapshot.workflow)}」已完成。`)];
   }
 }
 
@@ -550,7 +525,7 @@ export class WorkflowCompletionUiBinder {
       for (const [index, block] of blocks.entries()) await this.appendBlock(binding.threadId, block, key + '/' + index);
       await this.appendBlock(binding.threadId, terminalProgressBlock(snapshot), key + '/terminal', binding.progressBlockId);
       if (this.onOutcome) {
-        await this.onOutcome({ snapshot, sourceThreadId: binding.threadId, workflowLabel: workflowName(snapshot.workflow) }).catch(
+        await this.onOutcome({ snapshot, sourceThreadId: binding.threadId, workflowLabel: workflowLabel(snapshot.workflow) }).catch(
           () => undefined,
         );
       }

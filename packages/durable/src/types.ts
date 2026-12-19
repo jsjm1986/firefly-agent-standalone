@@ -124,6 +124,20 @@ export type RunSnapshot = {
   updatedAt: string;
 };
 
+/** listRuns 返回的列表投影（不含 input/output 载荷，供任务清单展示）。 */
+export type RunSummary = {
+  runId: string;
+  workflow: string;
+  tenantId: string;
+  status: RunStatus;
+  error: string | null;
+  /** 高水位步骤序号——进度近似观测。 */
+  stepSeq: number;
+  wakeAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
 /** startWorkflow 返回值。 */
 export type StartRunResult = {
   runId: string;

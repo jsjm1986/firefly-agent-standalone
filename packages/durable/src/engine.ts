@@ -53,6 +53,7 @@ import {
   type DurableEventListener,
   type RetryPolicy,
   type RunSnapshot,
+  type RunSummary,
   type RunStatus,
   type RunStepInfo,
   type StartRunResult,
@@ -812,6 +813,28 @@ export class DurableEngine {
       detail: '运行已取消',
     });
     return { runId, status: 'cancelled', alreadyTerminal: false };
+  }
+
+  /** 租户任务清单投影：按创建时间倒序，不含载荷。供中央任务列表。 */
+  async listRuns(tenantId: string, opts: { limit?: number } = {}): Promise<RunSummary[]> {
+    const limit = Math.min(Math.max(opts.limit ?? 50, 1), 200);
+    return this.inTenant(tenantId, async (client) => {
+      const result = await client.query<RunRow>(
+        `SELECT * FROM ${this.t('durable_runs')} WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT $2`,
+        [tenantId, limit],
+      );
+      return result.rows.map((run) => ({
+        runId: run.id,
+        workflow: run.workflow,
+        tenantId: run.tenant_id,
+        status: run.status,
+        error: run.error,
+        stepSeq: run.step_seq,
+        wakeAt: TERMINAL_STATUSES.includes(run.status) ? null : new Date(run.wake_at).toISOString(),
+        createdAt: new Date(run.created_at).toISOString(),
+        updatedAt: new Date(run.updated_at).toISOString(),
+      }));
+    });
   }
 
   /** 查询运行快照：状态、最近步骤位置、已完成步骤列表、中文错误。 */

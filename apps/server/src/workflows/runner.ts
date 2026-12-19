@@ -34,6 +34,19 @@ export type WorkflowRunSnapshot = {
   updatedAt: string;
 };
 
+/** 中央任务清单投影行（BE-09）：无载荷，跨引擎一致形状。 */
+export type WorkflowRunSummary = {
+  runId: string;
+  workflow: string;
+  tenantId: string;
+  status: WorkflowRunStatus;
+  error: string | null;
+  stepSeq: number;
+  wakeAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
 export const resumableResearchWorkflows = new Set([
   'profile_analysis',
   'market_research',
@@ -58,6 +71,7 @@ export interface WorkflowRunner {
   cancelRun(runId: string): Promise<void>;
   queryRun(runId: string): Promise<WorkflowRunSnapshot>;
   readCheckpoint?(runId: string, name: string): Promise<unknown>;
+  listRuns?(tenantId: string, opts?: { limit?: number }): Promise<WorkflowRunSummary[]>;
   onEvent(listener: (event: WorkflowProgressEvent) => void): () => void;
   start?(): void;
   stop?(): Promise<void>;
@@ -100,6 +114,9 @@ export class DurableWorkflowRunner implements WorkflowRunner {
   }
   readCheckpoint(runId: string, name: string): Promise<unknown> {
     return this.engine.readCheckpoint(runId, name);
+  }
+  async listRuns(tenantId: string, opts: { limit?: number } = {}): Promise<WorkflowRunSummary[]> {
+    return this.engine.listRuns(tenantId, opts);
   }
   start(): void {
     this.engine.start();
@@ -368,6 +385,25 @@ export class MemoryWorkflowRunner implements WorkflowRunner {
 
   async readCheckpoint(runId: string, name: string): Promise<unknown> {
     return this.runs.get(runId)?.checkpoints.get(name);
+  }
+
+  async listRuns(tenantId: string, opts: { limit?: number } = {}): Promise<WorkflowRunSummary[]> {
+    const limit = Math.min(Math.max(opts.limit ?? 50, 1), 200);
+    return [...this.runs.values()]
+      .filter((run) => run.tenantId === tenantId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, limit)
+      .map((run) => ({
+        runId: run.runId,
+        workflow: run.workflow,
+        tenantId: run.tenantId,
+        status: run.status,
+        error: run.error,
+        stepSeq: run.completedSteps.length,
+        wakeAt: null,
+        createdAt: run.createdAt,
+        updatedAt: run.updatedAt,
+      }));
   }
 
   start(): void {}
