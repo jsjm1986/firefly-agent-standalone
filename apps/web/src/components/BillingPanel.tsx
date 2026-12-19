@@ -41,6 +41,9 @@ type BillingData = {
   transactions: Transaction[];
 };
 
+const CURRENCY_SYMBOL: Record<string, string> = { CNY: '¥', USD: '$', EUR: '€' };
+const currencySign = (currency: string) => CURRENCY_SYMBOL[currency] ?? `${currency} `;
+
 const TX_KIND_LABEL: Record<string, { label: string; color: string }> = {
   RECHARGE: { label: '充值', color: 'green' },
   DEDUCTION: { label: '消耗扣减', color: 'default' },
@@ -152,7 +155,8 @@ export function BillingPanel({ isAdmin }: { isAdmin: boolean }) {
         <div>
           <div className="settings-note">当前余额</div>
           <div style={{ fontSize: 28, fontWeight: 600, color: negative ? '#cf1322' : undefined }}>
-            ¥{data.balance.display}
+            {currencySign(data.balance.currency)}
+            {data.balance.display}
             {negative ? (
               <Tag color="red" style={{ marginLeft: 8 }}>
                 透支——AI 调用已被拦截，充值后恢复
@@ -163,7 +167,8 @@ export function BillingPanel({ isAdmin }: { isAdmin: boolean }) {
         <div>
           <div className="settings-note">近 30 天消耗</div>
           <div style={{ fontSize: 20 }}>
-            ¥{data.summary.spend30dDisplay} · {data.summary.tokens30d.toLocaleString()} tokens
+            {currencySign(data.balance.currency)}
+            {data.summary.spend30dDisplay} · {data.summary.tokens30d.toLocaleString()} tokens
           </div>
         </div>
         <div style={{ marginLeft: 'auto', display: 'flex', gap: 8 }}>
