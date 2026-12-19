@@ -94,7 +94,7 @@ describe('按次计费计量闭合', () => {
     expect(searchResults).toBeGreaterThan(-1);
     expect(searchResults).toBeLessThan(searchEmit);
     // fetch 车道：content 非空判定在 emit 之前
-    const fetchContent = search.indexOf("if (content) {");
+    const fetchContent = search.indexOf('if (content) {');
     const fetchEmit = search.indexOf("model: 'deepseek-web-fetch'");
     expect(fetchContent).toBeGreaterThan(-1);
     expect(fetchContent).toBeLessThan(fetchEmit);
