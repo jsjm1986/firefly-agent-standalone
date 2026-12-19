@@ -8,6 +8,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import '@fastify/jwt';
 import { forbidden, unauthenticated, type Principal, type Role } from '@firefly/shared';
 import type { ServerEnv } from '../env.js';
+import { enterMeteringContext } from '../model/metering.js';
 
 export type AuthPrincipal = Principal & { credentialSession?: boolean };
 
@@ -59,6 +60,9 @@ export async function authenticate(request: FastifyRequest, _reply: FastifyReply
   if (!principal) throw unauthenticated('登录令牌无效，请重新登录');
   request.user = principal;
   if (request.server.fireflyEnv) assertCredentialSessionIfPrivate(principal, request.server.fireflyEnv);
+  // BE-12：认证链内建立计量基线上下文（租户归属兜底）——路由内直接模型调用
+  // （如邮件翻译）由此覆盖；工作流/主对话的嵌套上下文会精确覆盖能力名。
+  enterMeteringContext({ tenantId: principal.tenantId, capability: 'http-request' });
 }
 
 /** 私有案例空间凭证约束（env 未设置时永不命中）。 */

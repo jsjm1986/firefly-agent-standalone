@@ -1,4 +1,5 @@
 /** AI 资料内容提取器 —— 逐行语义移植自旧系统 `source/source-content-extractor.js`。中文提示词原文照搬。 */
+import { assertModelCallAllowed, emitModelUsage } from '@firefly/shared';
 import { extname } from 'node:path';
 import { AppError } from '../errors.js';
 import {
@@ -142,6 +143,8 @@ export class OpenAISourceContentExtractor implements SourceContentExtractor {
     form.append('response_format', 'json');
     form.append('prompt', '这是工业B2B企业资料。请准确保留企业名、产品型号、技术规格、标准、认证、国家、项目、日期和商务术语。');
     form.append('file', new Blob([new Uint8Array(input.data)], { type: input.mimeType }), input.filename);
+    // BE-12：调用前余额闸（转写按分钟计费的精确计量无公开 usage 字段，闸仍生效）。
+    await assertModelCallAllowed();
     let response: Response;
     try {
       response = await fetch(`${this.baseUrl.replace(/\/$/, '')}/audio/transcriptions`, {
@@ -172,6 +175,8 @@ export class OpenAISourceContentExtractor implements SourceContentExtractor {
   }
 
   async responses(content: unknown[], operation: string): Promise<string> {
+    // BE-12：调用前余额闸。
+    await assertModelCallAllowed();
     let response: Response;
     try {
       response = await fetch(`${this.baseUrl.replace(/\/$/, '')}/responses`, {
@@ -190,7 +195,19 @@ export class OpenAISourceContentExtractor implements SourceContentExtractor {
     if (!response.ok) {
       throw providerHttpError({ provider: this.providerLabel, operation, status: response.status, responseBody: await response.text() });
     }
-    const payload = (await response.json()) as { output_text?: string; output?: unknown };
+    const payload = (await response.json()) as {
+      output_text?: string;
+      output?: unknown;
+      usage?: { input_tokens?: number; output_tokens?: number; total_tokens?: number };
+    };
+    // BE-12：真实 usage 上报。
+    await emitModelUsage({
+      provider: this.providerLabel,
+      model: this.model,
+      promptTokens: payload.usage?.input_tokens ?? 0,
+      completionTokens: payload.usage?.output_tokens ?? 0,
+      totalTokens: payload.usage?.total_tokens ?? (payload.usage?.input_tokens ?? 0) + (payload.usage?.output_tokens ?? 0),
+    });
     const text = extractOutputText(payload);
     if (!text) throw providerOutputError(this.providerLabel, operation, '未返回可用文字');
     return text;

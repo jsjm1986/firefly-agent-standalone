@@ -11,6 +11,9 @@ export type { Role, Principal } from './auth.js';
 export { CUSTOMER_STAGES, normalizeCustomerStage } from './customer-stages.js';
 export type { CustomerStage } from './customer-stages.js';
 
+export { setModelBillingHooks, assertModelCallAllowed, emitModelUsage } from './model-usage.js';
+export type { ModelUsageRecord, ModelBillingHooks } from './model-usage.js';
+
 export type { UiBlock, UiAction, ComponentDef, UiBlockValidation } from './ui.js';
 
 export { componentRegistry, describeComponentRegistry, validateUiBlock } from './component-registry.js';

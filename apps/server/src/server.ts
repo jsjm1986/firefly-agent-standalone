@@ -110,7 +110,15 @@ import { registerAiDossierRoutes } from './routes/ai-dossiers.js';
 import { createMemoryDataSourceHealthStore, createPostgresDataSourceHealthStore } from './workflows/data-source-probes.js';
 import { createMemoryModelFallbackEventStore, createPostgresModelFallbackEventStore } from './model/fallback-events.js';
 import { createMemoryModelPriceBook, createPostgresModelPriceBook } from './model/price-book.js';
+import {
+  createMemoryMeteringStore,
+  createPostgresMeteringStore,
+  runWithMeteringContext,
+  wrapWorkflowForMetering,
+} from './model/metering.js';
+import { registerBillingHooks } from './model/billing-hooks.js';
 import { registerModelSlotsRoutes } from './routes/model-slots.js';
+import { registerBillingRoutes } from './routes/billing.js';
 import { startBalanceWatch } from './model/balance-watch.js';
 import { startFailureEscalation } from './workflows/escalation.js';
 import { flushMemoryFromEvents, formatCompanyMemoryForPrompt, getCompanyMemory } from './workflows/company-memory.js';
@@ -312,6 +320,14 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
   const dataSourceHealth = pool ? createPostgresDataSourceHealthStore(pool) : createMemoryDataSourceHealthStore();
   const modelFallbackEvents = pool ? createPostgresModelFallbackEventStore(pool) : createMemoryModelFallbackEventStore();
   const modelPriceBook = pool ? createPostgresModelPriceBook(pool) : createMemoryModelPriceBook();
+  // BE-12 余额制计量：存储单实例 + 模块级钩子注册（供应商边界断言/上报经 ALS 归属租户）。
+  const meteringStore = pool ? createPostgresMeteringStore(pool) : createMemoryMeteringStore();
+  registerBillingHooks({
+    metering: meteringStore,
+    priceBook: modelPriceBook,
+    enforcementEnabled: env.BILLING_ENFORCEMENT_ENABLED,
+    onError: (error) => app.log.warn({ err: error }, 'billing hook error'),
+  });
   // hybrid 回退告警回调闭包引用后文的 app 与双向容灾实例：回调只在运行期触发，彼时均已完成初始化。
   let chatProviderRef: ChatProvider | undefined;
   let sourceExtractorRef: SourceContentExtractor | undefined;
@@ -633,11 +649,12 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
   if (!workflowRunner) {
     if (pool) {
       durableEngine = new DurableEngine({ pool });
-      for (const definition of definitions) durableEngine.register(definition);
+      // BE-12：注册前包裹计量上下文——工作流执行全程携带租户/任务/能力三级归属。
+      for (const definition of definitions) durableEngine.register(wrapWorkflowForMetering(definition));
       workflowRunner = new DurableWorkflowRunner(durableEngine);
     } else {
       const memory = new MemoryWorkflowRunner();
-      for (const definition of definitions) memory.register(definition);
+      for (const definition of definitions) memory.register(wrapWorkflowForMetering(definition));
       workflowRunner = memory;
     }
   }
@@ -859,6 +876,13 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
     resolveDeferredTool: (thread, runId) =>
       resolveDeferredWorkflow(workflowRunner, thread, runId, (run) => workflowUiBinder.reconcile(run)),
     cancelDeferredTool: (thread, runId) => cancelDeferredWorkflow(workflowRunner, thread, runId),
+    // BE-12：主对话循环计量上下文——租户归属经 run→thread 链解析（崩溃恢复路径同样覆盖）。
+    instrumentRunLoop: async (runId, fn) => {
+      const run = await harnessStore.getRun(runId);
+      const thread = run ? await harnessStore.getThread(run.threadId) : null;
+      if (!thread?.tenantId) return fn();
+      return runWithMeteringContext({ tenantId: thread.tenantId, companyId: thread.companyId ?? undefined, capability: 'main-chat' }, fn);
+    },
   });
 
   // 回填托管与后台长任务的 Announce & Dreaming 依赖，使后台事件主动回传至企业唯一主对话。
@@ -1015,6 +1039,7 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
     modelPriceBook,
     ...(options.fetchFn ? { fetcher: options.fetchFn as never } : {}),
   });
+  registerBillingRoutes(app, { metering: meteringStore });
   registerWhatsApp(app, repository, env, options.fetchFn);
   await registerIntegrationRoutes(app, { env, repository });
   await registerMarketRoutes(app, { repository });

@@ -15,6 +15,7 @@ import { MiniTable } from '../components/registry/shared';
 import { PageShell } from './PageShell';
 import { SystemHealthPanel } from '../components/SystemHealthPanel';
 import { ModelSlotsPanel } from '../components/ModelSlotsPanel';
+import { BillingPanel } from '../components/BillingPanel';
 import { AutopilotPolicyTab, NotificationsAndDataTab, QuickProfileConfirmTab, UnifiedMailTab } from './HostingSettingsPanels';
 import { CompanyMemoryTab } from './CompanyMemoryTab';
 
@@ -434,6 +435,7 @@ const TABS = [
   { key: 'notify', label: '推送与数据源' },
   { key: 'health', label: '系统自检' },
   { key: 'models', label: '模型与能力' },
+  { key: 'metering', label: '计量计费' },
   { key: 'team', label: '团队与套餐' },
 ] as const;
 
@@ -529,6 +531,7 @@ export function SettingsPage() {
           <p className="settings-note">请先选择企业。</p>
         )
       ) : null}
+      {tab === 'metering' ? <BillingPanel isAdmin={isAdmin} /> : null}
       {tab === 'mail' ? (
         companyId ? (
           <UnifiedMailTab companyId={companyId} isAdmin={isAdmin} />

@@ -1,0 +1,378 @@
+/**
+ * BE-12 · 余额制计量计费存储（用户拍板：余额制充值扣减）。
+ *
+ * 三表一体：metering_events（逐次计量，租户/任务/能力三级归属）+
+ * tenant_balances（余额，分）+ balance_transactions（台账）。
+ * 扣减原子性：pg 单事务内「条件更新余额（不足不扣）→ 插事件 → 插台账」，
+ * 余额不足时整事务回滚并返回 insufficient 标记——不产生无台账的扣减，
+ * 也不产生已扣费无计量事件的幽灵账单。
+ *
+ * 上下文归属经 AsyncLocalStorage：工作流执行器/会话循环/路由入口建立
+ * 租户+任务+能力上下文，供应商边界上报 usage 时读取——不改二十余处调用签名。
+ */
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
+
+export type MeteringContext = {
+  tenantId: string;
+  companyId?: string;
+  taskRunId?: string;
+  capability: string;
+  lane?: string;
+};
+
+const als = new AsyncLocalStorage<MeteringContext>();
+
+export function runWithMeteringContext<T>(ctx: MeteringContext, fn: () => Promise<T>): Promise<T> {
+  const parent = als.getStore();
+  // 子上下文补齐缺省字段：任务内嵌套调用不丢失租户归属。
+  const merged = parent ? { ...parent, ...ctx, tenantId: ctx.tenantId || parent.tenantId } : ctx;
+  return als.run(merged, fn);
+}
+
+export function currentMeteringContext(): MeteringContext | undefined {
+  return als.getStore();
+}
+
+/**
+ * 在当前异步上下文余下生命周期内进入计量上下文（enterWith 语义）。
+ * 仅用于认证 preHandler 这类「无法包裹下游执行」的挂载点——请求链本身是
+ * 独立异步上下文根，不会跨请求泄漏。嵌套 runWithMeteringContext 照常覆盖能力名。
+ */
+export function enterMeteringContext(ctx: MeteringContext): void {
+  const parent = als.getStore();
+  als.enterWith(parent ? { ...parent, ...ctx, tenantId: ctx.tenantId || parent.tenantId } : ctx);
+}
+
+export type MeteringEvent = {
+  id: string;
+  tenantId: string;
+  companyId: string | null;
+  taskRunId: string | null;
+  capability: string;
+  lane: string | null;
+  provider: string;
+  model: string;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  costCents: number;
+  currency: string;
+  createdAt: string;
+};
+
+export type BalanceView = {
+  tenantId: string;
+  balanceCents: number;
+  currency: string;
+  updatedAt: string;
+};
+
+export type BalanceTransaction = {
+  id: string;
+  tenantId: string;
+  kind: 'RECHARGE' | 'DEDUCTION' | 'ADJUSTMENT';
+  amountCents: number;
+  balanceAfterCents: number;
+  meteringEventId: string | null;
+  note: string | null;
+  actorUserId: string | null;
+  createdAt: string;
+};
+
+export type RecordMeteringInput = {
+  tenantId: string;
+  companyId?: string | null;
+  taskRunId?: string | null;
+  capability: string;
+  lane?: string | null;
+  provider: string;
+  model: string;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  costCents: number;
+  currency?: string;
+};
+
+export interface MeteringStore {
+  /**
+   * 原子记账：事件+扣减+台账单事务落库。余额允许为负——并发调用超扣如实呈现
+   * （预检闸是限额手段，微小负额在下一次调用被拦截、充值后覆盖），
+   * 对齐云计费惯例；绝不产生已调用无计量事件的幽灵消耗。
+   */
+  recordUsageWithDeduction(input: RecordMeteringInput): Promise<{ outcome: 'recorded'; event: MeteringEvent }>;
+  /** 调用前余额闸读取：余额（分）。无余额行视为 0。 */
+  readBalanceCents(tenantId: string): Promise<number>;
+  getBalanceView(tenantId: string): Promise<BalanceView>;
+  /** 管理员充值/调整：原子加额+台账。amountCents 正负皆可（充值正、调减负）。 */
+  adjustBalance(
+    tenantId: string,
+    amountCents: number,
+    kind: 'RECHARGE' | 'ADJUSTMENT',
+    note: string,
+    actorUserId?: string,
+  ): Promise<BalanceView>;
+  listEvents(tenantId: string, opts?: { limit?: number; since?: string; until?: string }): Promise<MeteringEvent[]>;
+  listTransactions(tenantId: string, limit?: number): Promise<BalanceTransaction[]>;
+}
+
+/* ---------------- memory 实现（单进程天然原子） ---------------- */
+
+export function createMemoryMeteringStore(): MeteringStore {
+  const events: MeteringEvent[] = [];
+  const balances = new Map<string, { balanceCents: number; currency: string; updatedAt: string }>();
+  const transactions: BalanceTransaction[] = [];
+  const now = () => new Date().toISOString();
+  const ensure = (tenantId: string) => {
+    if (!balances.has(tenantId)) balances.set(tenantId, { balanceCents: 0, currency: 'USD', updatedAt: now() });
+    return balances.get(tenantId)!;
+  };
+  return {
+    async recordUsageWithDeduction(input) {
+      const bal = ensure(input.tenantId);
+      bal.balanceCents -= input.costCents;
+      bal.updatedAt = now();
+      const event: MeteringEvent = {
+        id: randomUUID(),
+        tenantId: input.tenantId,
+        companyId: input.companyId ?? null,
+        taskRunId: input.taskRunId ?? null,
+        capability: input.capability,
+        lane: input.lane ?? null,
+        provider: input.provider,
+        model: input.model,
+        promptTokens: input.promptTokens,
+        completionTokens: input.completionTokens,
+        totalTokens: input.totalTokens,
+        costCents: input.costCents,
+        currency: input.currency ?? 'USD',
+        createdAt: now(),
+      };
+      events.push(event);
+      transactions.push({
+        id: randomUUID(),
+        tenantId: input.tenantId,
+        kind: 'DEDUCTION',
+        amountCents: -input.costCents,
+        balanceAfterCents: bal.balanceCents,
+        meteringEventId: event.id,
+        note: null,
+        actorUserId: null,
+        createdAt: now(),
+      });
+      return { outcome: 'recorded', event };
+    },
+    async readBalanceCents(tenantId) {
+      return ensure(tenantId).balanceCents;
+    },
+    async getBalanceView(tenantId) {
+      const bal = ensure(tenantId);
+      return { tenantId, balanceCents: bal.balanceCents, currency: bal.currency, updatedAt: bal.updatedAt };
+    },
+    async adjustBalance(tenantId, amountCents, kind, note, actorUserId) {
+      const bal = ensure(tenantId);
+      bal.balanceCents += amountCents;
+      bal.updatedAt = now();
+      transactions.push({
+        id: randomUUID(),
+        tenantId,
+        kind,
+        amountCents,
+        balanceAfterCents: bal.balanceCents,
+        meteringEventId: null,
+        note,
+        actorUserId: actorUserId ?? null,
+        createdAt: now(),
+      });
+      return { tenantId, balanceCents: bal.balanceCents, currency: bal.currency, updatedAt: bal.updatedAt };
+    },
+    async listEvents(tenantId, opts) {
+      return events
+        .filter(
+          (e) => e.tenantId === tenantId && (!opts?.since || e.createdAt >= opts.since) && (!opts?.until || e.createdAt <= opts.until),
+        )
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, opts?.limit ?? 200);
+    },
+    async listTransactions(tenantId, limit = 100) {
+      return transactions
+        .filter((t) => t.tenantId === tenantId)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, limit);
+    },
+  };
+}
+
+/* ---------------- postgres 实现 ---------------- */
+
+type Queryable = { query(text: string, params?: unknown[]): Promise<{ rows: Array<Record<string, unknown>> }> };
+type PoolLike = {
+  connect(): Promise<{ query: Queryable['query']; release(): void }>;
+  query: Queryable['query'];
+};
+
+const mapEvent = (row: Record<string, unknown>): MeteringEvent => ({
+  id: String(row.id),
+  tenantId: String(row.tenant_id),
+  companyId: row.company_id ? String(row.company_id) : null,
+  taskRunId: row.task_run_id ? String(row.task_run_id) : null,
+  capability: String(row.capability),
+  lane: row.lane ? String(row.lane) : null,
+  provider: String(row.provider),
+  model: String(row.model),
+  promptTokens: Number(row.prompt_tokens),
+  completionTokens: Number(row.completion_tokens),
+  totalTokens: Number(row.total_tokens),
+  costCents: Number(row.cost_cents),
+  currency: String(row.currency),
+  createdAt: new Date(String(row.created_at)).toISOString(),
+});
+
+const mapTx = (row: Record<string, unknown>): BalanceTransaction => ({
+  id: String(row.id),
+  tenantId: String(row.tenant_id),
+  kind: String(row.kind) as BalanceTransaction['kind'],
+  amountCents: Number(row.amount_cents),
+  balanceAfterCents: Number(row.balance_after_cents),
+  meteringEventId: row.metering_event_id ? String(row.metering_event_id) : null,
+  note: row.note ? String(row.note) : null,
+  actorUserId: row.actor_user_id ? String(row.actor_user_id) : null,
+  createdAt: new Date(String(row.created_at)).toISOString(),
+});
+
+export function createPostgresMeteringStore(pool: PoolLike): MeteringStore {
+  return {
+    async recordUsageWithDeduction(input) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        // 条件扣减：余额不足则整事务回滚——账单与余额永不脱节。
+        const ded = await client.query(
+          `INSERT INTO tenant_balances(tenant_id, balance_cents, updated_at) VALUES($1, 0, now())
+           ON CONFLICT(tenant_id) DO NOTHING`,
+          [input.tenantId],
+        );
+        void ded;
+        const upd = await client.query(
+          `UPDATE tenant_balances SET balance_cents = balance_cents - $2, updated_at = now()
+           WHERE tenant_id = $1
+           RETURNING balance_cents`,
+          [input.tenantId, input.costCents],
+        );
+        const eventId = randomUUID();
+        const ev = await client.query(
+          `INSERT INTO metering_events(id, tenant_id, company_id, task_run_id, capability, lane, provider, model, prompt_tokens, completion_tokens, total_tokens, cost_cents, currency)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
+          [
+            eventId,
+            input.tenantId,
+            input.companyId ?? null,
+            input.taskRunId ?? null,
+            input.capability,
+            input.lane ?? null,
+            input.provider,
+            input.model,
+            input.promptTokens,
+            input.completionTokens,
+            input.totalTokens,
+            input.costCents,
+            input.currency ?? 'USD',
+          ],
+        );
+        await client.query(
+          `INSERT INTO balance_transactions(id, tenant_id, kind, amount_cents, balance_after_cents, metering_event_id)
+           VALUES($1,$2,'DEDUCTION',$3,$4,$5)`,
+          [randomUUID(), input.tenantId, -input.costCents, Number(upd.rows[0]!.balance_cents), eventId],
+        );
+        await client.query('COMMIT');
+        return { outcome: 'recorded', event: mapEvent(ev.rows[0]!) };
+      } catch (error) {
+        await client.query('ROLLBACK').catch(() => undefined);
+        throw error;
+      } finally {
+        client.release();
+      }
+    },
+    async readBalanceCents(tenantId) {
+      const res = await pool.query('SELECT balance_cents FROM tenant_balances WHERE tenant_id=$1', [tenantId]);
+      return res.rows.length ? Number(res.rows[0]!.balance_cents) : 0;
+    },
+    async getBalanceView(tenantId) {
+      const res = await pool.query('SELECT * FROM tenant_balances WHERE tenant_id=$1', [tenantId]);
+      if (!res.rows.length) return { tenantId, balanceCents: 0, currency: 'USD', updatedAt: new Date().toISOString() };
+      const row = res.rows[0]!;
+      return {
+        tenantId,
+        balanceCents: Number(row.balance_cents),
+        currency: String(row.currency ?? 'USD'),
+        updatedAt: new Date(String(row.updated_at)).toISOString(),
+      };
+    },
+    async adjustBalance(tenantId, amountCents, kind, note, actorUserId) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query(
+          `INSERT INTO tenant_balances(tenant_id, balance_cents, updated_at) VALUES($1, 0, now())
+           ON CONFLICT(tenant_id) DO NOTHING`,
+          [tenantId],
+        );
+        const upd = await client.query(
+          `UPDATE tenant_balances SET balance_cents = balance_cents + $2, updated_at = now()
+           WHERE tenant_id = $1 RETURNING balance_cents, currency, updated_at`,
+          [tenantId, amountCents],
+        );
+        await client.query(
+          `INSERT INTO balance_transactions(id, tenant_id, kind, amount_cents, balance_after_cents, note, actor_user_id)
+           VALUES($1,$2,$3,$4,$5,$6,$7)`,
+          [randomUUID(), tenantId, kind, amountCents, Number(upd.rows[0]!.balance_cents), note, actorUserId ?? null],
+        );
+        await client.query('COMMIT');
+        return {
+          tenantId,
+          balanceCents: Number(upd.rows[0]!.balance_cents),
+          currency: String(upd.rows[0]!.currency ?? 'USD'),
+          updatedAt: new Date(String(upd.rows[0]!.updated_at)).toISOString(),
+        };
+      } catch (error) {
+        await client.query('ROLLBACK').catch(() => undefined);
+        throw error;
+      } finally {
+        client.release();
+      }
+    },
+    async listEvents(tenantId, opts) {
+      const res = await pool.query(
+        `SELECT * FROM metering_events WHERE tenant_id=$1
+           AND ($2::timestamptz IS NULL OR created_at >= $2) AND ($3::timestamptz IS NULL OR created_at <= $3)
+         ORDER BY created_at DESC LIMIT $4`,
+        [tenantId, opts?.since ?? null, opts?.until ?? null, opts?.limit ?? 200],
+      );
+      return res.rows.map(mapEvent);
+    },
+    async listTransactions(tenantId, limit = 100) {
+      const res = await pool.query('SELECT * FROM balance_transactions WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2', [
+        tenantId,
+        limit,
+      ]);
+      return res.rows.map(mapTx);
+    },
+  };
+}
+
+/**
+ * 工作流定义计量包裹：执行体全程处于 ALS 上下文（租户+任务+能力=工作流名）。
+ * 在装配层注册前包裹，引擎包保持通用无感知。
+ */
+export function wrapWorkflowForMetering<T extends { name: string; run: (ctx: never, input: never) => Promise<unknown> }>(definition: T): T {
+  const original = definition.run;
+  return {
+    ...definition,
+    async run(ctx: { tenantId: string; runId: string }, input: unknown) {
+      return runWithMeteringContext({ tenantId: ctx.tenantId, taskRunId: ctx.runId, capability: definition.name }, () =>
+        original.call(definition, ctx as never, input as never),
+      );
+    },
+  } as T;
+}

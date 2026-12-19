@@ -12,6 +12,7 @@
  *
  * 同一个类以 providerName='deepseek' 实例化即为 DeepSeek 网关（旧系统同样如此复用）。
  */
+import { assertModelCallAllowed, emitModelUsage } from '@firefly/shared';
 import { z } from 'zod';
 import { procurementFindings, checkMailDomains, personEmailMatches } from '../research/procurement-research.js';
 import {
@@ -1249,6 +1250,8 @@ export class OpenAiModelGateway implements ModelGateway {
   }
 
   async postResponses(body: Record<string, unknown>, timeoutMs: number, operation: string): Promise<ResponsesApiPayload> {
+    // BE-12：调用前余额闸。
+    await assertModelCallAllowed();
     let response: Response;
     try {
       response = await fetch(`${this.baseUrl.replace(/\/$/, '')}/responses`, {
@@ -1269,7 +1272,24 @@ export class OpenAiModelGateway implements ModelGateway {
       });
     }
     try {
-      return (await response.json()) as ResponsesApiPayload;
+      const payload = (await response.json()) as ResponsesApiPayload & {
+        usage?: {
+          prompt_tokens?: number;
+          completion_tokens?: number;
+          total_tokens?: number;
+          input_tokens?: number;
+          output_tokens?: number;
+        };
+      };
+      // BE-12：responses API 的 usage 字段为 input/output_tokens 命名，如实映射。
+      await emitModelUsage({
+        provider: this.providerName,
+        model: typeof body.model === 'string' ? body.model : this.workbenchModel,
+        promptTokens: payload.usage?.prompt_tokens ?? payload.usage?.input_tokens ?? 0,
+        completionTokens: payload.usage?.completion_tokens ?? payload.usage?.output_tokens ?? 0,
+        totalTokens: payload.usage?.total_tokens ?? (payload.usage?.input_tokens ?? 0) + (payload.usage?.output_tokens ?? 0),
+      });
+      return payload;
     } catch (error) {
       throw providerOutputError(this.providerDisplayName, operation, '返回了无法解析的响应', error);
     }
@@ -1296,6 +1316,8 @@ export class OpenAiModelGateway implements ModelGateway {
    */
   async chat(messages: ChatMessage[], tools: ChatTool[], opts?: { model?: string }): Promise<ChatResult> {
     const model = opts?.model ?? this.workbenchModel;
+    // BE-12：调用前余额闸。
+    await assertModelCallAllowed();
     let response: Response;
     try {
       response = await fetch(`${this.baseUrl.replace(/\/$/, '')}/chat/completions`, {
@@ -1319,7 +1341,16 @@ export class OpenAiModelGateway implements ModelGateway {
       choices?: Array<{
         message?: { content?: string | null; tool_calls?: Array<{ id: string; function?: { name?: string; arguments?: string } }> };
       }>;
+      usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
     };
+    // BE-12：真实 usage 上报。
+    await emitModelUsage({
+      provider: this.providerName,
+      model,
+      promptTokens: payload.usage?.prompt_tokens ?? 0,
+      completionTokens: payload.usage?.completion_tokens ?? 0,
+      totalTokens: payload.usage?.total_tokens ?? 0,
+    });
     const message = payload.choices?.[0]?.message;
     if (!message) throw providerOutputError(this.providerDisplayName, '会话', '未返回可用的会话结果');
     return {

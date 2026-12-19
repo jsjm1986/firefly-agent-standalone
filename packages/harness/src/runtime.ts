@@ -81,6 +81,8 @@ export type AgentRuntimeOptions<C> = {
   slimToolResultMaxChars?: number;
   /** running 状态多久未更新视为中断（recoverInterruptedRuns 用），默认 10 分钟。 */
   runningTimeoutMs?: number;
+  /** 运行循环插桩（计量/追踪）：包装 runLoopInner 执行，崩溃恢复路径同样覆盖。 */
+  instrumentRunLoop?: (runId: string, fn: () => Promise<void>) => Promise<void>;
   /** id 生成器，默认 randomUUID。 */
   generateId?: () => string;
   /** 时钟注入（测试用）。 */
@@ -122,6 +124,7 @@ export class AgentRuntime<C = unknown> {
   private readonly slimToolResultAfterTurns: number;
   private readonly slimToolResultMaxChars: number;
   private readonly runningTimeoutMs: number;
+  private readonly instrumentRunLoop: AgentRuntimeOptions<C>['instrumentRunLoop'];
   private readonly generateId: () => string;
   private readonly now: () => Date;
 
@@ -149,6 +152,7 @@ export class AgentRuntime<C = unknown> {
     this.slimToolResultAfterTurns = options.slimToolResultAfterTurns ?? 12;
     this.slimToolResultMaxChars = options.slimToolResultMaxChars ?? 2_000;
     this.runningTimeoutMs = options.runningTimeoutMs ?? 10 * 60_000;
+    this.instrumentRunLoop = options.instrumentRunLoop;
     this.generateId = options.generateId ?? (() => randomUUID());
     this.now = options.now ?? (() => new Date());
 
@@ -691,7 +695,11 @@ export class AgentRuntime<C = unknown> {
     if (this.activeLoops.has(runId)) return;
     this.activeLoops.add(runId);
     try {
-      await this.runLoopInner(runId);
+      if (this.instrumentRunLoop) {
+        await this.instrumentRunLoop(runId, () => this.runLoopInner(runId));
+      } else {
+        await this.runLoopInner(runId);
+      }
     } catch (error) {
       // 兜底：循环内不应抛出；防御性收敛，避免 unhandled rejection。
       // AppError 携带面向用户的中文原因（如会话发起人被禁用/移除），直接作为失败文案；

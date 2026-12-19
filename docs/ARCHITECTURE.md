@@ -308,6 +308,14 @@ type RetryPolicy = { maximumAttempts: number, initialIntervalMs: number, backoff
    - **跨档案冲突自动列出**（`db/fact-conflicts.ts`）：factKey 槽位机制为桥——同（产品, factKey）槽位存活事实分歧文本即冲突，分两级（APPROVED_DIVERGED 与已核准冲突最重 / PENDING_DIVERGED 资料互矛盾），workspace 载荷 `factConflicts` 透出，档案确认单顶部红区列出。阻断侧天生成立（核准链：未核准事实不进对外引用），本项补齐「列出」另一半。
    - **向量化与混合重排——决策记录：延期**。文档改法①（Qwen3 Embedding+Reranker）针对检索质量；当前检索面是单企业数十份内部资料的 chunk 级关键词匹配，语料规模下向量化的边际收益不抵其成本（新增 embedding 供应商依赖+pgvector 基建+重排管线三项未验证基础设施）。验收标准两条（错误产品类型标出且不引用/冲突字段阻断并列队）均由冲突检测+核准链覆盖，不依赖向量化。语料规模增长或跨企业检索出现时再评估。
 
+9. **BE-12 余额制计量计费（2026-12-19，用户拍板：余额制充值扣减）**——三表一体+五级接线：
+   - **存储**（`metering_events`/`tenant_balances`/`balance_transactions`，`model/metering.ts` 双实现）：计量事件按租户/任务/能力三级归属；扣减+事件+台账单事务落库。**余额允许为负**——并发窗口的微小超扣如实呈现（对齐云计费惯例），预检闸才是限额手段；绝不产生「已调用无计量事件」的幽灵消耗。金额一律「分」整数，无浮点货币。
+   - **采集**（`packages/shared/model-usage.ts` 模块级钩子+ALS）：harness/domain 不依赖 server，故 `setModelBillingHooks` 注册解耦。三个供应商边界全部接线——`OpenAiCompatibleChatProvider.chat`（主对话+工具调用）、`OpenAiModelGateway.postResponses/chat`（结构化能力）、`OpenAISourceContentExtractor`（资料解析，转写仅预检——按分钟计费无 token usage 如实缺省）。usage 取自供应商真实响应字段，缺失如实零值不编造；`emitModelUsage` 实现异常不外溢——**计量失败永不击沉业务调用**。
+   - **上下文归属**（AsyncLocalStorage 三层叠加）：①认证 preHandler `enterMeteringContext` 建立租户基线（路由级 AI 调用如邮件翻译由此覆盖，能力名 `http-request`）；②工作流注册前 `wrapWorkflowForMetering` 包裹——能力名=工作流名、任务 runId 归属；③主对话 `instrumentRunLoop`（harness 通用插桩点）——run→thread 链解析租户，崩溃恢复路径同样覆盖。嵌套上下文子级覆盖能力名但保留父级租户。
+   - **调用前拦截**（enforcement 语义）：`BILLING_ENFORCEMENT_ENABLED` 开+余额 ≤ 0 → 402 `INSUFFICIENT_BALANCE`（中文用户消息）；关则仅计量不拦截。**上线次序纪律**：先部署（计量空转积累事实）→ 管理员登记单价（模型与能力页签）→ 充值 → 最后开 enforcement——直接开闸会瞬间冻结全部 AI 能力。
+   - **成本折算**：`model_price_book` 按供应商+模型前缀命中，输入/输出分段计价；**无单价登记成本如实记 0**——计量事件仍有 tokens 事实，账单不虚构金额。
+   - **端点**：`GET /billing`（余额+30 天按能力分布+事件+台账）、`POST /billing/recharge`（OWNER/ADMIN，正负皆可、note 必填留痕）、`GET /billing/export`（CSV 含合计行）。前端设置页「计量计费」页签——负余额红标「透支」态。
+
 ## 8. apps/server —— Fastify 控制面
 
 - 装配：`main.ts` → env(zod) → Postgres pool + migrate(sha256) → repository → modelGateway(fake/openai/deepseek/hybrid) → durable worker + harness → Fastify 路由。
