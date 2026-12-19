@@ -20,6 +20,7 @@ import { factsFingerprint } from '../db/profile-facts.js';
 import { reconcileQuestions, researchState } from '../workflows/business-state.js';
 import { scheduleOutboundFollowUp } from '../workflows/outbound-follow-up.js';
 import {
+  AUTOPILOT_ONCE_WORKFLOW,
   AUTOPILOT_WORKFLOW,
   checkAutopilotReadiness,
   decideAutopilotApprovals,
@@ -28,7 +29,6 @@ import {
   getPriceCatalog,
   listApprovalItems,
   markCustomerRfqHandledByQuotation,
-  runAutopilotCycle,
   saveAutopilotPolicy,
   savePriceCatalog,
   startPostQuoteFollowUpSequence,
@@ -456,9 +456,16 @@ export async function registerAutopilotRoutes(app: FastifyInstance, context: Aut
   app.post('/api/v1/companies/:companyId/autopilot/run-once', { preHandler: write }, async (request) => {
     const { companyId } = companyParams.parse(request.params);
     await requireCompany(request.user, companyId);
-    const summary = await runAutopilotCycle(context, request.user, companyId);
+    // durable 单轮巡检（autopilot_cycle_once）：替代原同步内联执行——原路径无任务身份、无法取消、
+    // 取消后副作用静默落库（BE-00 事故）。并发连击由巡检级咨询锁吸收（后到轮次如实跳过并汇报），
+    // 完成后经 system_announce 向主对话如实汇报。
+    const started = await workflowRunner.startWorkflow(
+      AUTOPILOT_ONCE_WORKFLOW,
+      { companyId, userId: request.user.userId },
+      { tenantId: request.user.tenantId },
+    );
     const dashboard = await getAutopilotDashboard(repo, request.user, companyId);
-    return { summary, dashboard };
+    return { started: true, runId: started.runId, alreadyExisted: started.alreadyExisted ?? false, dashboard };
   });
 
   app.post('/api/v1/companies/:companyId/autopilot/approvals/decide', { preHandler: write }, async (request) => {

@@ -96,18 +96,19 @@ export function AutopilotBar({
     if (busy) return;
     setBusy('run');
     try {
+      // 巡检已改为后台持久化执行：接口立即返回，完成后在主对话如实汇报结果。
       const res = await apiRequest<{
-        summary: { syncedInbound: number; sequencesAdvanced: number; autoSent: number; queuedForApproval: number };
+        started: boolean;
+        runId: string;
+        alreadyExisted: boolean;
         dashboard: AutopilotDashboard;
       }>(`/companies/${encodeURIComponent(companyId)}/autopilot/run-once`, { method: 'POST', body: {} });
       onDataChange(res.dashboard);
-      if (res.dashboard.pendingApprovals.length > 0) setActiveOverlay('approvals');
-      else if (activeOverlay === 'approvals') setActiveOverlay(null);
       message.success(
-        `巡检完成：新来信 ${res.summary.syncedInbound}、推进跟进 ${res.summary.sequencesAdvanced}、自动外发 ${res.summary.autoSent}、待拍板 ${res.summary.queuedForApproval}`,
+        res.alreadyExisted ? '已有一轮巡检在后台进行中，完成后将在本对话中汇报结果' : '巡检已在后台启动，完成后将在本对话中汇报结果',
       );
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '托管巡检失败');
+      message.error(err instanceof Error ? err.message : '托管巡检启动失败');
     } finally {
       setBusy(null);
     }

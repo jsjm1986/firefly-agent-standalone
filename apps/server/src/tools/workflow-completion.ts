@@ -78,6 +78,7 @@ const WORKFLOW_ZH: Record<string, string> = {
   source_extraction: '资料解析',
   screenshot_parse: '截图解析',
   email_sync: '邮箱同步',
+  autopilot_cycle_once: '手动托管巡检',
 };
 
 type Binding = { threadId: string; progressBlockId?: string };

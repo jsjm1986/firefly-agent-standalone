@@ -97,6 +97,8 @@ import type { sendReviewedCompanyEmail, syncCompanyInbox } from '../routes/email
 import type { UploadStorage } from '../routes/sources.js';
 
 export const AUTOPILOT_WORKFLOW = 'autopilot_cycle';
+/** 手动触发的单轮巡检工作流（UI「立即巡检」与会话工具共用，durable 可取消、进度可见、完成如实汇报）。 */
+export const AUTOPILOT_ONCE_WORKFLOW = 'autopilot_cycle_once';
 
 const POLICY_KIND = 'AUTOPILOT_POLICY';
 const POLICY_KEY = 'primary';
@@ -114,6 +116,8 @@ export type AutopilotDeps = {
   repository: Repository;
   modelGateway: ModelGateway;
   uploadStorage?: UploadStorage;
+  /** 可选注入：Postgres 连接池。存在时单轮巡检经咨询锁互斥，杜绝手动/守护平面并发执行同一企业的轮次。 */
+  pool?: Pool;
   smtpTransport?: SmtpTransport;
   imapTransport?: ImapTransport;
   enrichmentClient?: EnrichmentClient;
@@ -788,7 +792,51 @@ const POST_QUOTE_OFFSETS_DAYS = [4, 7];
 const ROLE_EMAIL_RE =
   /^(?:purchasing|procurement|import|buying|sourcing|supply|rfq|tender|export|sales|inquiry|enquiries|info|contact|trade|order|commercial|office)@/i;
 
+/**
+ * 单轮托管巡检入口（全平面唯一）。注入 pool 时经 Postgres 会话级咨询锁互斥：
+ * 同一企业同一时刻只允许一轮巡检执行——手动巡检（UI/会话工具）与守护轮次不再可能并发
+ * 重复推进序列或重复发信。锁随连接持有，进程崩溃时连接断开自动释放；抢锁失败如实跳过
+ * 并在 notes 中说明，绝不静默叠加第二轮。
+ */
 export async function runAutopilotCycle(
+  deps: AutopilotDeps,
+  p: Principal,
+  companyId: string,
+  runId: string = randomUUID(),
+): Promise<AutopilotCycleSummary> {
+  if (!deps.pool) return runAutopilotCycleInner(deps, p, companyId, runId);
+  const client = await deps.pool.connect();
+  try {
+    const lockKey = `autopilot-cycle:${companyId}`;
+    const acquired = await client.query<{ pg_try_advisory_lock: boolean }>('SELECT pg_try_advisory_lock(hashtextextended($1, 0))', [
+      lockKey,
+    ]);
+    if (!acquired.rows[0]?.pg_try_advisory_lock) {
+      return {
+        runId,
+        ranAt: new Date().toISOString(),
+        syncedInbound: 0,
+        classifiedIntents: {},
+        autoEnriched: 0,
+        autoImported: 0,
+        sequencesAdvanced: 0,
+        autoSent: 0,
+        queuedForApproval: 0,
+        redlineAlerts: 0,
+        notes: ['另一轮巡检正在执行中，本轮已跳过（同一企业的托管巡检同一时刻只执行一轮）。'],
+      };
+    }
+    try {
+      return await runAutopilotCycleInner(deps, p, companyId, runId);
+    } finally {
+      await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [lockKey]).catch(() => undefined);
+    }
+  } finally {
+    client.release();
+  }
+}
+
+async function runAutopilotCycleInner(
   deps: AutopilotDeps,
   p: Principal,
   companyId: string,
@@ -2487,6 +2535,43 @@ const autopilotWorkflowInput = z.object({
   activation: z.string().min(1),
   round: z.number().int().nonnegative().default(0),
 });
+
+const autopilotOnceWorkflowInput = z.object({
+  companyId: z.string().uuid(),
+  userId: z.string().uuid(),
+  threadId: z.string().uuid().optional(),
+});
+
+/**
+ * 手动单轮巡检工作流：UI「立即巡检」与会话工具的统一执行平面（替代原同步内联执行）。
+ * durable 化带来任务身份、进度可见、协作式取消；巡检结果在同一 durable 步骤内即向主对话汇报，
+ * 取消只能停在步骤边界——副作用既已发生，汇报绝不被抑制（BE-00 诚实性纪律）。
+ */
+export function defineAutopilotOnceWorkflow(deps: AutopilotDeps): WorkflowDefinition<unknown, unknown> {
+  return defineWorkflow({
+    name: AUTOPILOT_ONCE_WORKFLOW,
+    inputSchema: autopilotOnceWorkflowInput,
+    run: async (ctx, input) => {
+      const principal: Principal = { tenantId: ctx.tenantId, userId: input.userId, email: 'autopilot@firefly.local', role: 'OWNER' };
+      const summary = await ctx.step('run-cycle', async () => {
+        const result = await runAutopilotCycle(deps, principal, input.companyId, `${ctx.runId}:once`);
+        if (deps.announce) {
+          const skipped = result.notes.some((note) => note.includes('另一轮巡检正在执行'));
+          await announceToMainThread(deps.announce, principal, input.companyId, {
+            dedupeKey: `autopilot-once:${ctx.runId}`,
+            category: 'workflow',
+            title: skipped ? '本轮巡检未执行' : '手动巡检已完成',
+            summary: skipped
+              ? (result.notes.find((note) => note.includes('另一轮巡检正在执行')) ?? '另一轮巡检正在执行中。')
+              : `本轮同步来信 ${result.syncedInbound} 封、自动入池买家 ${result.autoImported} 家、推进跟进 ${result.sequencesAdvanced} 条、自动发出 ${result.autoSent} 封、新增待拍板 ${result.queuedForApproval} 项${result.notes.length > 0 ? `。运行说明：${result.notes.slice(0, 2).join('；')}` : '。'}`,
+          }).catch(() => undefined);
+        }
+        return result;
+      });
+      return { summary };
+    },
+  }) as unknown as WorkflowDefinition<unknown, unknown>;
+}
 
 export function defineAutopilotWorkflow(deps: AutopilotDeps): WorkflowDefinition<unknown, unknown> {
   return defineWorkflow({

@@ -49,7 +49,7 @@ import {
   reusableBuyerBatches,
 } from './buyer-matching.js';
 import { defineOutreachBatch } from './outreach-batch.js';
-import { defineAutopilotWorkflow, type AutopilotDeps } from './autopilot.js';
+import { defineAutopilotOnceWorkflow, defineAutopilotWorkflow, type AutopilotDeps } from './autopilot.js';
 import { assertReplyCurrent, replyDraftId, reusableReply } from './reply-basis.js';
 /**
  * v1 核心业务工作流定义。
@@ -3402,6 +3402,6 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
       : []),
     screenshotParse,
     emailSync,
-    ...(deps.autopilot ? [defineAutopilotWorkflow(deps.autopilot)] : []),
+    ...(deps.autopilot ? [defineAutopilotWorkflow(deps.autopilot), defineAutopilotOnceWorkflow(deps.autopilot)] : []),
   ] as Array<WorkflowDefinition<unknown, unknown>>;
 }

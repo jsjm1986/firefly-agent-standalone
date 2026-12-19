@@ -28,13 +28,13 @@ import { assertCurrentClaimBasis } from '../db/profile-facts.js';
 import { assertContact } from '../db/customer-verification.js';
 import { enterpriseBrief, enterpriseSource, searchEnterpriseSources } from '../workflows/enterprise-brief.js';
 import {
+  AUTOPILOT_ONCE_WORKFLOW,
   AUTOPILOT_WORKFLOW,
   checkAutopilotReadiness,
   decideAutopilotApprovals,
   getAutopilotDashboard,
   getAutopilotPolicy,
   getPriceCatalog,
-  runAutopilotCycle,
   saveAutopilotPolicy,
   savePriceCatalog,
   type AutopilotDeps,
@@ -4982,49 +4982,13 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
 
     companyWriteTool(
       'autopilot_run_cycle',
-      '立即执行一轮外贸托管巡检（同步来信与意图分诊、补全入池高优买家、推进多步开发序列并汇总批示包）。',
+      '立即执行一轮外贸托管巡检（同步来信与意图分诊、补全入池高优买家、推进多步开发序列并汇总批示包）。后台持久化执行：进度可见、可取消，完成后如实汇报结果。',
       companyInput,
       async (input, ctx) => {
         if (!['OWNER', 'ADMIN', 'OPERATOR'].includes(ctx.principal.role)) throw new AppError(403, 'FORBIDDEN', '无权执行托管巡检');
-        const companyId = await companyIdOf(ctx, input);
-        const deps: AutopilotDeps = ctx.autopilotDeps ?? {
-          env: ctx.env,
-          repository: ctx.repository,
-          modelGateway: ctx.modelGateway,
-        };
-        const summary = await runAutopilotCycle(deps, ctx.principal, companyId);
-        const dashboard = await getAutopilotDashboard(ctx.repository, ctx.principal, companyId);
-        const ui: UiBlock[] = [
-          uiBlock(
-            'MetricRow',
-            {
-              metrics: [
-                { label: '新来信', value: `${summary.syncedInbound} 封` },
-                { label: '自动入库买家', value: `${summary.autoImported} 家` },
-                { label: '推进跟进', value: `${summary.sequencesAdvanced} 条` },
-                { label: '自动发出', value: `${summary.autoSent} 封` },
-                { label: '新增待拍板', value: `${summary.queuedForApproval} 项` },
-              ],
-            },
-            '展示本轮巡检指标',
-          ),
-          successNotice(
-            '本轮托管巡检已完成',
-            [
-              dashboard.pendingApprovals.length > 0
-                ? `当前共有 ${dashboard.pendingApprovals.length} 项待您拍板。你可以直接对我说「一键放行常规邮件」，或在顶部点击「拍板放行」。`
-                : `本轮共同步来信 ${summary.syncedInbound} 封、推进开发跟进 ${summary.sequencesAdvanced} 条，目前没有积压待拍板项。`,
-              summary.notes.length > 0 ? `运行说明：${summary.notes.slice(0, 3).join('；')}` : '',
-            ]
-              .filter(Boolean)
-              .join(' '),
-          ),
-        ];
-        return {
-          output: { summary, pendingApprovals: dashboard.pendingApprovals },
-          summary: `本轮同步来信 ${summary.syncedInbound} 封，自动入池 ${summary.autoImported} 家，推进序列 ${summary.sequencesAdvanced} 条，自动发出 ${summary.autoSent} 封，待批示 ${summary.queuedForApproval} 项`,
-          ui,
-        };
+        // durable 单轮巡检（autopilot_cycle_once）：替代原同步内联执行——原路径无任务身份、
+        // 无法取消、取消后副作用静默落库（BE-00 事故）。deferred 挂起后由完成投影回灌结果。
+        return start(ctx, AUTOPILOT_ONCE_WORKFLOW, input, '本轮托管巡检已在后台启动，进度可见、可随时取消，完成后将如实汇报');
       },
     ),
 

@@ -374,6 +374,7 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
     repository,
     modelGateway,
     uploadStorage: sourceStorage,
+    ...(pool ? { pool } : {}),
     websiteReader: websiteSourceFetcher,
     ...(deepseekWebTools ? { deepseekWebTools } : {}),
     ...(options.smtpTransport ? { smtpTransport: options.smtpTransport } : {}),

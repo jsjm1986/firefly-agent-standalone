@@ -15,11 +15,38 @@ import {
   markCustomerRfqHandledByQuotation,
 } from '../src/workflows/autopilot.js';
 import { MemoryWorkflowRunner } from '../src/workflows/runner.js';
+import { waitForWorkflow } from './helpers/workflows.js';
 import { contactPolicies } from '../src/db/contact-policy.js';
 import type { Principal } from '../src/db/types.js';
 
 type RegisteredUser = Awaited<ReturnType<typeof registerUser>>;
 const principalOf = (user: RegisteredUser): Principal => ({ ...user.principal, role: user.principal.role as Principal['role'] });
+
+/**
+ * run-once 已 durable 化：接口立即返回、巡检在后台工作流执行。
+ * 测试辅助：发起并等待单轮巡检工作流终结，返回与旧同步响应同形的
+ * { summary, dashboard }（dashboard 为完成后重取），尽量降低断言迁移成本。
+ */
+async function runOnceAndWait(app: Awaited<ReturnType<typeof buildServer>>, token: string, companyId: string) {
+  const res = await app.inject({
+    method: 'POST',
+    url: `/api/v1/companies/${companyId}/autopilot/run-once`,
+    headers: auth(token),
+    payload: {},
+  });
+  const body = res.json() as { runId?: string };
+  if (res.statusCode !== 200 || !body.runId) {
+    return { statusCode: res.statusCode, summary: {} as Record<string, never>, dashboard: {} as Record<string, never>, body };
+  }
+  const snap = await waitForWorkflow(app.workflowRunner as unknown as MemoryWorkflowRunner, body.runId);
+  if (snap.status !== 'completed') throw new Error(`单轮巡检工作流未成功终结：${snap.status} ${snap.error ?? ''}`);
+  const summary = ((snap.output as { summary?: Record<string, unknown> } | null)?.summary ?? {}) as Record<string, number> & {
+    classifiedIntents: Record<string, number>;
+    notes: string[];
+  };
+  const dash = await app.inject({ method: 'GET', url: `/api/v1/companies/${companyId}/autopilot/dashboard`, headers: auth(token) });
+  return { statusCode: 200, summary, dashboard: dash.json() as Record<string, any>, body };
+}
 
 describe('全自动 B2B 外贸托管闭环（SMTP/IMAP、批示包、序列、意图路由、价目表、PDF 单证、通知）', () => {
   it('MIME 邮件构造支持 PDF 附件与 List-Unsubscribe 合规头', () => {
@@ -267,14 +294,7 @@ describe('全自动 B2B 外贸托管闭环（SMTP/IMAP、批示包、序列、�
       ],
     });
 
-    const cycle1 = await app.inject({
-      method: 'POST',
-      url: `/api/v1/companies/${company.id}/autopilot/run-once`,
-      headers: auth(user.token),
-      payload: {},
-    });
-    expect(cycle1.statusCode).toBe(200);
-    const c1 = cycle1.json();
+    const c1 = await runOnceAndWait(app, user.token, company.id);
     expect(c1.summary.autoEnriched).toBe(1);
     expect(c1.summary.autoImported).toBe(1);
     expect(c1.summary.sequencesAdvanced).toBe(1);
@@ -308,14 +328,7 @@ describe('全自动 B2B 外贸托管闭环（SMTP/IMAP、批示包、序列、�
         receivedAt: new Date().toISOString(),
       },
     ];
-    const cycle2 = await app.inject({
-      method: 'POST',
-      url: `/api/v1/companies/${company.id}/autopilot/run-once`,
-      headers: auth(user.token),
-      payload: {},
-    });
-    expect(cycle2.statusCode).toBe(200);
-    const c2 = cycle2.json();
+    const c2 = await runOnceAndWait(app, user.token, company.id);
     expect(c2.summary.syncedInbound).toBe(1);
     expect(c2.summary.classifiedIntents.RFQ_INQUIRY).toBe(1);
     expect(c2.summary.redlineAlerts).toBe(1);
@@ -390,12 +403,7 @@ describe('全自动 B2B 外贸托管闭环（SMTP/IMAP、批示包、序列、�
         receivedAt: new Date(Date.now() + 1000).toISOString(),
       },
     ];
-    const cycle3 = await app.inject({
-      method: 'POST',
-      url: `/api/v1/companies/${company.id}/autopilot/run-once`,
-      headers: auth(user.token),
-      payload: {},
-    });
+    const cycle3 = await runOnceAndWait(app, user.token, company.id).then((r) => Object.assign(r, { json: () => r }));
     expect(cycle3.statusCode).toBe(200);
     expect(cycle3.json().summary.classifiedIntents.HARD_BOUNCE).toBe(1);
     expect(cycle3.json().dashboard.circuitOpen).toBe(true);
@@ -885,12 +893,7 @@ describe('全自动 B2B 外贸托管闭环（SMTP/IMAP、批示包、序列、�
     });
 
     // 2b. 未绑邮箱时先巡检 → 两位客户自动入池并进入待批示；批准 Alpha（变为 APPROVED）、驳回 Beta（作废底层草稿解冻）
-    const r1 = await app.inject({
-      method: 'POST',
-      url: `/api/v1/companies/${company.id}/autopilot/run-once`,
-      headers: auth(user.token),
-      payload: {},
-    });
+    const r1 = await runOnceAndWait(app, user.token, company.id).then((r) => Object.assign(r, { json: () => r }));
     expect(r1.statusCode).toBe(200);
     const pending1 = r1.json().dashboard.pendingApprovals as Array<{
       id: string;
@@ -955,12 +958,7 @@ describe('全自动 B2B 外贸托管闭环（SMTP/IMAP、批示包、序列、�
     expect(autoState.json().connected).toBe(true);
     expect(autoState.json().transport).toBe('SMTP');
 
-    const r2 = await app.inject({
-      method: 'POST',
-      url: `/api/v1/companies/${company.id}/autopilot/run-once`,
-      headers: auth(user.token),
-      payload: {},
-    });
+    const r2 = await runOnceAndWait(app, user.token, company.id).then((r) => Object.assign(r, { json: () => r }));
     expect(r2.statusCode).toBe(200);
     // Alpha 已从 APPROVED 队列自动补发，且 Beta 因草稿已解冻被重新起草进入待批示
     expect(sentMails.some((m) => m.to === 'hans@alphagrid.de')).toBe(true);
@@ -1011,9 +1009,9 @@ describe('全自动 B2B 外贸托管闭环（SMTP/IMAP、批示包、序列、�
         receivedAt: new Date().toISOString(),
       },
     ];
-    await app.inject({ method: 'POST', url: `/api/v1/companies/${company.id}/autopilot/run-once`, headers: auth(user.token), payload: {} });
-    await app.inject({ method: 'POST', url: `/api/v1/companies/${company.id}/autopilot/run-once`, headers: auth(user.token), payload: {} });
-    await app.inject({ method: 'POST', url: `/api/v1/companies/${company.id}/autopilot/run-once`, headers: auth(user.token), payload: {} });
+    await runOnceAndWait(app, user.token, company.id);
+    await runOnceAndWait(app, user.token, company.id);
+    await runOnceAndWait(app, user.token, company.id);
 
     const smtpAfterBounce = await app.inject({
       method: 'GET',
@@ -1085,12 +1083,7 @@ describe('全自动 B2B 外贸托管闭环（SMTP/IMAP、批示包、序列、�
         },
       ],
     });
-    const rGamma1 = await app.inject({
-      method: 'POST',
-      url: `/api/v1/companies/${company.id}/autopilot/run-once`,
-      headers: auth(user.token),
-      payload: {},
-    });
+    const rGamma1 = await runOnceAndWait(app, user.token, company.id).then((r) => Object.assign(r, { json: () => r }));
     const gammaPending = (
       rGamma1.json().dashboard.pendingApprovals as Array<{ id: string; customerName: string; customerId: string }>
     ).find((x) => x.customerName === 'Gamma Energy Inc')!;
@@ -1113,12 +1106,7 @@ describe('全自动 B2B 外贸托管闭环（SMTP/IMAP、批示包、序列、�
         receivedAt: new Date().toISOString(),
       },
     ];
-    const rOoo1 = await app.inject({
-      method: 'POST',
-      url: `/api/v1/companies/${company.id}/autopilot/run-once`,
-      headers: auth(user.token),
-      payload: {},
-    });
+    const rOoo1 = await runOnceAndWait(app, user.token, company.id).then((r) => Object.assign(r, { json: () => r }));
     expect(rOoo1.json().summary.classifiedIntents.OOO_AUTO_REPLY).toBe(1);
     const gammaConv = await repository.getCustomerConversation(p, gammaPending.customerId);
     expect(gammaConv?.state).toBe('NURTURING');
@@ -1568,12 +1556,7 @@ describe('全自动 B2B 外贸托管闭环（SMTP/IMAP、批示包、序列、�
       ],
     });
 
-    const cycle1 = await app.inject({
-      method: 'POST',
-      url: `/api/v1/companies/${company.id}/autopilot/run-once`,
-      headers: auth(user.token),
-      payload: {},
-    });
+    const cycle1 = await runOnceAndWait(app, user.token, company.id).then((r) => Object.assign(r, { json: () => r }));
     expect(cycle1.statusCode).toBe(200);
     expect(cycle1.json().summary.autoEnriched).toBe(1);
     expect(cycle1.json().summary.autoImported).toBe(3);
@@ -1645,12 +1628,7 @@ describe('全自动 B2B 外贸托管闭环（SMTP/IMAP、批示包、序列、�
         receivedAt: new Date().toISOString(),
       },
     ];
-    const cycleCold = await app.inject({
-      method: 'POST',
-      url: `/api/v1/companies/${company.id}/autopilot/run-once`,
-      headers: auth(user.token),
-      payload: {},
-    });
+    const cycleCold = await runOnceAndWait(app, user.token, company.id).then((r) => Object.assign(r, { json: () => r }));
     expect(cycleCold.statusCode).toBe(200);
     expect(cycleCold.json().summary.syncedInbound).toBe(1);
     expect(cycleCold.json().summary.redlineAlerts).toBe(1);
@@ -1728,12 +1706,7 @@ describe('全自动 B2B 外贸托管闭环（SMTP/IMAP、批示包、序列、�
     const quoteConv = await repository.getCustomerConversation(p, coldBuyer!.id);
     expect(quoteConv?.followUpAt).toBeTruthy();
     await repository.updateConversation(p, quoteConv!.id, { followUpAt: new Date(Date.now() - 60_000).toISOString() });
-    const cyclePostQuote = await app.inject({
-      method: 'POST',
-      url: `/api/v1/companies/${company.id}/autopilot/run-once`,
-      headers: auth(user.token),
-      payload: {},
-    });
+    const cyclePostQuote = await runOnceAndWait(app, user.token, company.id).then((r) => Object.assign(r, { json: () => r }));
     expect(cyclePostQuote.statusCode).toBe(200);
     const postQuoteFollowUp = (
       cyclePostQuote.json().dashboard.pendingApprovals as Array<{
