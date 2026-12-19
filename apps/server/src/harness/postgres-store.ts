@@ -223,14 +223,18 @@ export class PostgresHarnessStore implements HarnessStore {
     });
   }
 
-  async listEvents(threadId: string): Promise<ThreadEvent[]> {
+  async listEvents(threadId: string, opts?: { sinceSeq?: number }): Promise<ThreadEvent[]> {
     const tenantId = await this.lookupThreadTenant(threadId);
     if (!tenantId) return [];
     return this.tenantTx(tenantId, async (client) => {
-      const result = await client.query('SELECT * FROM thread_events WHERE thread_id=$1 AND tenant_id=$2 ORDER BY seq ASC', [
-        threadId,
-        tenantId,
-      ]);
+      const result =
+        opts?.sinceSeq != null
+          ? await client.query('SELECT * FROM thread_events WHERE thread_id=$1 AND tenant_id=$2 AND seq>$3 ORDER BY seq ASC', [
+              threadId,
+              tenantId,
+              opts.sinceSeq,
+            ])
+          : await client.query('SELECT * FROM thread_events WHERE thread_id=$1 AND tenant_id=$2 ORDER BY seq ASC', [threadId, tenantId]);
       return result.rows.map(mapEvent);
     });
   }

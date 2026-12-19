@@ -22,7 +22,13 @@ export interface HarnessStore {
   /** 追加事件，store 分配 seq 后返回完整事件。 */
   appendEvent(event: Omit<ThreadEvent, 'seq'>): Promise<ThreadEvent>;
   /** 按 seq 升序返回线程全部事件。 */
-  listEvents(threadId: string): Promise<ThreadEvent[]>;
+  /**
+   * 线程事件读取。events 为 append-only 且 seq 单调递增（分配有锁串行化）——
+   * sinceSeq 水位语义：仅返回 seq > sinceSeq 的增量事件。调用方持有水位缓存即可
+   * 把每步成本从 O(全部事件) 降到 O(新增事件)（安全终审实证：agent 循环每模型步
+   * 全量重读，活跃企业数月后单回合 3-20 秒事件循环阻塞的死亡螺旋）。
+   */
+  listEvents(threadId: string, opts?: { sinceSeq?: number }): Promise<ThreadEvent[]>;
 
   createRun(run: AgentRun): Promise<void>;
   getRun(runId: string): Promise<AgentRun | null>;
@@ -115,8 +121,10 @@ export class MemoryHarnessStore implements HarnessStore {
     return { ...full };
   }
 
-  async listEvents(threadId: string): Promise<ThreadEvent[]> {
-    return (this.events.get(threadId) ?? []).map((event) => ({ ...event, payload: { ...event.payload } }));
+  async listEvents(threadId: string, opts?: { sinceSeq?: number }): Promise<ThreadEvent[]> {
+    const all = this.events.get(threadId) ?? [];
+    const rows = opts?.sinceSeq != null ? all.filter((event) => event.seq > opts.sinceSeq!) : all;
+    return rows.map((event) => ({ ...event, payload: { ...event.payload } }));
   }
 
   async createRun(run: AgentRun): Promise<void> {

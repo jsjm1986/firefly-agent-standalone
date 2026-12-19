@@ -721,12 +721,27 @@ export class AgentRuntime<C = unknown> {
     const thread = await this.store.getThread(initial.threadId);
     if (!thread) return;
 
+    // 事件水位缓存（安全终审 Wave 3 死亡螺旋拆解）：thread_events append-only 且
+    // seq 单调——首轮全量建立基线，后续每模型步只抓 seq 增量追加，每步成本从
+    // O(全部事件) 降为 O(新增事件)。context_checkpoint 自身也是 append 事件，
+    // 压缩后增量语义依然正确，无需特判。一致性由构造保证：任何写入方（本循环/
+    // 审批恢复/steer 消息）都以新 seq 追加，增量抓取永不遗漏。
+    let eventsCache: ThreadEvent[] | null = null;
+
     for (;;) {
       // 协作式取消/外部状态变更检查点
       const run = await this.store.getRun(runId);
       if (!run || run.status !== 'running') return;
 
-      let events = await this.store.listEvents(thread.id);
+      let events: ThreadEvent[];
+      if (eventsCache === null) {
+        events = await this.store.listEvents(thread.id);
+      } else {
+        const watermark = eventsCache.length ? eventsCache[eventsCache.length - 1]!.seq : 0;
+        const delta = await this.store.listEvents(thread.id, { sinceSeq: watermark });
+        events = delta.length ? [...eventsCache, ...delta] : eventsCache;
+      }
+      eventsCache = events;
       let reconstructed = reconstructMessagesWithCheckpoint(events);
       let messages = reconstructed.messages;
       const openTurn = findOpenTurn(messages);
