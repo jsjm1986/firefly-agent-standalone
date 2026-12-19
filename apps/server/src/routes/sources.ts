@@ -222,6 +222,7 @@ export async function registerSourceRoutes(app: FastifyInstance, context: Source
         mimeType: 'text/html',
         sha256,
         extractedText: fetched.text,
+        ...(fetched.warnings.length ? { parseWarnings: fetched.warnings } : {}),
       },
       chunkText(fetched.text),
     );
@@ -284,6 +285,7 @@ export async function registerSourceRoutes(app: FastifyInstance, context: Source
         mimeType,
         sha256,
         extractedText,
+        ...(parsed.warnings.length ? { parseWarnings: parsed.warnings } : {}),
       },
       chunkText(extractedText),
     );

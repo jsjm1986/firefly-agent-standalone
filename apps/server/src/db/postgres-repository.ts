@@ -793,8 +793,8 @@ export class PostgresRepository implements Repository {
       if (existing.rows[0]) return mapSource(existing.rows[0]);
       const sourceId = randomUUID();
       const result = await client.query(
-        `INSERT INTO source_documents (id,tenant_id,company_id,kind,title,source_url,storage_key,mime_type,sha256,extracted_text,status,created_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'READY',$11)
+        `INSERT INTO source_documents (id,tenant_id,company_id,kind,title,source_url,storage_key,mime_type,sha256,extracted_text,status,created_by,parse_warnings)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'READY',$11,$12)
          ON CONFLICT (tenant_id,company_id,sha256) DO NOTHING RETURNING *`,
         [
           sourceId,
@@ -808,6 +808,7 @@ export class PostgresRepository implements Repository {
           input.sha256,
           input.extractedText,
           principal.userId,
+          JSON.stringify(input.parseWarnings ?? []),
         ],
       );
       if (!result.rows[0]) {

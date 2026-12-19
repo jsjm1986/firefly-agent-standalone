@@ -176,6 +176,8 @@ export type SourceDocument = {
   createdAt: string;
   sourceUrl?: string;
   storageKey?: string;
+  /** 解析期警示（截断/降级解析/内容不足等）——BE-11 起落库，核准面可见。 */
+  parseWarnings?: string[];
 };
 
 export type CreateSourceInput = {
@@ -187,6 +189,7 @@ export type CreateSourceInput = {
   extractedText: string;
   sourceUrl?: string;
   storageKey?: string;
+  parseWarnings?: string[];
 };
 
 export type SourceChunk = {

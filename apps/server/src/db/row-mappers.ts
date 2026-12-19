@@ -112,6 +112,7 @@ export function mapSource(row: PgRow): SourceDocument {
     createdAt: iso(row.created_at),
     ...(row.source_url ? { sourceUrl: str(row.source_url) } : {}),
     ...(row.storage_key ? { storageKey: str(row.storage_key) } : {}),
+    ...(Array.isArray(row.parse_warnings) && row.parse_warnings.length ? { parseWarnings: row.parse_warnings.map((w) => str(w)) } : {}),
   };
 }
 

@@ -721,6 +721,9 @@ function claimCategoryZh(raw: string): string {
 export function QuickProfileConfirmTab({ companyId, canReview }: { companyId: string; canReview: boolean }) {
   const { message } = App.useApp();
   const [claims, setClaims] = useState<ClaimRow[]>([]);
+  const [conflicts, setConflicts] = useState<
+    Array<{ product: string; factKey: string; kind: string; values: Array<{ claimId: string; text: string; status: string }> }>
+  >([]);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [terms, setTerms] = useState<Record<string, string>>({});
   const [confirmOutcome, setConfirmOutcome] = useState<{ profileReady: boolean; staleMarkets: number } | null>(null);
@@ -750,6 +753,18 @@ export function QuickProfileConfirmTab({ companyId, canReview }: { companyId: st
           return rank(a.status) - rank(b.status);
         });
       setClaims(list);
+      setConflicts(
+        asArray(pick(ws, 'factConflicts'))
+          .filter(isRecord)
+          .map((row) => ({
+            product: asString(row.product),
+            factKey: asString(row.factKey),
+            kind: asString(row.kind),
+            values: asArray(row.values)
+              .filter(isRecord)
+              .map((v) => ({ claimId: asString(v.claimId), text: asString(v.text), status: asString(v.status) })),
+          })),
+      );
       setSelectedIds(new Set(list.filter((c) => ['DRAFT', 'PENDING'].includes(c.status) && c.excerpt).map((c) => c.id)));
     } catch {
       setClaims([]);
@@ -831,6 +846,23 @@ export function QuickProfileConfirmTab({ companyId, canReview }: { companyId: st
           <div className="ta-linkage-note" style={{ marginBottom: 12 }}>
             <span>企业画像已更新就绪，当前有 {confirmOutcome.staleMarkets} 份历史市场报告，建议刷新后再勾选出口国家。</span>
             <Link to={`/market?company=${encodeURIComponent(companyId)}`}>查看市场报告</Link>
+          </div>
+        ) : null}
+
+        {!loading && conflicts.length > 0 ? (
+          <div className="hs-alert-circuit" style={{ marginBottom: 12, display: 'block' }}>
+            <strong>⚠ 检出 {conflicts.length} 组跨资料事实冲突——核准前请人工裁决，冲突值不会自动对外引用：</strong>
+            <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
+              {conflicts.slice(0, 8).map((conflict, idx) => (
+                <li key={idx} style={{ marginBottom: 4 }}>
+                  <strong>
+                    {conflict.product || '企业整体'} · {conflict.factKey}
+                  </strong>
+                  {conflict.kind === 'APPROVED_DIVERGED' ? <span style={{ color: '#b42318' }}>（与已核准事实冲突）</span> : null}：
+                  {conflict.values.map((v) => `「${v.text.slice(0, 60)}」${v.status === 'APPROVED' ? '[已核准]' : '[待审]'}`).join(' vs ')}
+                </li>
+              ))}
+            </ul>
           </div>
         ) : null}
 

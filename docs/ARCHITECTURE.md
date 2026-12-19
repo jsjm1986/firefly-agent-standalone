@@ -302,6 +302,12 @@ type RetryPolicy = { maximumAttempts: number, initialIntervalMs: number, backoff
    - **余额主动预警**（`model/balance-watch.ts`）：每 6 小时真实探测 DeepSeek 余额（共享缓存，成本可忽略），低位经 announce 升级主对话（按日 dedupeKey 幂等）——被动面板之外的主动告警。OpenAI 无公开余额接口，其余额耗尽经降级事件链呈现，不假装覆盖。
    - **单价登记簿**（`model_price_book` 表）：按供应商+模型登记输入/输出单价（每百万 tokens），PUT 需管理员；BE-12 计量计费以本表折算成本。
 
+8. **BE-11 知识库管线缝隙修复（2026-12-19）**——核对报告裁定「无核准即引用」不属实（核准链是系统级纵深主链），真缝隙修复如下：
+   - **三条窄路**：①`enterprise_search_sources` 检索摘要行携带「尚未核准不能作为对外承诺」警示（transcript 压缩后仍存活，此前只在 output.usage 字段）；②契约身份行（aiIdentity 主营陈述）只由 `confirmed`（已核准且证据锚定）产品构成——pending 产品不再混入身份陈述；③基线沟通边界未经人工修订锁定时在 AI 作业契约中逐条标注 `[沟通边界·待核准]`（仅作收紧性参考），人工修订后转正。
+   - **解析 warnings 落库**：`source_documents.parse_warnings` 列——截断/降级解析/内容不足等解析期警示此前只在上传响应与审计日志出现，源头记录无痕，人工核准无法知情；文件/URL/批量摄取三路径全部接线。
+   - **跨档案冲突自动列出**（`db/fact-conflicts.ts`）：factKey 槽位机制为桥——同（产品, factKey）槽位存活事实分歧文本即冲突，分两级（APPROVED_DIVERGED 与已核准冲突最重 / PENDING_DIVERGED 资料互矛盾），workspace 载荷 `factConflicts` 透出，档案确认单顶部红区列出。阻断侧天生成立（核准链：未核准事实不进对外引用），本项补齐「列出」另一半。
+   - **向量化与混合重排——决策记录：延期**。文档改法①（Qwen3 Embedding+Reranker）针对检索质量；当前检索面是单企业数十份内部资料的 chunk 级关键词匹配，语料规模下向量化的边际收益不抵其成本（新增 embedding 供应商依赖+pgvector 基建+重排管线三项未验证基础设施）。验收标准两条（错误产品类型标出且不引用/冲突字段阻断并列队）均由冲突检测+核准链覆盖，不依赖向量化。语料规模增长或跨企业检索出现时再评估。
+
 ## 8. apps/server —— Fastify 控制面
 
 - 装配：`main.ts` → env(zod) → Postgres pool + migrate(sha256) → repository → modelGateway(fake/openai/deepseek/hybrid) → durable worker + harness → Fastify 路由。

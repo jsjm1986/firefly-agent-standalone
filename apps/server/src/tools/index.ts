@@ -1922,7 +1922,11 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
         );
         return {
           output,
-          summary: '找到 ' + output.passages.length + ' 段资料原文' + (output.hasMore ? '，可缩小范围继续查找' : ''),
+          summary:
+            '找到 ' +
+            output.passages.length +
+            ' 段资料原文（内部核对用，尚未核准，不能作为对外承诺）' +
+            (output.hasMore ? '，可缩小范围继续查找' : ''),
           ui: output.passages.map((hit) =>
             emptyNotice(
               hit.title + ' · 原文片段 ' + (hit.ordinal + 1) + (hit.exact ? ' · 待核对' : ' · 命中“' + hit.matched.join('、') + '”'),

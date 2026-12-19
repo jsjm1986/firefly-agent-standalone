@@ -513,6 +513,7 @@ export class MemoryRepository implements Repository {
       createdAt: now(),
       ...(input.sourceUrl ? { sourceUrl: input.sourceUrl } : {}),
       ...(input.storageKey ? { storageKey: input.storageKey } : {}),
+      ...(input.parseWarnings?.length ? { parseWarnings: [...input.parseWarnings] } : {}),
     };
     this.sources.set(source.id, source);
     contents.forEach((content, ordinal) => {

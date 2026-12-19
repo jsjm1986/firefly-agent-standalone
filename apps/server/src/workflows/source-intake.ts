@@ -75,7 +75,7 @@ const signal = z.discriminatedUnion('type', [
 const storageInput = z.object({ filename: z.string(), storageKey: z.string(), sha256: z.string() });
 type FileInput = z.infer<typeof storageInput>;
 type FileResult = { id: number; name: string } & (
-  | { state: 'ready'; file: FileInput; mimeType: string; text: string; warning?: string; sourceUrl?: string }
+  | { state: 'ready'; file: FileInput; mimeType: string; text: string; warning?: string; warnings?: string[]; sourceUrl?: string }
   | { state: 'failed' | 'skipped' | 'duplicate'; reason: string }
 );
 type StagedFile = { id: number; name: string } & (
@@ -249,7 +249,7 @@ export async function parseMaterialFile(
       file,
       mimeType,
       text: parsed.text,
-      ...(parsed.warnings[0] ? { warning: parsed.warnings[0] } : {}),
+      ...(parsed.warnings[0] ? { warning: parsed.warnings[0], warnings: parsed.warnings } : {}),
     };
   } catch (error) {
     return { id, name, state: 'failed', reason: error instanceof AppError ? error.message : '文件解析失败，请单独补交可读版本' };
@@ -315,7 +315,7 @@ export function defineSourceIntake(
               text: page.text,
               sourceUrl: page.canonicalUrl,
               file: { filename: name, storageKey: '', sha256: digest(Buffer.from(page.canonicalUrl + '\n' + page.text)) },
-              ...(page.warnings[0] ? { warning: page.warnings[0] } : {}),
+              ...(page.warnings[0] ? { warning: page.warnings[0], warnings: page.warnings } : {}),
             };
           }),
         );
@@ -406,6 +406,7 @@ export function defineSourceIntake(
               mimeType: file.mimeType,
               extractedText: file.text,
               ...(file.sourceUrl ? { sourceUrl: file.sourceUrl } : { storageKey: file.file.storageKey }),
+              ...(file.state === 'ready' && file.warnings?.length ? { parseWarnings: file.warnings } : {}),
             },
             chunkText(file.text),
           );

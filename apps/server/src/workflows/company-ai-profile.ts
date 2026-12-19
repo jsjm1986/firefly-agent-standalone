@@ -47,8 +47,14 @@ export function formatCompanyAiProfileForAi(profile: CompanyAiProfile): string {
     ...(profile.publicSearchTerms.length ? [`- 已核准公开检索词：${profile.publicSearchTerms.join('、')}`] : []),
     '',
     '## 3. 对外沟通边界与严禁红线',
+    // BE-11 窄路三修复：基线边界来自画像自动抽取、未经人工核准时如实标注——
+    // 它们只可作收紧性约束参考，不得视为已核实的企业意志；人工修订锁定后转为正式边界。
     ...(profile.communicationBoundaries.length
-      ? profile.communicationBoundaries.map((b) => `- [沟通边界] ${b}`)
+      ? profile.communicationBoundaries.map((b) =>
+          profile.userEditedFields.includes('communicationBoundaries')
+            ? `- [沟通边界] ${b}`
+            : `- [沟通边界·待核准] ${b}（抽取自资料，未经人工核准，仅作收紧性参考）`,
+        )
       : ['- [沟通边界] 仅依据已核准事实与资料原文作答，未核定项明确说明需内部核实']),
     ...(profile.forbiddenClaims.length
       ? profile.forbiddenClaims.map((r) => `- [严禁承诺] ${r}`)
@@ -190,10 +196,13 @@ export async function getCompanyAiProfile(
     .filter(Boolean);
   const memoryRules = memory.items.map((i) => i.content);
 
+  // BE-11 窄路二修复：契约身份行只由已核准产品构成——pending 产品（画像抽取待人工确认）
+  // 不得混入「主营」身份陈述，避免未核实产品在对外语境被当成既定事实引用。
+  const confirmedProducts = brief.products.filter((p) => p.confirmed).map((p) => p.name);
   const baseline = deriveFromFacts(
     brief.company.name,
     brief.company.industry ?? '',
-    brief.products.map((p) => p.name),
+    confirmedProducts,
     approvedBacked,
     { boundaries: brief.hints.boundaries },
     authorizedTerms,

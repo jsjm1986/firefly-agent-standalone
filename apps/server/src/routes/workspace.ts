@@ -2,6 +2,7 @@ import { registerWorkbench } from './workbench.js';
 import { licensedFor } from '../env.js';
 import { careStatus, careRequest, changeCare } from '../workflows/care-plan.js';
 import { buyerFiles, buyerFileQuery, buyerReviewSchema, reviewBuyerFile } from '../workflows/buyer-files.js';
+import { detectFactConflicts } from '../db/fact-conflicts.js';
 import { reviewRelationships } from '../workflows/relationship-care.js';
 import {
   addProcurementReference,
@@ -102,6 +103,7 @@ async function workspaceBundle(repository: Repository, principal: Parameters<Rep
     sources,
     profile,
     claims,
+    factConflicts: detectFactConflicts(claims),
     marketAnalyses,
     latestMarketAnalysis,
     discoveryJobs,
