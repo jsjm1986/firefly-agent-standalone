@@ -68,6 +68,64 @@ describe('Markdown 链接与排版', () => {
     await act(async () => root.unmount());
   });
 
+  it('任务短号渲染为可点击引用，点击滚动定位到任务锚点并高亮', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    // 预埋任务卡锚点（id 前缀匹配 conversation-task-workflow-<runId>）
+    const anchorEl = document.createElement('div');
+    anchorEl.id = 'conversation-task-workflow-dc1765a8fullrunid';
+    anchorEl.tabIndex = -1;
+    let scrolled = false;
+    anchorEl.scrollIntoView = () => {
+      scrolled = true;
+    };
+    document.body.appendChild(anchorEl);
+
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <Markdown content={'已完成首轮勘探，详情见任务 dc1765a8 的进度卡。另一个任务 abc123 不足八位不命中。'} />
+        </MemoryRouter>,
+      );
+    });
+
+    const ref = container.querySelector<HTMLButtonElement>('.md-task-ref');
+    expect(ref).toBeTruthy();
+    expect(ref?.textContent).toBe('任务 dc1765a8');
+    // 不足 8 位 hex 的不渲染为引用
+    expect(container.querySelectorAll('.md-task-ref')).toHaveLength(1);
+    expect(container.textContent).toContain('任务 abc123 不足八位不命中');
+
+    await act(async () => {
+      ref?.click();
+    });
+    expect(scrolled).toBe(true);
+    expect(anchorEl.classList.contains('md-task-ref-flash')).toBe(true);
+
+    await act(async () => root.unmount());
+  });
+
+  it('任务短号未命中锚点时按钮呈现 miss 反馈而非静默', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <Markdown content={'后台仍在执行，见任务 ff001122。'} />
+        </MemoryRouter>,
+      );
+    });
+    const ref = container.querySelector<HTMLButtonElement>('.md-task-ref');
+    expect(ref).toBeTruthy();
+    await act(async () => {
+      ref?.click();
+    });
+    expect(ref?.classList.contains('md-task-ref-miss')).toBe(true);
+    await act(async () => root.unmount());
+  });
+
   it('正确渲染 GFM 管道表格与引用块，不拼接成纯文本管道墙', async () => {
     const container = document.createElement('div');
     document.body.appendChild(container);

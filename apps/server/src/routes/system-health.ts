@@ -11,7 +11,7 @@ import { AppError } from '@firefly/shared';
 import type { Repository } from '../db/types.js';
 import type { WorkflowRunner } from '../workflows/runner.js';
 import type { ServerEnv } from '../env.js';
-import { authenticate } from '../auth/index.js';
+import { authenticate, requireRole, writeRoles } from '../auth/index.js';
 import type { DataSourceHealthStore } from '../workflows/data-source-probes.js';
 import type { ModelFallbackEventStore } from '../model/fallback-events.js';
 import type { ModelGateway } from '@firefly/domain';
@@ -38,6 +38,7 @@ export type HealthItem = {
   title: string;
   detail: string;
   actionHint: string;
+  deadletters?: { runId: string; workflow: string; error: string; updatedAt: string | null }[];
 };
 
 const defaultFetcher: NonNullable<SystemHealthDeps['fetcher']> = async (url, init) => {
@@ -71,7 +72,14 @@ export function registerSystemHealthRoutes(app: FastifyInstance, deps: SystemHea
     if (deps.workflowRunner?.listRuns) {
       const runs = await deps.workflowRunner.listRuns(request.user.tenantId, { limit: 200 }).catch(() => []);
       // 死信判定与任务清单投影同口径：FAILED 且错误含「重试次数耗尽」（自动重试已放弃）。
-      const dead = runs.filter((run) => run.status === 'failed' && typeof run.error === 'string' && run.error.includes('重试次数耗尽'));
+      const deadAll = runs.filter((run) => run.status === 'failed' && typeof run.error === 'string' && run.error.includes('重试次数耗尽'));
+      const dismissals = new Set(
+        (await repository.listWorkspaceRecords(request.user, companyId, 'DISPATCH', 'deadletter-dismiss:').catch(() => [])).map((row) =>
+          row.recordKey.slice('deadletter-dismiss:'.length),
+        ),
+      );
+      // 已人工处置的死信不再警示——处置留痕（谁/何时/原因）见 dismiss 端点，运行记录保留可查。
+      const dead = deadAll.filter((run) => !dismissals.has(run.runId));
       if (dead.length > 0) {
         items.push({
           key: 'deadletter',
@@ -79,6 +87,12 @@ export function registerSystemHealthRoutes(app: FastifyInstance, deps: SystemHea
           title: `${dead.length} 项任务重试耗尽`,
           detail: `自动重试已放弃，必须人工介入：${dead[0]?.workflow ?? '未知任务'}${dead.length > 1 ? ` 等 ${dead.length} 项` : ''}`,
           actionHint: '到 Monitor 任务清单查看失败详情并处置',
+          deadletters: dead.map((run) => ({
+            runId: run.runId,
+            workflow: run.workflow,
+            error: (run.error ?? '').slice(0, 200),
+            updatedAt: run.updatedAt ?? null,
+          })),
         });
       }
     }
@@ -192,5 +206,33 @@ export function registerSystemHealthRoutes(app: FastifyInstance, deps: SystemHea
       },
       items,
     };
+  });
+
+  /**
+   * 死信人工处置：忽略不再警示。事故期遗留等历史死信数据已清理、
+   * 记录本身无行动价值，但盲目 SQL 删除毁损审计——处置留痕（谁/何时/原因），
+   * 死信从警示面排除而运行记录保留可查。
+   */
+  app.post('/api/v1/companies/:companyId/system-health/deadletter/dismiss', { preHandler: requireRole(...writeRoles) }, async (request) => {
+    const { companyId } = z.object({ companyId: z.string().uuid() }).parse(request.params);
+    const company = await repository.getCompany(request.user, companyId);
+    if (!company) throw new AppError(404, 'COMPANY_NOT_FOUND', '企业不存在');
+    const body = z.object({ runId: z.string().min(1).max(80), note: z.string().trim().min(1).max(300) }).parse(request.body);
+    const snapshot = await deps.workflowRunner?.queryRun?.(body.runId).catch(() => null);
+    if (!snapshot || snapshot.tenantId !== request.user.tenantId) throw new AppError(404, 'RUN_NOT_FOUND', '任务不存在');
+    if (snapshot.status !== 'failed') throw new AppError(409, 'RUN_NOT_DEAD', '仅失败终态的任务可处置');
+    await repository.updateWorkspaceRecord(request.user, companyId, 'DISPATCH', 'deadletter-dismiss:' + body.runId, {
+      runId: body.runId,
+      workflow: snapshot.workflow,
+      note: body.note,
+      dismissedAt: new Date().toISOString(),
+    });
+    await repository.appendAudit(request.user, {
+      action: 'deadletter.dismiss',
+      entityType: 'workflow_run',
+      entityId: body.runId,
+      after: { companyId, workflow: snapshot.workflow, note: body.note },
+    });
+    return { dismissed: true };
   });
 }

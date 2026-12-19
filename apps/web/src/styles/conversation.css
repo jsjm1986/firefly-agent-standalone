@@ -1507,3 +1507,38 @@
   border-radius: 4px;
   background: var(--paper, #fff);
 }
+
+/* BE-09⑤ 任务号点开溯源 */
+.md-task-ref {
+  display: inline;
+  border: none;
+  background: none;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: #165dff;
+  cursor: pointer;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+.md-task-ref:hover {
+  color: #0e42c9;
+}
+.md-task-ref-miss {
+  animation: md-task-miss 0.9s ease;
+}
+@keyframes md-task-miss {
+  0%,
+  100% {
+    color: #165dff;
+  }
+  50% {
+    color: #b91c1c;
+  }
+}
+.md-task-ref-flash {
+  outline: 2px solid #165dff;
+  outline-offset: 4px;
+  border-radius: 6px;
+  transition: outline-color 1.4s ease;
+}

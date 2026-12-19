@@ -316,6 +316,10 @@ type RetryPolicy = { maximumAttempts: number, initialIntervalMs: number, backoff
    - **成本折算**：`model_price_book` 按供应商+模型前缀命中，输入/输出分段计价；**无单价登记成本如实记 0**——计量事件仍有 tokens 事实，账单不虚构金额。
    - **端点**：`GET /billing`（余额+30 天按能力分布+事件+台账）、`POST /billing/recharge`（OWNER/ADMIN，正负皆可、note 必填留痕）、`GET /billing/export`（CSV 含合计行）。前端设置页「计量计费」页签——负余额红标「透支」态。
 
+10. **BE-09 深化余项收尾（2026-12-19）**——核对报告认定的两件真缺口闭环：
+   - **任务号点开溯源**：assistant 文本中的任务短号（「任务 dc1765a8」runId 前 8 位，prompt 层既有约定）在 Markdown inline 渲染层拦截为可点击引用——点击滚动定位到 `conversation-task-workflow-<runId>` 锚点（前缀匹配）并高亮闪烁；未命中锚点（任务卡不在当前流）时按钮呈现 miss 红闪反馈而非静默。生成侧约束（系统 prompt 带短号）+锚点基板此前已就位，本项接通最后一环。
+   - **死信人工处置**：`POST system-health/deadletter/dismiss`（写角色+备注必填）——12-18 事故期遗留等历史死信数据已清理、记录无行动价值，但盲目 SQL 删除毁损审计；处置以 workspace 记录 `deadletter-dismiss:<runId>`+审计日志双留痕，自检死信面排除已处置项而**运行记录保留可查**（dismiss 非删除）。自检死信项逐条带出 runId/工作流/错误摘录，面板逐条「忽略此死信」按钮。其余验收项（指令必生成任务/重试死信/进度推送/巡检同系统/escalation 求助）经前序迭代已闭环。
+
 ## 8. apps/server —— Fastify 控制面
 
 - 装配：`main.ts` → env(zod) → Postgres pool + migrate(sha256) → repository → modelGateway(fake/openai/deepseek/hybrid) → durable worker + harness → Fastify 路由。

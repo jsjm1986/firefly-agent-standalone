@@ -4440,3 +4440,27 @@
 .sh-item-main small {
   color: rgba(15, 23, 42, 0.55);
 }
+
+/* 死信逐条处置列表 */
+.sh-deadletter-list {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sh-deadletter-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 8px;
+  background: rgba(183, 57, 47, 0.05);
+  border-radius: 6px;
+  font-size: 12px;
+}
+.sh-deadletter-name small {
+  color: #8a8f98;
+  margin-left: 4px;
+}

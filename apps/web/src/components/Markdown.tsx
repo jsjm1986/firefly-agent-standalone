@@ -55,6 +55,55 @@ function parseInline(source: string): InlineToken[] {
   return tokens;
 }
 
+/** BE-09⑤ 点开溯源：assistant 文本中的任务短号（「任务 dc1765a8」）渲染为可点击引用，
+ * 点击滚动定位到对应工作流进度卡锚点（conversation-task-workflow-<runId>，前缀匹配）
+ * 并短暂高亮；未命中（任务卡不在当前流中）时如实无动作反馈。 */
+const TASK_REF_PATTERN = /任务\s*#?([0-9a-f]{8})(?![0-9a-f])/g;
+
+function scrollToTaskRun(shortId: string, target: HTMLElement): void {
+  const anchor = document.querySelector<HTMLElement>(`[id^="conversation-task-workflow-${shortId}"]`);
+  if (!anchor) {
+    target.classList.add('md-task-ref-miss');
+    window.setTimeout(() => target.classList.remove('md-task-ref-miss'), 900);
+    return;
+  }
+  anchor.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  anchor.focus({ preventScroll: true });
+  anchor.classList.add('md-task-ref-flash');
+  window.setTimeout(() => anchor.classList.remove('md-task-ref-flash'), 1600);
+}
+
+function renderTextWithTaskRefs(text: string, keyPrefix: string): ReactNode {
+  TASK_REF_PATTERN.lastIndex = 0;
+  if (!TASK_REF_PATTERN.test(text)) {
+    TASK_REF_PATTERN.lastIndex = 0;
+    return <Fragment key={keyPrefix}>{text}</Fragment>;
+  }
+  TASK_REF_PATTERN.lastIndex = 0;
+  const parts: ReactNode[] = [];
+  let last = 0;
+  let match: RegExpExecArray | null;
+  let idx = 0;
+  while ((match = TASK_REF_PATTERN.exec(text)) !== null) {
+    if (match.index > last) parts.push(<Fragment key={`${keyPrefix}-t${idx++}`}>{text.slice(last, match.index)}</Fragment>);
+    const shortId = match[1]!;
+    parts.push(
+      <button
+        key={`${keyPrefix}-r${idx++}`}
+        type="button"
+        className="md-task-ref"
+        title="点击定位到该任务的进度卡"
+        onClick={(event) => scrollToTaskRun(shortId, event.currentTarget)}
+      >
+        {match[0]}
+      </button>,
+    );
+    last = match.index + match[0].length;
+  }
+  if (last < text.length) parts.push(<Fragment key={`${keyPrefix}-t${idx++}`}>{text.slice(last)}</Fragment>);
+  return <Fragment key={keyPrefix}>{parts}</Fragment>;
+}
+
 function renderInline(source: string, keyPrefix: string, inRouter: boolean): ReactNode {
   return parseInline(source).map((token, index) => {
     const key = `${keyPrefix}-${index}`;
@@ -102,7 +151,7 @@ function renderInline(source: string, keyPrefix: string, inRouter: boolean): Rea
         );
       }
       default:
-        return <Fragment key={key}>{token.text}</Fragment>;
+        return renderTextWithTaskRefs(token.text, key);
     }
   });
 }

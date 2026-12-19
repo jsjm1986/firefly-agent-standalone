@@ -10,12 +10,14 @@ import { apiRequest } from '../api/client';
 import { asArray, asBoolean, asNumber, asRecord, asString, isRecord, pick } from '../utils/parse';
 import { formatFullTime } from '../utils/time';
 
+type Deadletter = { runId: string; workflow: string; error: string; updatedAt: string | null };
 type HealthItem = {
   key: string;
   severity: string;
   title: string;
   detail: string;
   actionHint: string;
+  deadletters?: Deadletter[];
 };
 
 type HealthData = {
@@ -30,6 +32,7 @@ export function SystemHealthPanel({ companyId }: { companyId: string }) {
   const { message } = App.useApp();
   const [data, setData] = useState<HealthData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [dismissing, setDismissing] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
     if (!companyId) return;
@@ -47,6 +50,14 @@ export function SystemHealthPanel({ companyId }: { companyId: string }) {
           .map((row) => ({
             key: asString(row.key),
             severity: asString(row.severity),
+            deadletters: asArray(row.deadletters)
+              .filter(isRecord)
+              .map((dl) => ({
+                runId: asString(dl.runId),
+                workflow: asString(dl.workflow),
+                error: asString(dl.error),
+                updatedAt: asString(dl.updatedAt) || null,
+              })),
             title: asString(row.title),
             detail: asString(row.detail),
             actionHint: asString(row.actionHint),
@@ -62,6 +73,25 @@ export function SystemHealthPanel({ companyId }: { companyId: string }) {
   useEffect(() => {
     void reload();
   }, [reload]);
+
+  // 死信人工处置：备注留痕（审计要求），默认备注覆盖常见历史遗留场景。
+  const dismissDeadletter = async (dl: Deadletter) => {
+    const note = window.prompt('处置备注（必填，审计留痕）：', '历史遗留死信，数据已清理，无需行动');
+    if (!note?.trim()) return;
+    setDismissing(dl.runId);
+    try {
+      await apiRequest(`/companies/${encodeURIComponent(companyId)}/system-health/deadletter/dismiss`, {
+        method: 'POST',
+        body: JSON.stringify({ runId: dl.runId, note: note.trim() }),
+      });
+      message.success('已处置并不再警示，运行记录保留可查');
+      await reload();
+    } catch {
+      message.error('处置失败，请重试');
+    } finally {
+      setDismissing(null);
+    }
+  };
 
   return (
     <div className="settings-section" data-testid="system-health-panel">
@@ -105,6 +135,25 @@ export function SystemHealthPanel({ companyId }: { companyId: string }) {
                   <strong>{item.title}</strong>
                   <p>{item.detail}</p>
                   <small>处置：{item.actionHint}</small>
+                  {item.key === 'deadletter' && item.deadletters?.length ? (
+                    <ul className="sh-deadletter-list">
+                      {item.deadletters.map((dl) => (
+                        <li key={dl.runId}>
+                          <span className="sh-deadletter-name">
+                            {dl.workflow} <small>{dl.runId.slice(0, 8)}</small>
+                          </span>
+                          <button
+                            type="button"
+                            className="rg-btn rg-btn-sm"
+                            disabled={dismissing === dl.runId}
+                            onClick={() => void dismissDeadletter(dl)}
+                          >
+                            {dismissing === dl.runId ? '处置中…' : '忽略此死信'}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
                 </div>
                 <Tag color={item.severity === 'CRITICAL' ? '#b7392f' : '#96621c'}>{item.severity === 'CRITICAL' ? '严重' : '预警'}</Tag>
               </li>
