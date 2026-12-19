@@ -127,6 +127,15 @@ export function intakeRows(
         item.note === reference.note,
     );
     if (newReference) customer.profile = { ...customer.profile, intakeReferences: [...references, reference] };
+    // 结构化批次血缘：与 collectLeads 的 researchOrigins 同构，portfolio 批次过滤直接可用（幂等按 jobId+leadId 去重）
+    if (row.researchOrigin && typeof row.researchOrigin['jobId'] === 'string') {
+      const origins = records(customer.profile['researchOrigins']);
+      const dedupeKey = String(row.researchOrigin['leadId'] ?? '');
+      const exists = origins.some((o) => o['jobId'] === row.researchOrigin!['jobId'] && String(o['leadId'] ?? '') === dedupeKey);
+      if (!exists) {
+        customer.profile = { ...customer.profile, researchOrigins: [...origins, { ...row.researchOrigin }] };
+      }
+    }
     const hasContact = !!(row.contact || row.email);
     const match =
       hasContact &&

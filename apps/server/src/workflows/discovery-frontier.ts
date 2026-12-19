@@ -477,6 +477,7 @@ export async function promoteFrontierPoolProspect(
   companyId: string,
   frontierKey: string,
   prospectId: string,
+  batch?: { batchId: string; batchLabel: string },
 ): Promise<{
   customerId: string;
   action: string;
@@ -499,6 +500,15 @@ export async function promoteFrontierPoolProspect(
   const target = prospects[idx]!;
 
   const primaryEmail = target.discoveredEmails?.[0];
+  // 入池质量闸（BE-04）：域名字符串/品类短语等 AI 提取噪声无论何时都不具备入池资格——
+  // 12-18 事故实证此类噪声越过 65 分门槛直进客户池。手动 promote 者看到如实拒绝原因；
+  // 托管自动路径在调用点前已先行评估计数（见 autopilot 侧），此闸是最后防线。
+  const quality = assessIntakeQuality({
+    legalName: target.legalName,
+    domain: target.domain,
+    email: primaryEmail,
+  });
+  if (!quality.ok) throw new AppError(422, 'INTAKE_QUALITY_REJECTED', quality.reason);
   const intake = await deps.repository.createCustomerIntake(
     p,
     companyId,
@@ -511,6 +521,16 @@ export async function promoteFrontierPoolProspect(
         ...(primaryEmail ? { email: primaryEmail } : {}),
         source: `${target.sourceName}（第 ${target.discoveryRound} 轮 · ${target.sliceLabel}）`,
         sourceType: 'DISCOVERY',
+        researchOrigin: {
+          jobId: batch?.batchId ?? `frontier:${frontierKey}:r${target.discoveryRound}`,
+          batchLabel: batch?.batchLabel ?? `「${frontier.countryNameZh || frontier.countryCode}」第 ${target.discoveryRound} 轮勘探`,
+          leadId: target.id,
+          frontierKey,
+          round: target.discoveryRound,
+          sliceLabel: target.sliceLabel,
+          automatic: Boolean(batch),
+          collectedAt: new Date().toISOString(),
+        },
         marketScope: frontier.productName,
         linkedProducts: [frontier.productName],
         ...(target.aiDemandReason ? { aiDemandReason: target.aiDemandReason } : {}),
@@ -797,6 +817,7 @@ export async function updateFrontierBlueprint(
 import { z } from 'zod';
 import { defineWorkflow, type WorkflowDefinition } from '@firefly/durable';
 import { announceToMainThread } from './announce.js';
+import { assessIntakeQuality } from './intake-quality.js';
 
 export const FRONTIER_EXPLORE_WORKFLOW = 'frontier_explore_round';
 

@@ -94,7 +94,7 @@ export async function registerCustomerPortfolioRoutes(app: FastifyInstance, cont
       if (query.assignee && row.customer.ownerUserId !== (query.assignee === 'me' ? principal.userId : query.assignee)) return false;
       const profile = rec(row.customer.profile);
       const origins = arr(profile['researchOrigins']) as Array<Record<string, unknown>>;
-      if (query.batch && !origins.some((origin) => origin['jobId'] === query.batch)) return false;
+      if (query.batch && !origins.some((origin) => origin['jobId'] === query.batch || origin['batchId'] === query.batch)) return false;
       const customer = row.customer;
       const own = profile['sourceType'] === 'OWN' || arr(profile['intakeReferences']).length > 0;
       const example = profile['sourceType'] === 'EXERCISE' || profile['dataStatus'] === 'CURATED_DEMO';

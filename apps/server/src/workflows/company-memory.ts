@@ -517,3 +517,27 @@ export async function consolidateCompanyMemoryDream(
   });
   return { added: merged.added, pruned: merged.pruned, total: merged.items.length, lastDreamAt: nowIso };
 }
+
+/**
+ * 范围约束强制执行（BE-00 事故闭环）：从企业记忆中探测用户对「自动入池」的明示约束。
+ *
+ * 12-18 事故链的最后一环：用户在对话中明确说了「不要入池」，记忆抽取器如实捕获并注入了
+ * prompt——但托管巡检的自动入池机器对 prompt 完全耳聋，16 家照入。本函数把同一记忆源
+ * 变成执行层的确定性约束：命中禁止即强制关闭当轮自动入池，并在巡检汇总中引用原文如实告知。
+ *
+ * 时间新近优先：用户后来改口（「可以自动入池了」）时，较新的许可覆盖较旧的禁止。
+ * 只匹配明示禁令级措辞——语义模糊的留给大脑 prompt 软影响，执行层宁漏勿冤。
+ */
+const IMPORT_PROHIBITION_RE = /(?:不要|别|禁止|不准|停止|暂停|严禁|先别|不能再).{0,12}(?:自动)?入池|不(?:要|得|可|准|允许)?(?:自动)?入池/;
+const IMPORT_PERMISSION_RE = /(?:可以|允许|恢复|重新开启|开放|启用).{0,12}(?:自动)?入池/;
+
+export function detectAutoImportConstraint(items: CompanyMemoryItem[]): { prohibited: boolean; rule: string } | null {
+  const sorted = [...items].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  for (const item of sorted) {
+    const text = item.content;
+    if (!text.includes('入池')) continue;
+    if (IMPORT_PERMISSION_RE.test(text)) return { prohibited: false, rule: text };
+    if (IMPORT_PROHIBITION_RE.test(text)) return { prohibited: true, rule: text };
+  }
+  return null;
+}

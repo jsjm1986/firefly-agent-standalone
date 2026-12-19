@@ -8,6 +8,7 @@ import { MemoryRepository } from '../src/db/memory-repository.js';
 import { auth, registerUser } from './helpers/app.js';
 import type { ImapFetchedMail, ImapTransport, SmtpSendRequest, SmtpTransport } from '../src/mail/smtp-imap.js';
 import { buildMimeMessage, parseRawImapMessage } from '../src/mail/smtp-imap.js';
+import { saveAutopilotPolicy } from '../src/workflows/autopilot.js';
 import {
   getPriceCatalog,
   AUTOPILOT_WORKFLOW,
@@ -293,6 +294,9 @@ describe('全自动 B2B 外贸托管闭环（SMTP/IMAP、批示包、序列、�
         },
       ],
     });
+
+    // enabled 闸纪律（BE-00）：未启用托管的企业手动巡检不再自动入池——先启用托管再巡检
+    await saveAutopilotPolicy(repository, p as never, company.id, { enabled: true, mode: 'SUPERVISED_BATCH' });
 
     const c1 = await runOnceAndWait(app, user.token, company.id);
     expect(c1.summary.autoEnriched).toBe(1);
@@ -893,6 +897,8 @@ describe('全自动 B2B 外贸托管闭环（SMTP/IMAP、批示包、序列、�
     });
 
     // 2b. 未绑邮箱时先巡检 → 两位客户自动入池并进入待批示；批准 Alpha（变为 APPROVED）、驳回 Beta（作废底层草稿解冻）
+    // enabled 闸纪律（BE-00）：先启用托管，手动巡检才执行自动入池
+    await saveAutopilotPolicy(repository, p as never, company.id, { enabled: true, mode: 'SUPERVISED_BATCH' });
     const r1 = await runOnceAndWait(app, user.token, company.id).then((r) => Object.assign(r, { json: () => r }));
     expect(r1.statusCode).toBe(200);
     const pending1 = r1.json().dashboard.pendingApprovals as Array<{

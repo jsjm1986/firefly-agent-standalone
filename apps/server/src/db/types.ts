@@ -501,6 +501,10 @@ export type ResearchOrigin = {
   product?: unknown;
   hsCode?: unknown;
   collectedAt: string;
+  /** 入池批次标记（BE-00/BE-04）：自动入池所属的执行批次（如 autopilot-cycle:<runId>），
+   * 批次过滤与软逆转回滚的检索键。withOrigin 展开持久化，无需迁移。 */
+  batchId?: string;
+  batchLabel?: string;
 } | null;
 
 // ---------------------------------------------------------------------------
@@ -590,6 +594,8 @@ export type IntakeRowInput = {
   aiDemandReason?: string;
   aiOutreachAngle?: string;
   ownerUserId?: string;
+  /** 结构化批次血缘（BE-00/BE-04）：写入 profile.researchOrigins，与 discovery-job 血缘同构可过滤。 */
+  researchOrigin?: Record<string, unknown>;
 };
 
 export type IntakeResultItem = {

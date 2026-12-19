@@ -230,6 +230,13 @@ type RetryPolicy = { maximumAttempts: number, initialIntervalMs: number, backoff
 - 托管巡检周期（`autopilot_cycle` 守护与单轮共用同一实现）在各阶段边界与内嵌勘探调用中主动探测 `ctx.isCancelled()`——取消命中即带已完成部分的如实汇总提前返回，后续阶段（含发信/入池写操作）不再执行。`WorkflowContext.isCancelled()` 是长步骤内部的主动探测点；跨进程取消仍以步骤边界为准。
 - 取消只停止当前执行实例，不等于停用托管：托管看门狗在 `enabled=true` 时仍会拉起新一轮——这是有意语义（取消 ≠ 停用），停用须走 `autopilot_configure`。
 
+**入池纪律（BE-00+BE-04，2026-12-19 起）**：自动入池机器的三道确定性约束，全部在巡检汇总中如实注明而非静默：
+
+- `run-once enabled 闸`：从未启用或已停用托管的企业，手动巡检不得按 schema 默认值执行自动入池（`autoEnrichAndImport` schema 默认 true 是 12-18 事故的直接根因——无闸手动巡检 + 默认开启 = 16 家静默入池）。闸门只约束当轮本地副本，不改写持久化策略。低水位自动补池与主入池闸同开同关（旁路已堵）。
+- `入池质量闸`（`intake-quality.ts`）：域名字符串/品类描述短语等 AI 提取噪声永远不具备入池资格——高精确度机械规则（宁漏勿冤），占位域名/邮箱按真实生成器模式（`.invalid`/`.example`）拦截，演练（EXERCISE）来源按用户决策豁免。`promoteFrontierPoolProspect` 为最后防线（422 如实拒绝），托管三处自动入池点先行评估并计数汇报。拦截不计入待入池水位，避免噪声压制低水位触发线。
+- `范围约束强制执行`：用户对话中明示的「不要入池」类约束经记忆抽取沉淀后，执行层确定性尊重（`detectAutoImportConstraint`，时间新近优先——许可覆盖禁止），命中即当轮强制关闭自动入池并引用规则原文告知。不再只是 prompt 软影响。
+- `批次血缘`：自动入池带结构化批次标记入 `profile.researchOrigins`（托管周期批次 `autopilot-cycle:<runId>`、勘探轮次批次 `frontier:<frontierKey>:r<n>`），与 discovery-job 血缘同构；portfolio 端点 `?batch=` 过滤兼容 `jobId`/`batchId` 双键。回滚无物理删除路径（10+ 表 FK 级联），只能 DISQUALIFIED 式软逆转+批次反查。
+
 ### 6.1 AI-first 作业档案与全球勘探扩展
 
 2026-12 之后，系统在 durable workflow 之外增加一组以 workspace record 持久化的 AI 作业档案。它们不是自由文本备忘录，而是下游 prompt、工具执行、REST 面板和托管策略共同读取的结构化契约：

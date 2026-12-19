@@ -64,6 +64,8 @@ import {
   promoteFrontierPoolProspect,
   runMarketFrontierExploreRound,
 } from './discovery-frontier.js';
+import { assessIntakeQuality } from './intake-quality.js';
+import { detectAutoImportConstraint, getCompanyMemory } from './company-memory.js';
 import { AI_MARKET_OPPORTUNITIES_KIND } from './ai-demand-discovery.js';
 import { getGlobalMarketPortfolio, pickNextCountryForAutopilotExplore } from './global-market-portfolio.js';
 import { attachAiDirectivesToProfile, buildOutreachReplyAiContext } from './ai-execution-context.js';
@@ -853,6 +855,29 @@ async function runAutopilotCycleInner(
   const now = new Date();
   const nowIso = now.toISOString();
 
+  // run-once enabled 闸（BE-00 事故直接根因修复）：从未启用或已停用托管的企业，
+  // 手动巡检不得按 schema 默认值执行自动入池——12-18 事故链正是「无闸手动巡检 +
+  // autoEnrichAndImport 默认 true = 16 家静默入池」。守护轮次不受影响（enabled=true 才会被拉起）。
+  // 闸门只约束本地副本，不改写持久化策略；summary 如实注明约束原因。
+  const importGated = !policy.enabled && policy.autoEnrichAndImport;
+  if (importGated) policy.autoEnrichAndImport = false;
+  const gatedImportNote = importGated
+    ? '托管未启用：本轮巡检依闸门约束未执行自动入池与低水位自动补池。如需完整自治能力，请先配置并启用托管。'
+    : null;
+
+  // 范围约束强制执行（BE-00 事故闭环）：用户在对话中明示的「不要入池」类约束经记忆抽取
+  // 沉淀为企业记忆——执行层必须同口径尊重，而非仅作 prompt 软影响。命中即在当轮强制关闭
+  // 自动入池并引用规则原文如实告知；用户改口许可时较新记忆自动覆盖。
+  let memoryConstraintNote: string | null = null;
+  if (policy.autoEnrichAndImport) {
+    const memory = await getCompanyMemory(repo, p, companyId).catch(() => null);
+    const constraint = memory ? detectAutoImportConstraint(memory.items) : null;
+    if (constraint?.prohibited) {
+      policy.autoEnrichAndImport = false;
+      memoryConstraintNote = `依你的明示约束「${constraint.rule}」，本轮巡检未执行自动入池与低水位自动补池。如需恢复，直接对我说即可。`;
+    }
+  }
+
   const summary: AutopilotCycleSummary = {
     runId,
     ranAt: nowIso,
@@ -864,8 +889,11 @@ async function runAutopilotCycleInner(
     autoSent: 0,
     queuedForApproval: 0,
     redlineAlerts: 0,
-    notes: [],
+    notes: [gatedImportNote, memoryConstraintNote].filter((n): n is string => Boolean(n)),
   };
+
+  // 入池质量闸拦截计数（BE-04）：跨阶段共享，收尾统一如实汇报。
+  const qualitySkipped: string[] = [];
 
   // 取消探针：巡检是分钟级长任务且整体作为 durable 单步执行，步骤边界取消粒度过粗。
   // 各阶段开头主动探测——命中即带着已完成部分的如实汇总提前返回，后续阶段（含发信/入池写操作）不再执行。
@@ -1413,6 +1441,12 @@ async function runAutopilotCycleInner(
         if (existingLeadIds.has(lead.id) || lead.status === 'REJECTED') continue;
         const identityStatus = String((lead.profile['sourceQuality'] as Record<string, unknown> | undefined)?.['identity'] ?? '');
         if (identityStatus === 'TO_CONFIRM') continue;
+        // 入池质量闸：域名串/品类短语等 AI 提取噪声永远不具备入池资格，且不再计入待入池水位
+        // （否则噪声会持续压制低水位补池触发线，又永远不会被成功入池）。
+        if (!assessIntakeQuality({ legalName: lead.legalName, domain: lead.domain }).ok) {
+          qualitySkipped.push(lead.legalName);
+          continue;
+        }
         remainingUncollectedLeads++;
 
         const contacts = lead.contacts ?? [];
@@ -1489,6 +1523,8 @@ async function runAutopilotCycleInner(
             jobId: job.id,
             product: String((job.criteria as Record<string, unknown>)?.['product'] ?? ''),
             collectedAt: nowIso,
+            batchId: `autopilot-cycle:${runId}`,
+            batchLabel: `托管巡检自动入池（${today}）`,
           };
           const { customers: collected } = await repo.collectLeads(p, companyId, [lead.id], origin);
           const importedCustomer = collected[0];
@@ -1628,6 +1664,7 @@ async function runAutopilotCycleInner(
         const poolItems =
           (poolRows.find((r) => r.recordKey === fr.frontierKey)?.data?.['items'] as Array<{
             id: string;
+            legalName?: string;
             status: string;
             matchScore: number;
             aiVerdict?: string;
@@ -1644,6 +1681,11 @@ async function runAutopilotCycleInner(
               item.aiVerdict !== 'IRRELEVANT' &&
               Boolean(item.domain || item.discoveredEmails?.length),
           )
+          .filter((item) => {
+            const q = assessIntakeQuality({ legalName: item.legalName ?? '', domain: item.domain });
+            if (!q.ok) qualitySkipped.push(item.legalName ?? item.id);
+            return q.ok;
+          })
           .sort((a, b) => b.matchScore - a.matchScore);
         if (enrichUsed >= policy.dailyEnrichCap) {
           frontierPendingCount += candidates.length;
@@ -1673,7 +1715,10 @@ async function runAutopilotCycleInner(
             const firstEmail = current.discoveredEmails[0]!;
             if (!policy.allowRoleEmailFallback && ROLE_EMAIL_RE.test(firstEmail)) continue;
             try {
-              const promoted = await promoteFrontierPoolProspect(frontierDepsForAuto, p, companyId, fr.frontierKey, current.id);
+              const promoted = await promoteFrontierPoolProspect(frontierDepsForAuto, p, companyId, fr.frontierKey, current.id, {
+                batchId: `autopilot-cycle:${runId}`,
+                batchLabel: `托管巡检自动入池（${today}）`,
+              });
               if (promoted.action === 'CREATE') summary.autoImported++;
             } catch {
               frontierPendingCount++;
@@ -1685,7 +1730,15 @@ async function runAutopilotCycleInner(
       remainingUncollectedLeads += frontierPendingCount;
 
       // 低水位自动补池：当待核验高潜候选 <= 2 家时，按「全球目标市场组合（优先级 + 排除名单 + 全球自动滚动拓展开关）」自动推进非重复 3D 勘探（每天最多 2 轮），并即时核验入池
-      if (remainingUncollectedLeads <= 2 && allowFreeWebProbe && (deps.deepseekWebTools || deps.fetchFn)) {
+      // 低水位补池本质是「自动补全+自动入池」的连续动作，必须与主入池闸同开同关——
+      // 否则 enabled 闸/autoEnrichAndImport 关闭时仍能经此路径静默入池（BE-00 旁路）。
+      if (
+        remainingUncollectedLeads <= 2 &&
+        policy.autoEnrichAndImport &&
+        policy.dailyEnrichCap > 0 &&
+        allowFreeWebProbe &&
+        (deps.deepseekWebTools || deps.fetchFn)
+      ) {
         const autoFrontierKey = `${AUTO_DISCOVERY_PREFIX}frontier`;
         const prevAuto = await repo.listWorkspaceRecords(p, companyId, POLICY_KIND, autoFrontierKey).catch(() => []);
         const prevData = prevAuto[0]?.data ?? {};
@@ -1721,6 +1774,11 @@ async function runAutopilotCycleInner(
                     item.aiVerdict !== 'IRRELEVANT' &&
                     Boolean(item.domain || item.discoveredEmails?.length),
                 )
+                .filter((item) => {
+                  const q = assessIntakeQuality({ legalName: item.legalName, domain: item.domain });
+                  if (!q.ok) qualitySkipped.push(item.legalName);
+                  return q.ok;
+                })
                 .sort((a, b) => b.matchScore - a.matchScore)
                 .slice(0, 2);
               for (const fresh of freshCandidates) {
@@ -1746,6 +1804,7 @@ async function runAutopilotCycleInner(
                       companyId,
                       exp.frontier.frontierKey,
                       current.id,
+                      { batchId: `autopilot-cycle:${runId}`, batchLabel: `托管巡检自动入池（${today}）` },
                     );
                     if (promoted.action === 'CREATE') {
                       summary.autoImported++;
@@ -2268,6 +2327,11 @@ async function runAutopilotCycleInner(
     }
   }
 
+  if (qualitySkipped.length > 0) {
+    summary.notes.push(
+      `入池质量闸拦截 ${qualitySkipped.length} 家 AI 提取噪声（域名字符串/品类描述短语），未予入池：${qualitySkipped.slice(0, 5).join('、')}${qualitySkipped.length > 5 ? ' 等' : ''}。`,
+    );
+  }
   await mergeDailyStats(repo, p, companyId, today, summary);
   await repo.updateWorkspaceRecord(p, companyId, POLICY_KIND, LAST_CYCLE_KEY, summary as unknown as Record<string, unknown>);
   await repo.appendAudit(p, {
