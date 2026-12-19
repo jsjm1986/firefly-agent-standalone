@@ -768,7 +768,25 @@ export async function dispatchApprovalDraft(
       transport: deps.smtpTransport ?? defaultSmtpTransport,
     });
   } catch (err) {
-    // 4xx 校验/限流错误，以及在邮件投递完成前发生的连接/鉴权/命令错误（502/超时）安全回退 SENDING -> REVIEWED，避免永久锁死客户！
+    // UNCERTAIN 纪律（安全终审 Wave 1 整改）：DATA 结束符离开发送缓冲后的超时/断连，
+    // 邮件可能已被服务器签收排队——结局不确定时回退 REVIEWED=授权系统无感知重发=
+    // 同一客户收到重复冷邮件，发件域信誉熔断。此时宁可卡死 SENDING 等待人工核对
+    // （对照邮箱已发送文件夹/客户确认），系统绝不替人做「重发」决断——
+    // 与报价链 dispatchOnce 及 email-connections 托管路径同一哲学。
+    const uncertain = (err as { smtpOutcomeUncertain?: boolean })?.smtpOutcomeUncertain === true;
+    if (uncertain) {
+      await repo
+        .appendAudit(p, {
+          action: 'email.send_outcome_uncertain',
+          entityType: item.draftKind === 'outreach' ? 'outreach_draft' : 'reply_draft',
+          entityId: draft.id,
+          after: { customerId: item.customerId, toEmail: item.toEmail, stuckStatus: 'SENDING' },
+        })
+        .catch(() => undefined);
+      throw err;
+    }
+    // 4xx 校验/限流错误，以及在邮件投递完成前（DATA 354 应答前）发生的连接/鉴权/命令错误
+    // 安全回退 SENDING -> REVIEWED——正文从未离开发送缓冲，邮件物理上不可能被投递。
     const canRevert =
       (err instanceof AppError &&
         ((err.statusCode >= 400 && err.statusCode < 500) ||

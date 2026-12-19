@@ -403,13 +403,27 @@ export const defaultSmtpTransport: SmtpTransport = {
     // RFC 5321 点填充（dot-stuffing）
     const stuffed = mime.replace(/^\./gm, '..');
     const session = await RawSmtpSession.connect(request.host, request.port, request.secure);
+    // 结局不确定窗口标注（安全终审 Wave 1 重复发信整改）：
+    // 354 应答后进入正文+结束符传输——结束符离开发送缓冲即可能被服务器签收排队，
+    // 此后的超时/断连无法分辨「已签收」与「未签收」，属结局不确定；
+    // 而服务器在结束符后给出的明确 5xx 应答是确定性拒收（可安全重试）。
+    // 连接/鉴权/MAIL/RCPT/DATA 阶段的失败发生在任何正文之前，邮件物理上不可能被投递。
+    let dataCommitted = false;
     try {
       await session.authenticate(request.user, request.password);
       await session.command(`MAIL FROM:<${request.from}>`, [250]);
       await session.command(`RCPT TO:<${request.to}>`, [250, 251]);
       await session.command('DATA', [354]);
+      dataCommitted = true;
       await session.command(`${stuffed}\r\n.`, [250]);
       return { messageId };
+    } catch (error) {
+      // 不确定窗口内的非明确应答错误（超时/断连/EOF）打标——调用方不得据此回退可重发状态。
+      const definitiveReply = error instanceof AppError && error.code === 'SMTP_COMMAND_FAILED';
+      if (dataCommitted && !definitiveReply && error instanceof Error) {
+        (error as Error & { smtpOutcomeUncertain?: boolean }).smtpOutcomeUncertain = true;
+      }
+      throw error;
     } finally {
       await session.close();
     }
