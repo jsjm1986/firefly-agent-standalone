@@ -7,10 +7,18 @@ const pool = new pg.Pool({ connectionString: 'postgres://firefly:firefly@127.0.0
 
 // MX 预侦察（前序情报）
 const MX = {
-  久大: { mx: 'QQ企业邮', domain: 'jdgrp.com', guide: 'QQ 企业邮箱：登录 exmail.qq.com 管理后台 → 成员账号开启 SMTP → 生成授权码（非登录密码）' },
+  久大: {
+    mx: 'QQ企业邮',
+    domain: 'jdgrp.com',
+    guide: 'QQ 企业邮箱：登录 exmail.qq.com 管理后台 → 成员账号开启 SMTP → 生成授权码（非登录密码）',
+  },
   舍得: { mx: 'QQ企业邮', domain: 'tuopai.biz', guide: 'QQ 企业邮箱：同上路径' },
   奕东: { mx: 'QQ企业邮', domain: 'ydet.com', guide: 'QQ 企业邮箱：同上路径' },
-  之江: { mx: '阿里企业邮', domain: 'zriverchem.com', guide: '阿里企业邮箱：mail.aliyun.com 后台 → 账户与安全 → 开启 SMTP 并生成客户端授权码' },
+  之江: {
+    mx: '阿里企业邮',
+    domain: 'zriverchem.com',
+    guide: '阿里企业邮箱：mail.aliyun.com 后台 → 账户与安全 → 开启 SMTP 并生成客户端授权码',
+  },
   英创力: { mx: '阿里企业邮', domain: 'iqpcb.com', guide: '阿里企业邮箱：同上路径' },
   鸿鹏: { mx: '阿里企业邮', domain: 'hpxcl.cn', guide: '阿里企业邮箱：同上路径' },
   宏明华瓷: { mx: '阿里企业邮', domain: 'chinocera.com', guide: '阿里企业邮箱：同上路径' },
@@ -41,7 +49,8 @@ function groupProducts(products) {
     groups.get(cat).push(p);
   }
   // 小组合并：单成员组若品类词≤2字，归入「其他产品」
-  const merged = new Map(), other = [];
+  const merged = new Map(),
+    other = [];
   for (const [cat, list] of groups) {
     if (list.length === 1 && cat.length <= 2) other.push(...list);
     else merged.set(cat, list);
@@ -50,15 +59,25 @@ function groupProducts(products) {
   return merged;
 }
 
-const tenants = (await pool.query(`
-  SELECT id, name FROM tenants WHERE name ~ '宏明华瓷|联恺|鸿鹏|飞亚|久大|英创力|大英新代|利普芯|王力安防|铭泰顺|南大|奕东|之江|晁禾|海英|舍得' ORDER BY name`)).rows;
+const tenants = (
+  await pool.query(`
+  SELECT id, name FROM tenants WHERE name ~ '宏明华瓷|联恺|鸿鹏|飞亚|久大|英创力|大英新代|利普芯|王力安防|铭泰顺|南大|奕东|之江|晁禾|海英|舍得' ORDER BY name`)
+).rows;
 
 const summary = [];
 for (const t of tenants) {
-  const products = (await pool.query(
-    `SELECT DISTINCT product FROM claims WHERE tenant_id=$1 AND category='CORE_PRODUCT' AND status='APPROVED' AND product IS NOT NULL ORDER BY product`, [t.id])).rows.map((r) => r.product);
-  const pending = (await pool.query(
-    `SELECT product, claim_text, evidence_excerpt FROM claims WHERE tenant_id=$1 AND category='APPLICATION' AND status='DRAFT' ORDER BY created_at`, [t.id])).rows;
+  const products = (
+    await pool.query(
+      `SELECT DISTINCT product FROM claims WHERE tenant_id=$1 AND category='CORE_PRODUCT' AND status='APPROVED' AND product IS NOT NULL ORDER BY product`,
+      [t.id],
+    )
+  ).rows.map((r) => r.product);
+  const pending = (
+    await pool.query(
+      `SELECT product, claim_text, evidence_excerpt FROM claims WHERE tenant_id=$1 AND category='APPLICATION' AND status='DRAFT' ORDER BY created_at`,
+      [t.id],
+    )
+  ).rows;
   const mxKey = Object.keys(MX).find((k) => t.name.includes(k));
   const mx = mxKey ? MX[mxKey] : { mx: '待侦察', guide: '标准路径：确认邮箱服务商后按对应指引起步' };
   const sg = SEMANTIC_GROUPS[t.name];

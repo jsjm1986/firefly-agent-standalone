@@ -40,8 +40,22 @@ if (!DB_URL) {
 
 // 16 户第一梯队试点（产品≥10 且真实邮箱）——源数据 id
 const PILOT_IDS = [
-  'sn-002', 'sn-065', 'sn-085', 'sn-001', 'sn-021', 'sn-026', 'sn-035', 'sn-036',
-  'sn-037', 'sn-042', 'sn-045', 'sn-046', 'sn-093', 'sn-112', 'sn-119', 'sn-141',
+  'sn-002',
+  'sn-065',
+  'sn-085',
+  'sn-001',
+  'sn-021',
+  'sn-026',
+  'sn-035',
+  'sn-036',
+  'sn-037',
+  'sn-042',
+  'sn-045',
+  'sn-046',
+  'sn-093',
+  'sn-112',
+  'sn-119',
+  'sn-141',
 ];
 
 // 用途承载标记（对齐 profile-readiness 的 explicitUse 纪律：用于/适合/配套/服务场景）
@@ -99,10 +113,10 @@ for (const snId of PILOT_IDS) {
   report.matched += 1;
 
   // 画像版本：用途主张挂最新画像版本（与既有 claims 一致）
-  const pv = await pool.query(
-    `SELECT id FROM profile_versions WHERE tenant_id=$1 AND company_id=$2 ORDER BY version DESC LIMIT 1`,
-    [tenantId, companyId],
-  );
+  const pv = await pool.query(`SELECT id FROM profile_versions WHERE tenant_id=$1 AND company_id=$2 ORDER BY version DESC LIMIT 1`, [
+    tenantId,
+    companyId,
+  ]);
   const profileVersionId = pv.rows[0]?.id ?? null;
 
   // ---- 提取通道 1：productionFacts[products] 企业级用途分句 ----
@@ -139,10 +153,10 @@ for (const snId of PILOT_IDS) {
   for (const cand of unique) {
     const excerpt = cand.text; // 同上纪律：证据=逐字原文
     // 幂等：同租户同类同文本已存在（任意状态）即跳过
-    const exists = await pool.query(
-      `SELECT 1 FROM claims WHERE tenant_id=$1 AND category='APPLICATION' AND claim_text=$2 LIMIT 1`,
-      [tenantId, cand.text],
-    );
+    const exists = await pool.query(`SELECT 1 FROM claims WHERE tenant_id=$1 AND category='APPLICATION' AND claim_text=$2 LIMIT 1`, [
+      tenantId,
+      cand.text,
+    ]);
     if (exists.rows.length) {
       report.skippedExisting += 1;
       continue;
@@ -167,7 +181,6 @@ for (const snId of PILOT_IDS) {
     }
   }
 }
-
 
 // ---- 提取通道 4（--model）：DeepSeek 模型辅助抽取 ----
 // 机械规则只能捕捉明写出来的用途句；模型通道通读该户全部源材料（productionFacts
@@ -204,7 +217,10 @@ if (args.model) {
     );
     if (tenantRows.rows.length !== 1) continue;
     const { tenant_id: tenantId, company_id: companyId, legal_name: legalName } = tenantRows.rows[0];
-    const pv = await pool.query(`SELECT id FROM profile_versions WHERE tenant_id=$1 AND company_id=$2 ORDER BY version DESC LIMIT 1`, [tenantId, companyId]);
+    const pv = await pool.query(`SELECT id FROM profile_versions WHERE tenant_id=$1 AND company_id=$2 ORDER BY version DESC LIMIT 1`, [
+      tenantId,
+      companyId,
+    ]);
     const profileVersionId = pv.rows[0]?.id ?? null;
 
     // 装配该户全量源料（ bounded——catalogue 产品名截前 60 条）
@@ -218,7 +234,11 @@ if (args.model) {
     const ovCaps = (ov28.capabilities ?? []).length ? `【官网能力】\n${ov28.capabilities.join('\n')}` : '';
     const ovScope = ov28.scopeNote ? `【编辑归属说明】\n${ov28.scopeNote}` : '';
     const ovProds = (ov28.products ?? []).length ? `【官网产品方向】\n${ov28.products.join('\n')}` : '';
-    const prodNames = prods.map((x) => zh(x.name)).filter(Boolean).slice(0, 60).join('、');
+    const prodNames = prods
+      .map((x) => zh(x.name))
+      .filter(Boolean)
+      .slice(0, 60)
+      .join('、');
     const insights = prods
       .filter((x) => x.marketInsightV23?.overview)
       .map((x) => `【${zh(x.name)}】${zh(x.marketInsightV23.overview)}`)
@@ -321,7 +341,10 @@ ${corpus}`;
           continue;
         }
         (globalThis.__snormdup ??= new Set()).add(seenKey);
-        const exists = await pool.query(`SELECT 1 FROM claims WHERE tenant_id=$1 AND category='APPLICATION' AND claim_text=$2 LIMIT 1`, [tenantId, claim]);
+        const exists = await pool.query(`SELECT 1 FROM claims WHERE tenant_id=$1 AND category='APPLICATION' AND claim_text=$2 LIMIT 1`, [
+          tenantId,
+          claim,
+        ]);
         if (exists.rows.length) {
           report.skippedExisting += 1;
           continue;
@@ -356,7 +379,9 @@ ${corpus}`;
 console.log(`\n==== 用途事实提取报告（${APPLY ? '落库模式' : '干跑模式'}）====`);
 console.log(`租户匹配: ${report.matched} 户; 未匹配: ${report.unmatched.length}`);
 for (const u of report.unmatched) console.log(`  ⚠ ${u}`);
-console.log(`提取候选: ${report.extracted.length} 条; 幂等跳过: ${report.skippedExisting}; ${APPLY ? `落库: ${report.inserted}` : '（干跑未落库）'}`);
+console.log(
+  `提取候选: ${report.extracted.length} 条; 幂等跳过: ${report.skippedExisting}; ${APPLY ? `落库: ${report.inserted}` : '（干跑未落库）'}`,
+);
 if (report.errors.length) {
   console.log('错误:');
   for (const e of report.errors) console.log(`  ✗ ${e}`);
