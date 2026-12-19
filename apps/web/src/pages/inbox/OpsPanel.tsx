@@ -712,8 +712,8 @@ export function OpsPanel({
             <section className="mc-rail-block">
               <div className="mc-rail-quick-grid">
                 {quotationUrl ? (
-                  <Link to={quotationUrl} className="rg-btn rg-btn-sm">
-                    <FileTextOutlined /> 去报价
+                  <Link to={quotationUrl} className="rg-btn rg-btn-primary rg-btn-block mc-rail-quote-cta">
+                    <FileTextOutlined /> 为此客户做报价单 / PI
                   </Link>
                 ) : null}
                 <button type="button" className="rg-btn rg-btn-sm" onClick={onRegisterChannel}>

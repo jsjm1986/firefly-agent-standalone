@@ -194,22 +194,36 @@ export function QuotationEditor({
             />
           </Field>
           <Field label="贸易术语或服务交付" required hint={termMeta ? `${termMeta.label} · ${termMeta.name}` : undefined}>
-            <Select
-              value={q.term}
-              options={meta.terms.map((term) => ({ value: term, label: `${term} · ${TERM_META[term]?.label ?? ''}` }))}
-              onChange={(next) =>
-                update(
-                  (next === 'SERVICE') === service
-                    ? { term: next }
-                    : {
-                        term: next,
-                        route: { ...q.route, origin: '', loadingPort: '', destinationPort: '', handover: '', destinationPlace: '' },
-                        goods: q.goods.map((row) => ({ ...row, unit: row.unit === 'pcs' ? '' : row.unit })),
-                        conditions: { ...q.conditions, packingIncluded: false, exclusions: '', payment: '', leadTime: '' },
-                      },
-                )
-              }
-            />
+            <div className="quote-term-pills" role="radiogroup" aria-label="贸易术语">
+              {meta.terms.map((term) => {
+                const active = q.term === term;
+                return (
+                  <button
+                    key={term}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    title={TERM_META[term] ? `${TERM_META[term].label} · ${TERM_META[term].name}` : term}
+                    className={'quote-term-pill' + (active ? ' is-active' : '')}
+                    onClick={() =>
+                      update(
+                        (term === 'SERVICE') === service
+                          ? { term }
+                          : {
+                              term,
+                              route: { ...q.route, origin: '', loadingPort: '', destinationPort: '', handover: '', destinationPlace: '' },
+                              goods: q.goods.map((row) => ({ ...row, unit: row.unit === 'pcs' ? '' : row.unit })),
+                              conditions: { ...q.conditions, packingIncluded: false, exclusions: '', payment: '', leadTime: '' },
+                            },
+                      )
+                    }
+                  >
+                    <span className="quote-term-code">{term}</span>
+                    {TERM_META[term]?.label ? <span className="quote-term-zh">{TERM_META[term].label}</span> : null}
+                  </button>
+                );
+              })}
+            </div>
           </Field>
           <Field label="报价币种" required>
             <Select

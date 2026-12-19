@@ -4464,3 +4464,45 @@
   color: #8a8f98;
   margin-left: 4px;
 }
+
+/* 贸易术语可视化选择器——原型神韵：六术语一排图形化，责任分界一眼可辨 */
+.quote-term-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.quote-term-pill {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  padding: 5px 10px 4px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fff;
+  cursor: pointer;
+  transition: all 130ms ease;
+  min-width: 64px;
+}
+.quote-term-pill:hover {
+  border-color: var(--accent-soft);
+  background: var(--accent-soft);
+}
+.quote-term-pill.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.quote-term-code {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--ink);
+}
+.quote-term-pill.is-active .quote-term-code {
+  color: var(--accent);
+}
+.quote-term-zh {
+  font-size: 10.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}

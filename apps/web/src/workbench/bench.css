@@ -836,3 +836,14 @@
   padding-left: 28px;
   padding-right: 28px;
 }
+
+/* 待核实渠道胶囊——归属未核验时虚线灰边，核验语义视觉化不喧哗 */
+.workbench .ch-pending {
+  background: #fff;
+  color: #64748b;
+  border-color: #cbd5e1;
+  border-style: dashed;
+}
+.workbench .ch-pending:hover {
+  background: #f8fafc;
+}

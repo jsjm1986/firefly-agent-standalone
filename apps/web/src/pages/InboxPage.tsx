@@ -15,17 +15,23 @@ import { useBench } from '../workbench/state';
 import {
   CheckCircleOutlined,
   EditOutlined,
+  FacebookOutlined,
   FileTextOutlined,
+  GlobalOutlined,
   InboxOutlined,
+  LinkedinOutlined,
+  MailOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
   ReloadOutlined,
   ThunderboltOutlined,
   TranslationOutlined,
   UpOutlined,
+  WhatsAppOutlined,
 } from '@ant-design/icons';
 import { App, Button, Drawer, Input, Select, type InputRef } from 'antd';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { apiRequest } from '../api/client';
 import { Link, useSearchParams } from 'react-router-dom';
 import type { OutreachSequenceRecord } from '@firefly/shared';
 import { useWorkspace, conversationUrl } from '../WorkspaceScope';
@@ -83,6 +89,41 @@ const CHANNEL_TABS: Array<{ key: ChannelKey; label: string }> = [
 ];
 
 /** 渠道归属判定：EMAIL 含已登记邮箱地址即可，社媒须确有该渠道往来/登记。 */
+
+/** 列表行渠道图标徽章（原型神韵）：渠道身份图形化一眼可辨。 */
+function ChannelBadge({ type }: { type: string }) {
+  const t = type.toUpperCase();
+  if (t === 'WHATSAPP')
+    return (
+      <span className="mc-row-chbadge is-wa">
+        <WhatsAppOutlined /> WhatsApp
+      </span>
+    );
+  if (t === 'LINKEDIN')
+    return (
+      <span className="mc-row-chbadge is-li">
+        <LinkedinOutlined /> LinkedIn
+      </span>
+    );
+  if (t === 'FACEBOOK')
+    return (
+      <span className="mc-row-chbadge is-fb">
+        <FacebookOutlined /> Facebook
+      </span>
+    );
+  if (t === 'EMAIL')
+    return (
+      <span className="mc-row-chbadge is-email">
+        <MailOutlined /> 企业邮箱
+      </span>
+    );
+  return (
+    <span className="mc-row-chbadge is-web">
+      <GlobalOutlined /> {channelZh(type)}
+    </span>
+  );
+}
+
 function matchesChannel(row: { channelTypes: string[]; primaryEmail: string | null }, channel: ChannelKey): boolean {
   if (channel === 'ALL') return true;
   if (channel === 'UNCLAIMED') return false; // 未归属不是客户行——由专属视图承载
@@ -550,10 +591,55 @@ export function InboxPage() {
 
   /* ---------- 视图状态 ---------- */
   const selectedMessages = selected ? messagesFor(selected.id) : [];
+  const hasScreenshotArchive = selectedMessages.some((m) => m.origin === 'MANUAL_IMPORT' && m.channelType !== 'EMAIL');
 
   useEffect(() => {
     setComposerExpanded(false);
     setQuickIntent('');
+  }, [selected?.id]);
+
+  /* 原型核心体验：回复话术已在编辑区待命。选中客户后探测有效待审/已复核草稿——
+   * 有才自动展开预填（真实草稿非伪造）；无则保持折叠快速输入。
+   * 纪律：只在 composer 折叠时自动展开（不打扰编辑中/有意折叠）；每个客户只自动展开一次。 */
+  const autoPrefilledRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!selected?.id || !canWrite) return;
+    const customerId = selected.id;
+    if (autoPrefilledRef.current === customerId) return;
+    autoPrefilledRef.current = customerId;
+    if (composerExpanded) return;
+    let cancelled = false;
+    void apiRequest<{
+      items: {
+        id: string;
+        kind: 'outreach' | 'reply';
+        subject: string | null;
+        localizedText: string;
+        chineseText: string;
+        status: string;
+      }[];
+    }>(`/customers/${encodeURIComponent(customerId)}/email-reply-drafts`)
+      .then((payload) => {
+        if (cancelled) return;
+        const draft = (payload.items ?? []).find((d) => ['DRAFT', 'REVIEWED', 'COPIED'].includes(d.status) && d.localizedText?.trim());
+        if (!draft) return;
+        setComposerExpanded(true);
+        setComposerSeed({
+          nonce: Date.now(),
+          draft: {
+            id: draft.id,
+            kind: draft.kind,
+            subject: draft.subject || '',
+            localizedText: draft.localizedText,
+            chineseText: draft.chineseText,
+          },
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected?.id]);
 
   /* 打开会话即读：选中客户且有未读 INBOUND 时幂等打点；本地乐观消除蓝点，回源后以服务端为准。 */
@@ -789,9 +875,9 @@ export function InboxPage() {
                         <span className="mc-row-archive">{channelZh(row.lastMessage.channelType)}截图归档</span>
                       ) : null}
                       {row.channelTypes.length ? (
-                        <span className="mc-row-ch">{row.channelTypes.slice(0, 2).map(channelZh).join(' / ')}</span>
+                        <ChannelBadge type={row.channelTypes[0]!} />
                       ) : row.primaryEmail ? (
-                        <span className="mc-row-ch">邮箱</span>
+                        <ChannelBadge type="EMAIL" />
                       ) : null}
                     </span>
                   </div>
@@ -898,6 +984,13 @@ export function InboxPage() {
                   </div>
                 ) : null}
               </section>
+            ) : null}
+
+            {hasScreenshotArchive ? (
+              <div className="mc-archive-card">
+                <span className="mc-archive-fact">社媒对话截图已自动归档至客户名下</span>
+                <span className="mc-archive-ai">AI 已提取原文与意图</span>
+              </div>
             ) : null}
 
             {blocked ? (

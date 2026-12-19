@@ -3,7 +3,7 @@ import { CUSTOMER_STAGES, normalizeCustomerStage } from '@firefly/shared';
 import type { OutreachFocus } from '@firefly/shared';
 import { App, Modal } from 'antd';
 import { evidenceSignals, evidenceFilters } from './insights';
-import { Radar, Upload, Send, Mail, MessageCircle } from 'lucide-react';
+import { Check, Radar, Upload, Send, Mail, MessageCircle } from 'lucide-react';
 import type { ProductAiSpec } from '@firefly/shared';
 import { useMemo, useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -18,6 +18,8 @@ import { CustomerImport } from './CustomerImport';
 
 // FE-06：筛选 chips 引用共享五段枚举（首项为全部入口），与导入词表/阶段推导同源。
 const stages = ['全部私海', ...CUSTOMER_STAGES];
+/** 渠道类型直链触达台对应页签——原型神韵：点渠道胶囊即达该渠道拟稿台。 */
+const studioTabFor: Record<string, string> = { EMAIL: '邮件', WHATSAPP: 'WhatsApp', LINKEDIN: 'LinkedIn', FACEBOOK: 'Facebook' };
 const channelNames: Record<string, string> = { EMAIL: '直邮', WHATSAPP: 'WhatsApp', FACEBOOK: 'FB', LINKEDIN: 'LinkedIn', WEBSITE: '官网' };
 export function Buyers({ crm }: { crm: boolean }) {
   const {
@@ -468,20 +470,53 @@ export function Buyers({ crm }: { crm: boolean }) {
                         </span>
                         <div className="wb-muted mt-1">{crm ? c.restriction || c.nextAction : signal.join(' · ') || '采购意向待核实'}</div>
                       </td>
-                      <td>
-                        <div className="flex gap-1 flex-wrap max-w-[220px]">
-                          {list.map((v) => (
-                            <button
-                              key={v.type + v.address}
-                              title={v.address}
-                              onClick={() => open(c)}
-                              className={'ch-pill ' + (v.confirmed ? 'ch-email' : 'ch-tel')}
-                            >
-                              {v.type === 'EMAIL' ? <Mail size={12} /> : <MessageCircle size={12} />}
-                              {channelNames[v.type] || v.type}
-                              {v.confirmed ? ' · 归属已核' : ' · 待核实'}
-                            </button>
-                          ))}
+                      <td className="max-w-[240px]">
+                        {c.contacts.length > 0 && (
+                          <div
+                            className="text-[12px] font-medium text-slate-800 mb-1 whitespace-nowrap overflow-hidden text-ellipsis"
+                            title={c.contacts[0]!.fullName + (c.contacts[0]!.jobTitle ? ' · ' + c.contacts[0]!.jobTitle : '')}
+                          >
+                            {c.contacts[0]!.fullName}
+                            {c.contacts[0]!.jobTitle ? <span className="wb-muted font-normal"> · {c.contacts[0]!.jobTitle}</span> : null}
+                            {c.contacts.length > 1 ? <span className="tag tag-blue ml-1">+{c.contacts.length - 1}位决策人</span> : null}
+                          </div>
+                        )}
+                        <div className="flex gap-1 flex-wrap">
+                          {[
+                            ...list
+                              .reduce((acc, cur) => acc.set(cur.type, [...(acc.get(cur.type) || []), cur]), new Map<string, typeof list>())
+                              .values(),
+                          ]
+                            .map((group) => ({
+                              ...group[0]!,
+                              confirmed: group.some((g) => g.confirmed),
+                              addresses: group.map((g) => g.address),
+                            }))
+                            .map((v) => (
+                              <button
+                                key={v.type}
+                                title={
+                                  v.addresses.join('、') + (v.confirmed ? '（渠道归属已核验）' : '（渠道归属待核实）') + '·点击直达触达台'
+                                }
+                                onClick={() => open(c, studioTabFor[v.type] || '客户全景画像')}
+                                className={
+                                  'ch-pill ' +
+                                  (v.confirmed
+                                    ? v.type === 'WHATSAPP'
+                                      ? 'ch-wa'
+                                      : v.type === 'LINKEDIN'
+                                        ? 'ch-li'
+                                        : v.type === 'EMAIL'
+                                          ? 'ch-email'
+                                          : 'ch-tel'
+                                    : 'ch-pending')
+                                }
+                              >
+                                {v.type === 'EMAIL' ? <Mail size={12} /> : <MessageCircle size={12} />}
+                                {channelNames[v.type] || v.type}
+                                {v.confirmed ? <Check size={11} strokeWidth={3} /> : null}
+                              </button>
+                            ))}
                           {!list.length && '待补充'}
                         </div>
                       </td>

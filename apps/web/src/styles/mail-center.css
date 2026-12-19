@@ -1852,3 +1852,81 @@
   border-color: var(--warning);
   color: var(--warning);
 }
+
+/* ========== 原型对齐补遗 ========== */
+/* F6 右栏报价主按钮：全宽醒目——「为此客户做报价单 / PI」是右栏第一动作 */
+.mc-rail-quote-cta {
+  display: flex;
+  width: 100%;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+/* F3 社媒截图归档绿卡：醒目横条——归档事实+AI 提取事实双声明 */
+.mc-archive-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 6px;
+  background: var(--success-soft, #f0f9f0);
+  border: 1px solid var(--success, #16a34a);
+  font-size: 12px;
+  color: var(--ink);
+  margin-bottom: 10px;
+}
+.mc-archive-card .mc-archive-fact {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.mc-archive-card .mc-archive-ai {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 2px;
+  background: var(--success, #16a34a);
+  color: #fff;
+  white-space: nowrap;
+}
+
+/* F4 列表行渠道图标徽章：渠道身份一眼可辨 */
+.mc-row-chbadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 2px;
+  white-space: nowrap;
+}
+.mc-row-chbadge.is-email {
+  background: var(--accent-soft, #eef2ff);
+  color: var(--accent);
+}
+.mc-row-chbadge.is-wa {
+  background: var(--success-soft, #f0f9f0);
+  color: var(--success, #16a34a);
+}
+.mc-row-chbadge.is-li {
+  background: #eef6ff;
+  color: #0a66c2;
+}
+.mc-row-chbadge.is-fb {
+  background: #eef2ff;
+  color: #3b5998;
+}
+.mc-row-chbadge.is-web {
+  background: var(--canvas);
+  color: var(--muted);
+}
