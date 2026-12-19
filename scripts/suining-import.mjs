@@ -42,11 +42,14 @@ const CATEGORY_ZH = {
   materials: '化工与新材料', living: '建筑与日用制造', packaging: '包装与纺织', trade: '贸易与供应链服务',
   electrical: '电气与电缆', health: '医药与健康制造', culture: '文化创意服务', unclassified: '制造业',
 };
-const PARAM_ZH = {
-  model: '型号', resistance: '电阻', voltage: '电压', current: '电流', power: '功率', capacity: '容量',
-  size: '尺寸', material: '材料', weight: '重量', temperature: '温度', frequency: '频率', torque: '转矩',
-  pressure: '压力', speed: '速度', accuracy: '精度', lifespan: '寿命', certification: '认证',
-};
+// 参数标签权威源：数据集自带 parameterLabels 五语词典（含 v13- 哈希 opacity 键的全量解析——
+// 不自建映射，键只有经此词典解析才有语义；无标签裸键不渲染，入事实文本即是噪音）。
+function paramLabel(key) {
+  const entry = (data0.parameterLabels ?? {})[key];
+  if (entry?.zh) return entry.zh;
+  if (entry?.en) return entry.en;
+  return null;
+}
 
 function genPassword() {
   // 14 位混合字母数字，保证至少一字母一数字（密码规则：min10+字母+数字）
@@ -59,7 +62,8 @@ function genPassword() {
   return pw;
 }
 
-const data = JSON.parse(readFileSync(DATA_FILE, 'utf8'));
+const data0 = JSON.parse(readFileSync(DATA_FILE, 'utf8'));
+const data = data0;
 const products = data.products;
 const prodByCompany = new Map();
 for (const p of products) {
@@ -106,13 +110,19 @@ function composeProductClaim(p) {
   const name = p.name?.zh ?? p.name?.en ?? '未命名产品';
   const parts = [`供应${name}`];
   if (p.model && !/to-confirm/i.test(String(p.model))) parts.push(`型号 ${p.model}`);
-  const params = (p.parameters ?? []).filter((x) => x.key !== 'model').slice(0, 5);
+  const params = (p.parameters ?? [])
+    .filter((x) => x.key !== 'model')
+    .map((x) => ({ label: paramLabel(x.key), value: x.value }))
+    .filter((x) => x.label)
+    .slice(0, 8);
   if (params.length) {
-    const kv = params.map((x) => `${PARAM_ZH[x.key] ?? x.key}:${x.value}`).join('，');
+    const kv = params.map((x) => `${x.label}:${x.value}`).join('，');
     parts.push(kv);
   }
+  // note 字段实证全为内部注解（specifications-to-confirm/spindle-bore-not-bar-capacity 等小写连字标记），
+  // 非产品内容——仅当含大写或中文等自然语言特征才入事实（本数据集命中率为零，防御未来数据）。
   const note = String(p.note ?? '').trim();
-  if (note && !/to-confirm|to_be_confirmed|tbd|^n\/?a$/i.test(note)) parts.push(note.slice(0, 80));
+  if (note && /[A-Z\u4e00-\u9fff]/.test(note) && !/to-confirm|tbd|^n\/?a$/i.test(note)) parts.push(note.slice(0, 80));
   return { text: parts.join('；').slice(0, 480), product: name.slice(0, 120) };
 }
 
@@ -124,7 +134,7 @@ async function enrich(client, tenantId, company, prods) {
     tenantId,
     industry,
     company.website || null,
-    company.brand || company.name,
+    company.brand && /[\u4e00-\u9fff]/.test(company.brand) ? company.brand : company.name,
   ]);
   const { rows: compRows } = await client.query('SELECT id FROM companies WHERE tenant_id=$1 ORDER BY created_at LIMIT 1', [tenantId]);
   const companyId = compRows[0]?.id;
@@ -153,6 +163,52 @@ async function enrich(client, tenantId, company, prods) {
   }
   await client.query('COMMIT');
   return count;
+}
+
+
+// --repair 模式：已开户租户的内容重建——哈希键污染事实重组成中文标签、英文品牌 display_name 归位。
+// 逐租户事务：删 CORE_PRODUCT 重插（id 无下游引用，已核查 claim_approvals 零引用）+display_name 归位。
+if (args.repair === 'true') {
+  const dataRepair = data;
+  let repaired = 0;
+  const errors = [];
+  for (const c of dataRepair.companies) {
+    const tenantId = progress[c.id]?.tenantId;
+    if (!tenantId) continue;
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query("SELECT set_config('app.tenant_id',$1,true)", [tenantId]);
+      const displayName = c.brand && /[\u4e00-\u9fff]/.test(c.brand) ? c.brand : c.name;
+      await client.query('UPDATE companies SET display_name=$2 WHERE tenant_id=$1', [tenantId, displayName]);
+      await client.query("DELETE FROM claims WHERE tenant_id=$1 AND category='CORE_PRODUCT'", [tenantId]);
+      const { rows: compRows } = await client.query('SELECT id FROM companies WHERE tenant_id=$1 ORDER BY created_at LIMIT 1', [tenantId]);
+      const companyId = compRows[0]?.id;
+      const { rows: pvRows } = await client.query('SELECT id FROM profile_versions WHERE tenant_id=$1 ORDER BY created_at LIMIT 1', [tenantId]);
+      const pvId = pvRows[0]?.id;
+      if (!companyId || !pvId) throw new Error('企业或画像版本缺失');
+      const evidence = '遂宁制造平台公开资料汇编（源自企业官网及公开渠道）；开户预置，待企业核验';
+      const prods = prodByCompany.get(c.id) ?? [];
+      for (const p of prods) {
+        const { text, product } = composeProductClaim(p);
+        await client.query(
+          "INSERT INTO claims(tenant_id,company_id,profile_version_id,category,claim_text,confidence,status,sensitive,product,evidence_excerpt) VALUES($1,$2,$3,'CORE_PRODUCT',$4,0.8,'APPROVED',false,$5,$6)",
+          [tenantId, companyId, pvId, text, product, evidence],
+        );
+      }
+      await client.query('COMMIT');
+      repaired++;
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      errors.push({ company: c.name, error: String(error).slice(0, 150) });
+    } finally {
+      client.release();
+    }
+  }
+  console.log(`修复完成: ${repaired} 租户重建 | 失败 ${errors.length}`);
+  if (errors.length) console.log(JSON.stringify(errors.slice(0, 4), null, 1));
+  await pool.end();
+  process.exit(0);
 }
 
 const companies = data.companies.slice(0, Math.min(LIMIT, data.companies.length));
