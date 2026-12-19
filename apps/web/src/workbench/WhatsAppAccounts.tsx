@@ -118,6 +118,34 @@ export function WhatsAppAccounts({
                 测试连接
               </button>
             ) : null}
+            {['ADMIN', 'OWNER', 'OPERATOR'].includes(role) ? (
+              <button
+                className="btn-outline"
+                disabled={busy}
+                onClick={async () => {
+                  working(true);
+                  try {
+                    const res = await apiRequest<{ results: Record<string, { synced: number; error?: string }> }>(
+                      official + '/templates/sync',
+                      {
+                        method: 'POST',
+                        body: {},
+                      },
+                    );
+                    const r = res.results[c.phoneNumberId];
+                    reload((n) => n + 1);
+                    if (r?.error) message.error('同步失败：' + r.error);
+                    else message.success('已同步 ' + (r?.synced ?? 0) + ' 个模板（仅已审批可发送）');
+                  } catch (e) {
+                    message.error((e as Error).message);
+                  } finally {
+                    working(false);
+                  }
+                }}
+              >
+                同步模板
+              </button>
+            ) : null}
           </div>
         );
       })}
@@ -281,8 +309,22 @@ export function CloudReply({ customerId, eligible }: { customerId: string; eligi
         </button>
       </p>
     );
-  if (!s?.latestId) return null;
   const receipt: Record<string, string> = { sent: '已发出', read: '已读', delivered: '已送达', failed: '发送失败，请检查官方通道' };
+  // 无会话历史（冷启动）时自由回复区不存在，但模板触达正是冷启动的合规路径——不提前返回。
+  if (!s?.latestId)
+    return eligible ? (
+      <section className="space-y-2 border-y py-3">
+        <strong>官方业务号</strong>
+        <p className="wb-muted">尚无官方通道往来——首次触达须走已审批模板（Meta 合规要求）。</p>
+        <TemplateSend
+          customerId={customerId}
+          onSent={() => {
+            refresh();
+            bump((n) => n + 1);
+          }}
+        />
+      </section>
+    ) : null;
   const canReply = eligible && s.available && s.to && s.expiresAt && s.expiresAt > Date.now();
   return (
     <section className="space-y-2 border-y py-3">
@@ -339,12 +381,147 @@ export function CloudReply({ customerId, eligible }: { customerId: string; eligi
           </button>
         </>
       ) : (
-        s.direction === 'INBOUND' && (
-          <p>
-            {s.expiresAt && s.expiresAt <= Date.now() ? '已超过 24 小时回复窗口，请核对官方模板。' : '请先核实客户、联系方式和联系权限。'}
-          </p>
-        )
+        <>
+          {s.direction === 'INBOUND' && (
+            <p>
+              {s.expiresAt && s.expiresAt <= Date.now()
+                ? '已超过 24 小时回复窗口——可走已审批模板合规触达。'
+                : '请先核实客户、联系方式和联系权限。'}
+            </p>
+          )}
+          {eligible ? (
+            <TemplateSend
+              customerId={customerId}
+              onSent={() => {
+                refresh();
+                bump((n) => n + 1);
+              }}
+            />
+          ) : null}
+        </>
       )}
     </section>
+  );
+}
+
+type Template = { name: string; language: string; category: string; bodyText: string; bodyParamCount: number; phoneNumberId: string };
+
+/** BE-07 模板发送：合规主动触达唯一官方路径。逐条人工确认、变量绑定、发送落会话。 */
+function TemplateSend({ customerId, onSent }: { customerId: string; onSent: () => void }) {
+  const { id } = useBench();
+  const { modal, message } = App.useApp();
+  const [templates, setTemplates] = useState<Template[]>([]);
+  const [selected, setSelected] = useState('');
+  const [params, setParams] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const base = '/companies/' + id + '/whatsapp-cloud';
+  useEffect(() => {
+    const c = new AbortController();
+    void apiRequest<{ templates: Template[] }>(base + '/templates', { signal: c.signal })
+      .then((res) => {
+        if (!c.signal.aborted) setTemplates(res.templates);
+      })
+      .catch(() => undefined);
+    return () => c.abort();
+  }, [base]);
+  if (templates.length === 0)
+    return <p className="wb-muted">无可用已审批模板——请先在 Meta 商务管理平台创建并审批模板，然后到业务号区「同步模板」。</p>;
+  const templateKeyOf = (t: Template) => t.phoneNumberId + '/' + t.name + '/' + t.language;
+  const current = templates.find((t) => templateKeyOf(t) === selected);
+  const rendered = current
+    ? params.reduce((text, value, index) => (value ? text.split('{{' + (index + 1) + '}}').join(value) : text), current.bodyText)
+    : '';
+  return (
+    <div className="wa-template-send space-y-2 border-t pt-2">
+      <strong>模板触达</strong>
+      <label>
+        已审批模板
+        <select
+          className="input"
+          value={selected}
+          onChange={(e) => {
+            setSelected(e.target.value);
+            const t = templates.find((x) => templateKeyOf(x) === e.target.value);
+            setParams(Array.from({ length: t?.bodyParamCount ?? 0 }, () => ''));
+          }}
+        >
+          <option value="">选择模板…</option>
+          {templates.map((t) => (
+            <option key={templateKeyOf(t)} value={templateKeyOf(t)}>
+              {t.name}（{t.language} · {t.category}）
+            </option>
+          ))}
+        </select>
+      </label>
+      {current ? (
+        <>
+          <p className="wb-muted" style={{ whiteSpace: 'pre-wrap' }}>
+            {current.bodyText}
+          </p>
+          {params.map((value, index) => (
+            <label key={index}>
+              变量 {'{{' + (index + 1) + '}}'}
+              <Input
+                value={value}
+                maxLength={1000}
+                onChange={(e) => setParams((prev) => prev.map((v, i) => (i === index ? e.target.value : v)))}
+              />
+            </label>
+          ))}
+          {params.every((v) => v.trim()) || params.length === 0 ? (
+            <p style={{ whiteSpace: 'pre-wrap' }}>
+              <small>发送预览：</small>
+              <br />
+              {rendered}
+            </p>
+          ) : null}
+          <button
+            className="btn-wa"
+            disabled={busy || params.some((v) => !v.trim())}
+            onClick={() =>
+              modal.confirm({
+                title: '确认发送模板消息？',
+                content: (
+                  <>
+                    <p>模板 {current.name} → 客户唯一已确认 WhatsApp 号码</p>
+                    <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{rendered}</p>
+                    <p>
+                      <small>模板消息经 Meta 按条计费（记入贵司 Meta 账户）；相同内容重复发送会被系统拦截。</small>
+                    </p>
+                  </>
+                ),
+                okText: '确认发送',
+                cancelText: '取消',
+                onOk: async () => {
+                  setBusy(true);
+                  try {
+                    await apiRequest(base + '/' + customerId + '/send-template', {
+                      method: 'POST',
+                      body: {
+                        phoneNumberId: current.phoneNumberId,
+                        templateName: current.name,
+                        language: current.language,
+                        bodyParams: params,
+                        confirmed: true,
+                      },
+                    });
+                    message.success('模板已提交，请核对回执');
+                    setSelected('');
+                    setParams([]);
+                    onSent();
+                  } catch (e) {
+                    message.error((e as Error).message);
+                  } finally {
+                    setBusy(false);
+                  }
+                },
+              })
+            }
+          >
+            核对并发送模板
+          </button>
+        </>
+      ) : null}
+    </div>
   );
 }

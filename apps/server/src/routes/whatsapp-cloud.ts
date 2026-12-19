@@ -308,6 +308,102 @@ export function registerWhatsApp(app: FastifyInstance, repo: Repository, env: Se
     }
     return { results };
   });
+  /**
+   * BE-07 模板消息（合规主动触达唯一官方路径）。
+   * 模板在 Meta 侧创建并审批，本系统只镜像已审批模板（sync）+受控发送：
+   * 冷启动走 assertContact outreach 全守卫链，持续会话走 reply 链；
+   * 逐条人工确认（confirmed 字面量）、防重 dispatchOnce、发送即落会话与审计。
+   * 群发刻意不建——批量模板是垃圾信息向量，与合规路线拍板冲突。
+   */
+  const templateKey = (phoneNumberId: string, name: string, language: string) => `wa-template:${phoneNumberId}:${name}:${language}`;
+  type TemplateMirror = {
+    name: string;
+    language: string;
+    category: string;
+    status: string;
+    bodyText: string;
+    bodyParamCount: number;
+    phoneNumberId: string;
+    syncedAt: string;
+  };
+
+  async function syncTemplates(
+    repo_: Repository,
+    cfg_: { version: string },
+    route: Route,
+    graph: typeof fetch,
+  ): Promise<{ synced: number; error?: string }> {
+    const p = await actor(route);
+    const url =
+      'https://graph.facebook.com/' +
+      cfg_.version +
+      '/' +
+      route.wabaId +
+      '/message_templates?fields=name,language,category,status,components&limit=100';
+    let rows: Array<Record<string, unknown>>;
+    try {
+      const res = await graph(url, { headers: { authorization: 'Bearer ' + route.accessToken }, signal: AbortSignal.timeout(15000) });
+      if (!res.ok) return { synced: 0, error: '官方接口返回 HTTP ' + res.status };
+      rows = z.object({ data: z.array(z.record(z.string(), z.unknown())) }).parse(await res.json()).data;
+    } catch {
+      return { synced: 0, error: '模板同步失败（网络或响应解析）' };
+    }
+    let synced = 0;
+    for (const row of rows) {
+      const components = Array.isArray(row['components']) ? (row['components'] as Array<Record<string, unknown>>) : [];
+      const body = components.find((c) => c['type'] === 'BODY');
+      const bodyText = typeof body?.['text'] === 'string' ? (body['text'] as string) : '';
+      const params = new Set((bodyText.match(/\{\{\d+\}\}/g) ?? []).map((m) => m.replace(/\D/g, '')));
+      const mirror: TemplateMirror = {
+        name: String(row['name'] ?? ''),
+        language: String(row['language'] ?? ''),
+        category: String(row['category'] ?? ''),
+        status: String(row['status'] ?? ''),
+        bodyText,
+        bodyParamCount: params.size,
+        phoneNumberId: route.phoneNumberId,
+        syncedAt: new Date().toISOString(),
+      };
+      if (!mirror.name || !mirror.language) continue;
+      await repo.updateWorkspaceRecord(
+        p,
+        route.companyId,
+        waKind,
+        templateKey(route.phoneNumberId, mirror.name, mirror.language),
+        mirror as never,
+      );
+      synced += 1;
+    }
+    return { synced };
+  }
+
+  app.post(base + '/templates/sync', { preHandler: requireRole(...writeRoles) }, async (req) => {
+    const { companyId } = params.pick({ companyId: true }).parse(req.params);
+    if (!cfg) throw unavailable();
+    const out: Record<string, { synced: number; error?: string }> = {};
+    for (const route of scoped(req.user, companyId)) out[route.phoneNumberId] = await syncTemplates(repo, cfg, route, requestGraph);
+    return { results: out };
+  });
+
+  app.get(base + '/templates', { preHandler: authenticate }, async (req) => {
+    const { companyId } = params.pick({ companyId: true }).parse(req.params);
+    const rows = await repo.listWorkspaceRecords(req.user, companyId, waKind, 'wa-template:');
+    const allowed = new Set(scoped(req.user, companyId).map((r) => r.phoneNumberId));
+    return {
+      templates: rows
+        .map((r) => r.data as unknown as TemplateMirror)
+        .filter((t) => allowed.has(t.phoneNumberId) && t.status === 'APPROVED')
+        .map((t) => ({
+          name: t.name,
+          language: t.language,
+          category: t.category,
+          bodyText: t.bodyText,
+          bodyParamCount: t.bodyParamCount,
+          phoneNumberId: t.phoneNumberId,
+        })),
+    };
+  });
+
   const thread = base + '/:customerId';
   async function session(p: Principal, companyId: string, customerId: string) {
     const customer = await repo.getCustomer(p, customerId);
@@ -444,5 +540,131 @@ export function registerWhatsApp(app: FastifyInstance, repo: Repository, env: Se
       });
       return { messageId: ref, accepted: true };
     });
+  });
+
+  /**
+   * 模板发送（合规主动触达）。守卫分层：
+   * - 无会话=冷启动 → assertContact 'outreach' 全链（状态/销售决策/核验任务）；
+   * - 已有会话 → assertContact 'reply' 链（停联/暂停/渠道一致性）；
+   * - 模板必须已同步且 APPROVED；变量数必须匹配 BODY 占位符；
+   * - confirmed 字面量双重确认；dispatchOnce 防重；演练客户硬阻断。
+   */
+  app.post(thread + '/send-template', { preHandler: requireRole(...writeRoles) }, async (req) => {
+    const { companyId, customerId } = params.parse(req.params);
+    const input = z
+      .object({
+        phoneNumberId: digits,
+        templateName: z.string().trim().min(1).max(200),
+        language: z.string().trim().min(2).max(20),
+        bodyParams: z.array(z.string().trim().min(1).max(1000)).max(20).default([]),
+        confirmed: z.literal(true),
+      })
+      .strict()
+      .parse(req.body);
+    const p = req.user;
+    if (!cfg) throw unavailable();
+    const route = scoped(p, companyId).find((r) => r.phoneNumberId === input.phoneNumberId);
+    if (!route) throw unavailable();
+    const customer = await repo.getCustomer(p, customerId);
+    if (!customer || customer.companyId !== companyId) throw new AppError(404, 'CUSTOMER_NOT_FOUND', '客户不存在');
+    if (customer.domain?.endsWith('.invalid') || customer.profile['sourceType'] === 'EXERCISE')
+      throw new AppError(409, 'EXERCISE_CHANNEL', '演练客户不支持真实外发');
+    // 模板必须本地镜像已审批——未同步/未审批的模板发送必被官方拒绝，前置拦截如实告知。
+    const mirror = (
+      await repo.listWorkspaceRecords(p, companyId, waKind, templateKey(input.phoneNumberId, input.templateName, input.language))
+    )[0]?.data as Record<string, unknown> | undefined;
+    if (!mirror) throw new AppError(409, 'WA_TEMPLATE_UNKNOWN', '模板未同步——请先「同步模板」，或确认模板已在 Meta 侧创建');
+    if (mirror['status'] !== 'APPROVED')
+      throw new AppError(409, 'WA_TEMPLATE_NOT_APPROVED', `模板状态为 ${String(mirror['status'] ?? '未知')}，仅已审批模板可发送`);
+    if (Number(mirror['bodyParamCount'] ?? 0) !== input.bodyParams.length)
+      throw new AppError(
+        422,
+        'WA_TEMPLATE_PARAMS',
+        `模板需要 ${Number(mirror['bodyParamCount'] ?? 0)} 个正文变量，实际提供 ${input.bodyParams.length} 个`,
+      );
+    await actor(route);
+    // 防重键内容寻址：同人+同模板+同变量值=同一发送意图（双击/重试风暴防护）；
+    // 变量不同的发送是不同意图不互锁。刻意重发完全相同内容会被拦截并提示核对——摩擦是设计意图。
+    return dispatchOnce(
+      repo,
+      p,
+      companyId,
+      customerId,
+      ['whatsapp-template', input.templateName, input.language, route.phoneNumberId, ...input.bodyParams],
+      async () => {
+        const conversation = await repo.getCustomerConversation(p, customerId);
+        const kind = conversation?.lastMessageAt ? 'reply' : 'outreach';
+        // 渠道解析：客户唯一已确认 WhatsApp 渠道
+        const channels = (await repo.listCustomerChannels(p, customerId)).filter(
+          (c) => c.type === 'WHATSAPP' && confirmedOutreachChannel(c),
+        );
+        if (channels.length !== 1) throw new AppError(409, 'WA_AMBIGUOUS', '请将此号码核实并登记到唯一客户渠道');
+        const ch = await assertContact(repo, p, { companyId, customerId, channelId: channels[0]!.id }, kind);
+        const to = phone(ch.address);
+        if (!/^\d{7,15}$/.test(to)) throw new AppError(409, 'WA_BAD_NUMBER', '客户号码格式无效');
+        let mid: string;
+        try {
+          const response = await requestGraph('https://graph.facebook.com/' + cfg.version + '/' + route.phoneNumberId + '/messages', {
+            method: 'POST',
+            redirect: 'error',
+            headers: { authorization: 'Bearer ' + route.accessToken, 'content-type': 'application/json' },
+            signal: AbortSignal.timeout(15000),
+            body: JSON.stringify({
+              messaging_product: 'whatsapp',
+              to,
+              type: 'template',
+              template: {
+                name: input.templateName,
+                language: { code: input.language },
+                ...(input.bodyParams.length
+                  ? { components: [{ type: 'body', parameters: input.bodyParams.map((text) => ({ type: 'text', text })) }] }
+                  : {}),
+              },
+            }),
+          });
+          if (!response.ok && response.status >= 400 && response.status < 500 && response.status !== 408) {
+            if (response.status === 401 || response.status === 403)
+              await recordHealth(repo, p, companyId, route.phoneNumberId, {
+                state: 'AUTH_ERROR',
+                lastError: '模板发送被官方拒绝（HTTP ' + response.status + '），令牌可能已失效',
+              });
+            throw new AppError(409, 'WA_REJECTED', '官方通道拒绝请求，请检查授权、模板状态与号码质量评级。');
+          }
+          if (!response.ok) throw new Error();
+          mid = z.object({ messages: z.array(z.object({ id: z.string().min(1) })).min(1) }).parse(await response.json()).messages[0]!.id;
+        } catch (e) {
+          if (e instanceof AppError) throw e;
+          throw new AppError(502, 'WA_UNCERTAIN', '尚未收到可靠回执，请核对业务号消息，切勿重复发送。');
+        }
+        await recordHealth(repo, p, companyId, route.phoneNumberId, { state: 'OK', success: true });
+        const ref = incomingKey(route.phoneNumberId, mid);
+        const conv = conversation ?? (await repo.ensureConversation(p, companyId, customerId));
+        const bodyText = String(mirror['bodyText'] ?? '');
+        const rendered = input.bodyParams.reduce(
+          (text, value, index) => text.replace(new RegExp('\\{\\{' + (index + 1) + '\\}\\}', 'g'), value),
+          bodyText,
+        );
+        await repo.createConversationMessage(p, {
+          companyId,
+          customerId,
+          channelId: ch.id,
+          conversationId: conv.id,
+          channelType: 'WHATSAPP',
+          direction: 'OUTBOUND',
+          origin: 'WHATSAPP_CLOUD',
+          originalText: `[模板 ${input.templateName}] ${rendered}`,
+          chineseText: `[模板 ${input.templateName}] ${rendered}`,
+          externalReference: ref,
+          occurredAt: new Date().toISOString(),
+        });
+        await repo.appendAudit(p, {
+          action: 'whatsapp.template_sent',
+          entityId: customerId,
+          entityType: 'customer',
+          after: { companyId, phoneNumberId: route.phoneNumberId, template: input.templateName, language: input.language, reference: ref },
+        });
+        return { messageId: ref, accepted: true };
+      },
+    );
   });
 }
