@@ -124,6 +124,19 @@ export interface MeteringStore {
   ): Promise<BalanceView>;
   listEvents(tenantId: string, opts?: { limit?: number; since?: string; until?: string }): Promise<MeteringEvent[]>;
   listTransactions(tenantId: string, limit?: number): Promise<BalanceTransaction[]>;
+  /**
+   * 服务端聚合汇总（since 起）：总额+按能力分组。安全终审实证：账单页 30 天消耗
+   * 曾靠拉行汇总（500 条截断）——消费越多显示越少，聚合必须在存储层完成才不受行数封顶。
+   */
+  summarizeUsage(
+    tenantId: string,
+    since: string,
+  ): Promise<{
+    costCents: number;
+    totalTokens: number;
+    calls: number;
+    byCapability: Array<{ capability: string; costCents: number; totalTokens: number; calls: number }>;
+  }>;
 }
 
 /* ---------------- memory 实现（单进程天然原子） ---------------- */
@@ -217,6 +230,22 @@ export function createMemoryMeteringStore(): MeteringStore {
         .filter((t) => t.tenantId === tenantId)
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
         .slice(0, limit);
+    },
+    async summarizeUsage(tenantId, since) {
+      const rows = events.filter((e) => e.tenantId === tenantId && e.createdAt >= since);
+      const byCap = new Map<string, { capability: string; costCents: number; totalTokens: number; calls: number }>();
+      let costCents = 0;
+      let totalTokens = 0;
+      for (const e of rows) {
+        costCents += e.costCents;
+        totalTokens += e.totalTokens;
+        const slot = byCap.get(e.capability) ?? { capability: e.capability, costCents: 0, totalTokens: 0, calls: 0 };
+        slot.costCents += e.costCents;
+        slot.totalTokens += e.totalTokens;
+        slot.calls += 1;
+        byCap.set(e.capability, slot);
+      }
+      return { costCents, totalTokens, calls: rows.length, byCapability: [...byCap.values()].sort((a, b) => b.costCents - a.costCents) };
     },
   };
 }
@@ -415,6 +444,33 @@ export function createPostgresMeteringStore(pool: PoolLike): MeteringStore {
           [tenantId, opts?.since ?? null, opts?.until ?? null, opts?.limit ?? 200],
         );
         return res.rows.map(mapEvent);
+      });
+    },
+    async summarizeUsage(tenantId, since) {
+      return readWithTenant(pool, tenantId, async (client) => {
+        const totals = await client.query(
+          `SELECT COALESCE(SUM(cost_cents),0) AS cost_cents, COALESCE(SUM(total_tokens),0) AS total_tokens, COUNT(*)::int AS calls
+           FROM metering_events WHERE tenant_id=$1 AND created_at >= $2`,
+          [tenantId, since],
+        );
+        const caps = await client.query(
+          `SELECT capability, COALESCE(SUM(cost_cents),0) AS cost_cents, COALESCE(SUM(total_tokens),0) AS total_tokens, COUNT(*)::int AS calls
+           FROM metering_events WHERE tenant_id=$1 AND created_at >= $2
+           GROUP BY capability ORDER BY cost_cents DESC`,
+          [tenantId, since],
+        );
+        const row = totals.rows[0]!;
+        return {
+          costCents: Number(row.cost_cents),
+          totalTokens: Number(row.total_tokens),
+          calls: Number(row.calls),
+          byCapability: caps.rows.map((r) => ({
+            capability: String(r.capability),
+            costCents: Number(r.cost_cents),
+            totalTokens: Number(r.total_tokens),
+            calls: Number(r.calls),
+          })),
+        };
       });
     },
     async listTransactions(tenantId, limit = 100) {

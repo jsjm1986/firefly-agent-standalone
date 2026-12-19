@@ -119,6 +119,38 @@ export function normalizeLlmAssessmentOverlay(raw: Record<string, unknown>): Llm
   };
 }
 
+/** 逐字锚定校验（安全终审 Wave 2）：评估报告「原文参考」必须与找客车道同一纪律——
+ * 模型给出的 evidenceExcerpt 归一化后须为语料原文子串，否则「EVIDENCE 有明确依据」
+ * 就是未核验的断言。未命中语料即降级 INFERENCE 并如实标注——报告读者看到的每句
+ * 「原文」都必须真的存在于企业资料里。返回降级条数供测试与告警。 */
+export function anchorAssessmentOverlayEvidence(
+  overlay: LlmAssessmentOverlay,
+  corpusTexts: ReadonlyArray<string | null | undefined>,
+): { anchored: LlmAssessmentOverlay; downgraded: number } {
+  const normalize = (value: string): string => value.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+  const corpus = normalize(corpusTexts.filter((t): t is string => typeof t === 'string' && t.trim().length > 0).join('\n\u0000\n'));
+  if (!corpus) return { anchored: overlay, downgraded: 0 };
+  let downgraded = 0;
+  const indicators = overlay.indicators.map((indicator) => {
+    if (indicator.status !== 'EVIDENCE' || !indicator.evidenceExcerpt) return indicator;
+    const excerpt = normalize(indicator.evidenceExcerpt);
+    if (excerpt.length >= 16 && corpus.includes(excerpt)) return indicator;
+    downgraded += 1;
+    return {
+      ...indicator,
+      status: 'INFERENCE' as const,
+      evidenceExcerpt: null,
+      evidenceSourceTitle: null,
+      rationale:
+        `${indicator.rationale}（系统锚定校验：模型所附摘录未能在企业资料原文中逐字命中，已按推断口径降级并撤下原文参考——防止虚构引用冒充证据）`.slice(
+          0,
+          300,
+        ),
+    };
+  });
+  return { anchored: { ...overlay, indicators }, downgraded };
+}
+
 function resolveActualChatModelTelemetry(deps: TradeAssessmentDeps): { provider: string; model: string } {
   if (deps.chatProvider instanceof FallbackChatProvider) {
     const status = deps.chatProvider.getStatus();
@@ -315,9 +347,20 @@ async function runLlmEvidenceAnalysis(
       console.warn('[trade-assessment] LLM JSON contained no valid assessment indicators, falling back to deterministic engine');
       return null;
     }
+    // 逐字锚定：语料=资料原文+补充快答+既有主张证据——模型「原文参考」必须逐字命中。
+    const corpusTexts: Array<string | null | undefined> = [
+      ...context.sources.map((source) => source.extractedText),
+      ...context.claims.flatMap((claim) => [claim.claimText, claim.evidenceExcerpt ?? null]),
+    ];
+    const supplementText = context.supplement ? JSON.stringify(context.supplement) : null;
+    if (supplementText) corpusTexts.push(supplementText);
+    const { anchored, downgraded } = anchorAssessmentOverlayEvidence(overlay, corpusTexts);
+    if (downgraded > 0) {
+      console.warn(`[trade-assessment] ${downgraded} 条指标摘录未通过逐字锚定，已降级 INFERENCE 并撤下原文参考`);
+    }
     const telemetry = resolveActualChatModelTelemetry(deps);
     return {
-      overlay,
+      overlay: anchored,
       provider: telemetry.provider,
       model: telemetry.model,
     };

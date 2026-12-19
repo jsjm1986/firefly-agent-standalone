@@ -32,20 +32,16 @@ export function registerBillingRoutes(app: FastifyInstance, deps: BillingRoutesD
       deps.metering.listEvents(tenantId, { limit: query.limit }),
       deps.metering.listTransactions(tenantId, 100),
     ]);
-    // 汇总：近 30 天消耗（前端卡片直显）。
+    // 汇总：近 30 天消耗（前端卡片直显）。存储层聚合——拉行汇总有行数封顶，
+    // 消费越多显示越少（安全终审实证缺陷）；SUM/GROUP BY 不受行数影响。
     const since30 = new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString();
-    const recent = await deps.metering.listEvents(tenantId, { since: since30, limit: 500 });
-    const spend30dCents = recent.reduce((sum, e) => sum + e.costCents, 0);
-    const tokens30d = recent.reduce((sum, e) => sum + e.totalTokens, 0);
+    const usage = await deps.metering.summarizeUsage(tenantId, since30);
+    const spend30dCents = usage.costCents;
+    const tokens30d = usage.totalTokens;
     // 按能力聚合——账单三级归属的能力维度直显。
-    const byCapability = new Map<string, { costCents: number; totalTokens: number; calls: number }>();
-    for (const e of recent) {
-      const slot = byCapability.get(e.capability) ?? { costCents: 0, totalTokens: 0, calls: 0 };
-      slot.costCents += e.costCents;
-      slot.totalTokens += e.totalTokens;
-      slot.calls += 1;
-      byCapability.set(e.capability, slot);
-    }
+    const byCapability = new Map(
+      usage.byCapability.map((row) => [row.capability, { costCents: row.costCents, totalTokens: row.totalTokens, calls: row.calls }]),
+    );
     // 角色分层（审查 P1 整改）：角色契约约定账单由 OWNER/ADMIN 管理——
     // 低角色可见余额与聚合摘要（业务自知所需），事件级任务映射/供应商模型明细
     // 与台账备注（可含对公转账尾号等付款信息）仅管理员可见。
