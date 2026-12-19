@@ -489,6 +489,12 @@ function BuilderView({
               }}
             />
           ) : null}
+          {/* FE-10：空价目表时带价入口不能整个消失——留引导入口，否则用户无从得知「价格只能手输」是因价目表未建。 */}
+          {quote.term !== 'SERVICE' && catalog.length === 0 && canWrite ? (
+            <Button size="small" type="dashed" onClick={() => navigate(quotationUrl(companyId, '', { view: 'catalog' }))}>
+              先维护基础价目表，报价即可一键带价
+            </Button>
+          ) : null}
           {selectedCustomer?.exercise ? (
             <Button size="small" loading={exampleBusy} onClick={() => void loadExample()}>
               载入演练算例
