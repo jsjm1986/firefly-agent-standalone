@@ -53,7 +53,7 @@ firefly-agent/
 
 ### 4.1 平台运营后台（跨租户账号管理）
 
-- `/platform-admin` 独立路由 + `/api/v1/platform/*` 端点组；名册闸 `PLATFORM_OPERATOR_EMAILS`（空名册=整体关闭），与单价簿闸同一语义。`/me` 与 `/workspace/companies` 投影 `platformOperator` 供前端露出入口（纯呈现提示，闸本体在服务端）。
+- **`/admin` 独立控制台**（旧路径 `/platform-admin` 兼容分流）+ `/api/v1/platform/*` 端点组；名册闸 `PLATFORM_OPERATOR_EMAILS`（空名册=整体关闭），与单价簿闸同一语义。控制台在业务登录闸**之前**按路径分流（main.tsx）：不进 WorkspaceScope、不加载企业上下文——自己的登录闸（共用 /auth/login 与 token SSO，登后 `/me.platformOperator` 核验）、深色外壳与工作台视觉区隔、登出回台登录页而非业务登录页。业务工作台不再露出任何入口。
 - 数据纪律：只暴露元数据与计数（成员/企业数/余额/消耗/最后活跃），**业务内容（邮件/对话明文）按设计永不进平台后台**。
 - 生命周期：`tenants.status`/`users.status` ACTIVE/DISABLED（迁移 20261270）。停用租户=全租户登录拒绝（403 ACCOUNT_DISABLED）+已签发 JWT 吊销+托管恢复轮与社媒守护停发（在飞轮次自然完结）；停用成员=单体同语义且不影响同租户他人。变更全部落 audit_events（`platform.tenant_disabled` 等）。
 - **吊销机制**：JWT 本无状态（12h），authenticate 热路径内做账号状态复核——30s 进程内缓存摊薄成本，最坏吊销延迟 30s；停用/恢复操作端调 `invalidateAccountStatusCache` 即刻生效（单实例语义，多实例部署需换共享失效通道）。登录成功打点 `auth_identities.last_login_at` 供「最后活跃」呈现。

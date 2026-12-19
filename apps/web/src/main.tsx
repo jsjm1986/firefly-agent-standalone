@@ -5,6 +5,7 @@
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
+import { AdminConsole } from './admin/AdminConsole';
 import { clearToken, getToken, setUnauthorizedHandler } from './api/client';
 import { clearSessionUser } from './auth/session';
 import { LoginPage } from './auth/LoginPage';
@@ -29,7 +30,17 @@ function readInvitation(): string | null {
   return new URLSearchParams(window.location.hash.slice(1)).get('invite') || null;
 }
 
+function isConsolePath(): boolean {
+  // 平台运营控制台独立入口：/admin 为正典路径，/platform-admin 为旧路径兼容——
+  // 同在业务登录闸之前分流，不进入工作台世界。
+  const pathname = window.location.pathname;
+  return (
+    pathname === '/admin' || pathname.startsWith('/admin/') || pathname === '/platform-admin' || pathname.startsWith('/platform-admin/')
+  );
+}
+
 function Root() {
+  const [consoleMode] = useState(isConsolePath);
   const [token, setToken] = useState<string | null>(() => getToken());
   const [invitation, setInvitation] = useState(readInvitation);
 
@@ -54,6 +65,10 @@ function Root() {
     window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
     setInvitation(null);
   };
+
+  if (consoleMode) {
+    return <AdminConsole />;
+  }
 
   if (!token || invitation) {
     return (

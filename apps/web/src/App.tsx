@@ -11,6 +11,7 @@ import { App as AntdApp, ConfigProvider } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import { Component, Suspense, lazy, type ComponentType, type ErrorInfo, type ReactNode } from 'react';
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom';
+import { theme } from './theme';
 import { WorkspaceScope } from './WorkspaceScope';
 import { ConversationPage } from './conversation/ConversationPage';
 
@@ -58,7 +59,6 @@ const IntegrationsPage = lazyWithRecovery(() =>
   import('./pages/IntegrationsPage').then((module) => ({ default: module.IntegrationsPage })),
 );
 const SettingsPage = lazyWithRecovery(() => import('./pages/SettingsPage').then((module) => ({ default: module.SettingsPage })));
-const PlatformAdminPage = lazyWithRecovery(() => import('./pages/PlatformAdminPage'));
 const LibraryPage = lazyWithRecovery(() => import('./pages/LibraryPage').then((module) => ({ default: module.LibraryPage })));
 const EmailSettingsPage = lazyWithRecovery(() =>
   import('./pages/EmailSettingsPage').then((module) => ({ default: module.EmailSettingsPage })),
@@ -124,51 +124,6 @@ function RoutedBoundary({ children }: { children: ReactNode }) {
   const location = useLocation();
   return <RouteErrorBoundary resetKey={location.pathname + location.search}>{children}</RouteErrorBoundary>;
 }
-
-// 新工作台按交接原型统一专业编辑器色板。
-const theme = {
-  token: {
-    colorPrimary: '#165DFF',
-    colorInfo: '#315f91',
-    colorSuccess: '#33704e',
-    colorWarning: '#96621c',
-    colorError: '#a64436',
-    colorText: '#0F172A',
-    colorTextSecondary: '#3d434c',
-    colorBorder: '#E5E7EB',
-    colorBorderSecondary: '#F1F5F9',
-    colorBgLayout: '#F6F8FB',
-    colorBgContainer: '#FFFFFF',
-    borderRadius: 6,
-    fontFamily: 'var(--firefly-font)',
-    fontSize: 14,
-    controlHeight: 34,
-  },
-  components: {
-    Layout: {
-      headerBg: '#FFFFFF',
-      siderBg: '#22262e',
-    },
-    Table: {
-      headerBg: '#F6F8FB',
-      rowHoverBg: '#EFF4FF',
-      borderColor: '#F1F5F9',
-    },
-    Tabs: {
-      itemSelectedColor: '#165DFF',
-      inkBarColor: '#165DFF',
-    },
-    Button: {
-      borderRadius: 6,
-    },
-    Input: {
-      borderRadius: 6,
-    },
-    Card: {
-      borderRadius: 6,
-    },
-  },
-} as const;
 
 function RouteLoading() {
   return (
@@ -243,8 +198,6 @@ export default function App({ onLogout }: { onLogout: () => void }) {
                     <Route path="content" element={<ContentPage />} />
                     <Route path="assessment" element={<TradeAssessmentPage />} />
                     <Route path="settings" element={<SettingsPage />} />
-                    {/* /platform-admin 平台运营后台：跨租户账号管理，名册外 403。 */}
-                    <Route path="platform-admin" element={<PlatformAdminPage />} />
                     {/* /quotation 已并入 /trade 频道：构建器与版本详情统一在单证频道内打开。 */}
                     <Route path="quotation" element={<QuotationRedirect />} />
                     <Route path="quotation/:id" element={<QuotationRedirect />} />
