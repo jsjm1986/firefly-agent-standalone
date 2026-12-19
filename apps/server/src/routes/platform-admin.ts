@@ -13,7 +13,9 @@ import { z } from 'zod';
 import { AppError } from '@firefly/shared';
 import { authenticate, invalidateAccountStatusCache } from '../auth/index.js';
 import type { Repository } from '../db/types.js';
+import { hashPassword } from '@firefly/domain';
 import type { ServerEnv } from '../env.js';
+import type { MeteringStore } from '../model/metering.js';
 
 export function assertPlatformOperator(env: ServerEnv, email: string): void {
   const operators = env.PLATFORM_OPERATOR_EMAILS.split(',')
@@ -24,8 +26,18 @@ export function assertPlatformOperator(env: ServerEnv, email: string): void {
   }
 }
 
-export async function registerPlatformAdminRoutes(app: FastifyInstance, deps: { env: ServerEnv; repository: Repository }): Promise<void> {
-  const { env, repository } = deps;
+const provisionSchema = z.object({
+  tenantName: z.string().trim().min(2).max(100),
+  displayName: z.string().trim().min(1).max(60),
+  email: z.string().trim().email('邮箱格式不正确'),
+  password: z.string().min(10, '密码至少 10 位').max(128),
+});
+
+export async function registerPlatformAdminRoutes(
+  app: FastifyInstance,
+  deps: { env: ServerEnv; repository: Repository; metering?: MeteringStore },
+): Promise<void> {
+  const { env, repository, metering } = deps;
   const gate = async (request: Parameters<typeof authenticate>[0], reply: Parameters<typeof authenticate>[1]) => {
     await authenticate(request, reply);
     assertPlatformOperator(env, request.user.email);
@@ -95,6 +107,101 @@ export async function registerPlatformAdminRoutes(app: FastifyInstance, deps: { 
     await repository.platformDeleteTenant(tenantId);
     for (const member of detail.members) invalidateAccountStatusCache(member.id);
     return { ok: true, deleted: true };
+  });
+
+  app.get('/api/v1/platform/users', { preHandler: gate }, async (request) => {
+    const { search } = z.object({ search: z.string().trim().max(200).optional() }).parse(request.query);
+    return { users: await repository.platformListUsers(search) };
+  });
+
+  app.post('/api/v1/platform/tenants', { preHandler: gate }, async (request, reply) => {
+    const body = provisionSchema.parse(request.body);
+    // 运营开户与自助注册同链同种子额度——不同之处在于不经 SELF_REGISTRATION_ENABLED 闸：
+    // 名册操作员的开户权不受公开注册开关影响（关停公开注册后仍可人工开户，这正是 SaaS 运营常态）。
+    const isConflict = (error: unknown) =>
+      error instanceof Error && (error.message === 'AUTH_EMAIL_EXISTS' || (error as { code?: string }).code === '23505');
+    try {
+      const created = await repository.registerTenantOwner({
+        workspace: { seedWorkspace: true },
+        tenantName: body.tenantName,
+        displayName: body.displayName,
+        email: body.email.toLowerCase(),
+        passwordHash: await hashPassword(body.password),
+      });
+      const seedCents = env.NEW_TENANT_CREDIT_CENTS;
+      if (seedCents > 0 && metering) {
+        await metering
+          .adjustBalance(
+            created.tenant.id,
+            seedCents,
+            'ADJUSTMENT',
+            '新租户启用额度（$' + (seedCents / 100).toFixed(2) + '）',
+            undefined,
+            'tenant-seed:' + created.tenant.id,
+          )
+          .catch(() => undefined);
+      }
+      await repository.appendAudit(request.user, {
+        action: 'platform.tenant_provisioned',
+        entityType: 'tenant',
+        entityId: created.tenant.id,
+        after: { tenantName: body.tenantName, ownerEmail: body.email.toLowerCase(), seedCents },
+      });
+      return reply.code(201).send({ ok: true, tenantId: created.tenant.id, ownerUserId: created.member.id });
+    } catch (error) {
+      if (isConflict(error)) throw new AppError(409, 'EMAIL_ALREADY_REGISTERED', '该邮箱已注册');
+      throw error;
+    }
+  });
+
+  app.post('/api/v1/platform/users/:userId/password', { preHandler: gate }, async (request) => {
+    const { userId } = z.object({ userId: z.string().uuid() }).parse(request.params);
+    const body = z.object({ password: z.string().min(10, '密码至少 10 位').max(128) }).parse(request.body);
+    const account = await repository.getAuthAccountStatus(userId);
+    if (!account) throw new AppError(404, 'USER_NOT_FOUND', '用户不存在');
+    await repository.platformSetUserPassword(userId, await hashPassword(body.password));
+    // 审计只记事实不记密码——散列也不进审计流
+    await repository.appendAudit(request.user, {
+      action: 'platform.password_reset',
+      entityType: 'user',
+      entityId: userId,
+      after: { tenantId: account.tenantId },
+    });
+    return { ok: true };
+  });
+
+  app.delete('/api/v1/platform/users/:userId', { preHandler: gate }, async (request) => {
+    const { userId } = z.object({ userId: z.string().uuid() }).parse(request.params);
+    const body = z.object({ confirmEmail: z.string().trim().min(1) }).parse(request.body ?? {});
+    const account = await repository.getAuthAccountStatus(userId);
+    if (!account) throw new AppError(404, 'USER_NOT_FOUND', '用户不存在');
+    // 防线一：禁删自己——操作员删自己等于当场销毁自己的审判席
+    if (userId === request.user.userId) {
+      throw new AppError(400, 'SELF_DELETE_FORBIDDEN', '不可删除自己的账号');
+    }
+    // 防线二：末位 ACTIVE OWNER 不可删——租户将成无头账户；应走租户级停用/删除
+    const detail = await repository.platformGetTenantDetail(account.tenantId);
+    if (detail) {
+      const target = detail.members.find((m) => m.id === userId);
+      // 输入核验先于业务规则：确认串是操作意图认证，错了就根本不该进入规则评估
+      if (body.confirmEmail.toLowerCase() !== (target?.email ?? '').toLowerCase()) {
+        throw new AppError(400, 'CONFIRM_EMAIL_MISMATCH', '确认邮箱与账号不一致，删除未执行');
+      }
+      const activeOwners = detail.members.filter((m) => m.role === 'OWNER' && m.status === 'ACTIVE');
+      if (target?.role === 'OWNER' && target.status === 'ACTIVE' && activeOwners.length <= 1) {
+        throw new AppError(409, 'SOLE_OWNER', '该账号是租户唯一在用负责人——请改用租户级停用或删除');
+      }
+      await repository.platformDeleteUser(userId);
+      invalidateAccountStatusCache(userId);
+      await repository.appendAudit(request.user, {
+        action: 'platform.user_deleted',
+        entityType: 'user',
+        entityId: userId,
+        after: { email: target?.email ?? null, tenantId: account.tenantId, tenantName: detail.tenant.name },
+      });
+      return { ok: true, deleted: true };
+    }
+    throw new AppError(404, 'USER_NOT_FOUND', '用户不存在');
   });
 
   app.post('/api/v1/platform/users/:userId/status', { preHandler: gate }, async (request) => {

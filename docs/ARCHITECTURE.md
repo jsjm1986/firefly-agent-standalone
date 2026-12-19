@@ -57,6 +57,7 @@ firefly-agent/
 - 数据纪律：只暴露元数据与计数（成员/企业数/余额/消耗/最后活跃），**业务内容（邮件/对话明文）按设计永不进平台后台**。
 - 生命周期：`tenants.status`/`users.status` ACTIVE/DISABLED（迁移 20261270）。停用租户=全租户登录拒绝（403 ACCOUNT_DISABLED）+已签发 JWT 吊销+托管恢复轮与社媒守护停发（在飞轮次自然完结）；停用成员=单体同语义且不影响同租户他人。变更全部落 audit_events（`platform.tenant_disabled` 等）。
 - **吊销机制**：JWT 本无状态（12h），authenticate 热路径内做账号状态复核——30s 进程内缓存摊薄成本，最坏吊销延迟 30s；停用/恢复操作端调 `invalidateAccountStatusCache` 即刻生效（单实例语义，多实例部署需换共享失效通道）。登录成功打点 `auth_identities.last_login_at` 供「最后活跃」呈现。
+- **SaaS 账号管理面**：`GET /platform/users` 扁平跨租户账号清单（邮箱/姓名模糊搜索，上限 500）；`POST /platform/tenants` 运营开户——与自助注册同链同种子额度但不受 SELF_REGISTRATION_ENABLED 闸约束（关停公开注册后仍可人工开户）；`POST /platform/users/:id/password` 重置密码（审计只记事实，密码与散列均不落痕；已签发令牌到期前仍有效——立即逐出须先停用）；`DELETE /platform/users/:id` 删除账号，三防线按序：确认邮箱逐字核验（输入核验先于业务规则）→禁删自己→末位 ACTIVE OWNER 拒删（SOLE_OWNER，租户防无头——应走租户级处置）。
 - **硬删除**（DELETE /platform/tenants/:id，不可逆）：三道前置防线按序把守——禁删本租户（SELF_DELETE_FORBIDDEN，操作员须在他租户之外存续）→ 须先停用（TENANT_MUST_BE_DISABLED，停用即删除观察期）→ 键名确认（confirmName 须与租户全名逐字一致）。删除范围：48 张 FK CASCADE 表随 `DELETE FROM tenants` 级联，另显式清理 10 张无 FK 孤儿表（metering_events/tenant_balances/balance_transactions/trade_documents/quotation_versions/quotation_audit/workspace_business_records/harness_*_index）。**审计先行且落在操作员自己的租户流**（目标租户的 audit_events 随级联销毁——写进目标流等于没写），快照租户名/成员数/企业数/余额供事后查证。
 
 ## 5. packages/shared —— 类型契约

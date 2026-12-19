@@ -557,6 +557,52 @@ export class PostgresRepository implements Repository {
     }
   }
 
+  async platformListUsers(search?: string): Promise<import('./types.js').PlatformUserRow[]> {
+    const pattern = search?.trim() ? '%' + search.trim().toLowerCase() + '%' : null;
+    const result = await this.pool.query(
+      `SELECT u.id, u.email, u.display_name, u.role, u.status, u.tenant_id, u.created_at,
+              t.name AS tenant_name, t.status AS tenant_status,
+              (SELECT max(ai.last_login_at) FROM auth_identities ai WHERE ai.user_id=u.id) AS last_login_at
+       FROM users u JOIN tenants t ON t.id = u.tenant_id
+       ${pattern ? 'WHERE lower(u.email) LIKE $1 OR lower(u.display_name) LIKE $1' : ''}
+       ORDER BY u.created_at DESC LIMIT 500`,
+      pattern ? [pattern] : [],
+    );
+    return result.rows.map((row) => ({
+      id: String(row.id),
+      email: String(row.email),
+      displayName: String(row.display_name),
+      role: row.role as import('./types.js').PlatformUserRow['role'],
+      status: String(row.status),
+      tenantId: String(row.tenant_id),
+      tenantName: String(row.tenant_name),
+      tenantStatus: String(row.tenant_status),
+      createdAt: iso(row.created_at),
+      lastLoginAt: row.last_login_at ? iso(row.last_login_at) : null,
+    }));
+  }
+
+  async platformSetUserPassword(userId: string, passwordHash: string): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('UPDATE users SET password_hash=$2 WHERE id=$1', [userId, passwordHash]);
+      await client.query('UPDATE auth_identities SET password_hash=$2 WHERE user_id=$1', [userId, passwordHash]);
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async platformDeleteUser(userId: string): Promise<void> {
+    // auth_identities 对 users 是 FK CASCADE——单行删除带走身份行；
+    // 审计/消息等 Soft reference 不阻塞（历史事实本就该存活）。
+    await this.pool.query('DELETE FROM users WHERE id=$1', [userId]);
+  }
+
   async getAuthAccountStatus(userId: string): Promise<{ userStatus: string; tenantId: string; tenantStatus: string } | null> {
     const result = await this.pool.query(
       'SELECT u.status AS user_status, u.tenant_id, t.status AS tenant_status FROM users u JOIN tenants t ON t.id=u.tenant_id WHERE u.id=$1',

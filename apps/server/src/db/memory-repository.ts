@@ -379,6 +379,44 @@ export class MemoryRepository implements Repository {
     this.tenants.delete(tenantId);
   }
 
+  async platformListUsers(search?: string): Promise<import('./types.js').PlatformUserRow[]> {
+    const needle = search?.trim().toLowerCase() ?? '';
+    return [...this.members.values()]
+      .filter((m) => !needle || m.email.toLowerCase().includes(needle) || m.displayName.toLowerCase().includes(needle))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, 500)
+      .map((m) => {
+        const tenant = this.tenants.get(m.tenantId);
+        return {
+          id: m.id,
+          email: m.email,
+          displayName: m.displayName,
+          role: m.role,
+          status: m.status,
+          tenantId: m.tenantId,
+          tenantName: tenant?.name ?? '(已删租户)',
+          tenantStatus: tenant?.status ?? 'ACTIVE',
+          createdAt: m.createdAt,
+          lastLoginAt: this.lastLogins.get(m.id) ?? null,
+        };
+      });
+  }
+
+  async platformSetUserPassword(userId: string, passwordHash: string): Promise<void> {
+    // 内存模型 members 不持密码（散列只在 identities——与 PG users.password_hash
+    // 双写语义等效：登录核验走的是 identities）。
+    for (const [email, identity] of this.identities.entries()) {
+      if (identity.userId === userId) this.identities.set(email, { ...identity, passwordHash });
+    }
+  }
+
+  async platformDeleteUser(userId: string): Promise<void> {
+    this.members.delete(userId);
+    for (const [email, identity] of this.identities.entries()) {
+      if (identity.userId === userId) this.identities.delete(email);
+    }
+  }
+
   async getAuthAccountStatus(userId: string): Promise<{ userStatus: string; tenantId: string; tenantStatus: string } | null> {
     const member = this.members.get(userId);
     if (!member) return null;

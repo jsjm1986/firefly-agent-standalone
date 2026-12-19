@@ -41,6 +41,19 @@ type TenantDetail = {
   usageByCapability: Array<{ capability: string; totalTokens: number; costCents: number }>;
 };
 
+type UserRow = {
+  id: string;
+  email: string;
+  displayName: string;
+  role: string;
+  status: string;
+  tenantId: string;
+  tenantName: string;
+  tenantStatus: string;
+  createdAt: string;
+  lastLoginAt: string | null;
+};
+
 const cents = (v: number) => '$' + (v / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const time = (v: string | null) => (v ? formatFullTime(v) : '—');
 
@@ -58,6 +71,14 @@ export default function PlatformAdminPage() {
   const [deleteTarget, setDeleteTarget] = useState<TenantDetail | null>(null);
   const [deleteConfirm, setDeleteConfirm] = useState('');
   const [deleteBusy, setDeleteBusy] = useState(false);
+  const [view, setView] = useState<'tenants' | 'users'>('tenants');
+  const [users, setUsers] = useState<UserRow[]>([]);
+  const [usersBusy, setUsersBusy] = useState(false);
+  const [userSearch, setUserSearch] = useState('');
+  const [provisionOpen, setProvisionOpen] = useState(false);
+  const [resetTarget, setResetTarget] = useState<UserRow | null>(null);
+  const [userDeleteTarget, setUserDeleteTarget] = useState<UserRow | null>(null);
+  const [userDeleteConfirm, setUserDeleteConfirm] = useState('');
 
   const load = useCallback(async () => {
     try {
@@ -123,6 +144,55 @@ export default function PlatformAdminPage() {
     }
   };
 
+  const loadUsers = useCallback(
+    async (search?: string) => {
+      setUsersBusy(true);
+      try {
+        const query = search?.trim() ? '?search=' + encodeURIComponent(search.trim()) : '';
+        const data = await apiRequest<{ users: UserRow[] }>('/platform/users' + query);
+        setUsers(data.users);
+      } catch (cause) {
+        message.error(cause instanceof Error ? cause.message : '账号清单加载失败');
+      } finally {
+        setUsersBusy(false);
+      }
+    },
+    [message],
+  );
+
+  useEffect(() => {
+    if (view === 'users') void loadUsers(userSearch);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view]);
+
+  const flipUserRow = async (user: UserRow, next: 'ACTIVE' | 'DISABLED') => {
+    try {
+      await apiRequest('/platform/users/' + user.id + '/status', { method: 'POST', body: { status: next } });
+      message.success(next === 'DISABLED' ? '账号已停用' : '账号已恢复');
+      void loadUsers(userSearch);
+      void load();
+    } catch (cause) {
+      message.error(cause instanceof Error ? cause.message : '操作失败');
+    }
+  };
+
+  const deleteUser = async () => {
+    if (!userDeleteTarget) return;
+    try {
+      await apiRequest('/platform/users/' + userDeleteTarget.id, {
+        method: 'DELETE',
+        body: { confirmEmail: userDeleteConfirm.trim() },
+      });
+      message.success('账号已删除，审计快照留存');
+      setUserDeleteTarget(null);
+      setUserDeleteConfirm('');
+      void loadUsers(userSearch);
+      void load();
+    } catch (cause) {
+      message.error(cause instanceof Error ? cause.message : '删除失败');
+    }
+  };
+
   const deleteTenant = async () => {
     if (!deleteTarget) return;
     setDeleteBusy(true);
@@ -179,68 +249,177 @@ export default function PlatformAdminPage() {
           <h1>平台运营后台</h1>
           <p className="pa-sub">跨租户账号管理 · 仅元数据与计数，业务内容按设计不进本台</p>
         </div>
-        <span className="pa-count num">{rows.length} 个租户</span>
+        <div className="pa-actions">
+          <div className="pa-view-switch" role="tablist">
+            <button
+              role="tab"
+              aria-selected={view === 'tenants'}
+              className={view === 'tenants' ? 'on' : ''}
+              onClick={() => setView('tenants')}
+            >
+              租户 <span className="num">{rows.length}</span>
+            </button>
+            <button role="tab" aria-selected={view === 'users'} className={view === 'users' ? 'on' : ''} onClick={() => setView('users')}>
+              账号
+            </button>
+          </div>
+          <button className="btn-primary text-[12.5px] py-1.5 px-3" onClick={() => setProvisionOpen(true)}>
+            新增开户
+          </button>
+        </div>
       </header>
 
-      <div className="rg-table-wrap" role="region" aria-label="租户清单">
-        <table className="rg-table">
-          <thead>
-            <tr>
-              <th>租户</th>
-              <th>状态</th>
-              <th className="num">成员</th>
-              <th className="num">企业</th>
-              <th className="num">余额</th>
-              <th className="num">累计消耗</th>
-              <th>最后活跃</th>
-              <th>注册时间</th>
-              <th className="text-right">操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row) => (
-              <tr key={row.id}>
-                <td>
-                  <button className="buyer-link font-semibold text-left" onClick={() => void openDetail(row.id)}>
-                    {row.name}
-                  </button>
-                  <div className="text-[11.5px] text-slate-400 num">{row.slug}</div>
-                </td>
-                <td>
-                  <StatusTag status={row.status} />
-                  {row.statusNote ? (
-                    <div className="text-[11px] text-slate-400 mt-0.5 max-w-[160px] truncate" title={row.statusNote}>
-                      {row.statusNote}
-                    </div>
-                  ) : null}
-                </td>
-                <td className="num">{row.userCount}</td>
-                <td className="num">{row.companyCount}</td>
-                <td className="num">{cents(row.balanceCents)}</td>
-                <td className="num">{cents(row.spentCents)}</td>
-                <td className="num text-[12px]">{time(row.lastActiveAt)}</td>
-                <td className="num text-[12px]">{time(row.createdAt)}</td>
-                <td className="text-right whitespace-nowrap">
-                  <div className="flex justify-end gap-1.5">
-                    <button className="btn-outline text-[12px] py-1 px-2.5" onClick={() => void openDetail(row.id)}>
-                      详情
-                    </button>
-                    {row.status === 'ACTIVE' ? (
-                      <button className="btn-outline text-[12px] py-1 px-2.5 text-red-600" onClick={() => flipTenant(row, 'DISABLED')}>
-                        停用
-                      </button>
-                    ) : (
-                      <button className="btn-primary text-[12px] py-1 px-2.5" onClick={() => flipTenant(row, 'ACTIVE')}>
-                        恢复
-                      </button>
-                    )}
-                  </div>
-                </td>
+      {view === 'users' ? (
+        <section>
+          <div className="flex items-center gap-2 mb-3">
+            <Input.Search
+              placeholder="按邮箱或姓名搜索账号"
+              style={{ maxWidth: 320 }}
+              allowClear
+              onSearch={(value) => void loadUsers(value)}
+              onChange={(e) => setUserSearch(e.target.value)}
+            />
+            <span className="text-[12px] text-slate-400">{usersBusy ? '加载中…' : users.length + ' 个账号'}</span>
+          </div>
+          <div className="rg-table-wrap" role="region" aria-label="账号清单">
+            <table className="rg-table">
+              <thead>
+                <tr>
+                  <th>账号</th>
+                  <th>所属租户</th>
+                  <th>角色</th>
+                  <th>状态</th>
+                  <th>最后登录</th>
+                  <th>注册时间</th>
+                  <th className="text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {users.map((user) => (
+                  <tr key={user.id}>
+                    <td className="max-w-[220px]">
+                      <div className="font-semibold">{user.displayName}</div>
+                      <div className="text-[11.5px] text-slate-400 break-all">{user.email}</div>
+                    </td>
+                    <td>
+                      <span className="text-[13px]">{user.tenantName}</span>
+                      {user.tenantStatus !== 'ACTIVE' ? <span className="tag tag-red ml-1.5">租户已停</span> : null}
+                    </td>
+                    <td>{ROLE_ZH[user.role] ?? user.role}</td>
+                    <td>
+                      <StatusTag status={user.status} />
+                    </td>
+                    <td className="num text-[12px]">{time(user.lastLoginAt)}</td>
+                    <td className="num text-[12px]">{time(user.createdAt)}</td>
+                    <td className="text-right whitespace-nowrap">
+                      <div className="flex justify-end gap-1.5">
+                        {user.status === 'ACTIVE' ? (
+                          <button
+                            className="btn-outline text-[12px] py-1 px-2 text-red-600"
+                            onClick={() => void flipUserRow(user, 'DISABLED')}
+                          >
+                            停用
+                          </button>
+                        ) : (
+                          <button className="btn-outline text-[12px] py-1 px-2" onClick={() => void flipUserRow(user, 'ACTIVE')}>
+                            恢复
+                          </button>
+                        )}
+                        <button
+                          className="btn-outline text-[12px] py-1 px-2"
+                          onClick={() => {
+                            setResetTarget(user);
+                          }}
+                        >
+                          重置密码
+                        </button>
+                        <button
+                          className="btn-outline text-[12px] py-1 px-2 text-red-600"
+                          onClick={() => {
+                            setUserDeleteTarget(user);
+                            setUserDeleteConfirm('');
+                          }}
+                        >
+                          删除
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+                {!usersBusy && users.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="text-center text-slate-400 py-8">
+                      无匹配账号
+                    </td>
+                  </tr>
+                ) : null}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : null}
+
+      {view === 'tenants' ? (
+        <div className="rg-table-wrap" role="region" aria-label="租户清单">
+          <table className="rg-table">
+            <thead>
+              <tr>
+                <th>租户</th>
+                <th>状态</th>
+                <th className="num">成员</th>
+                <th className="num">企业</th>
+                <th className="num">余额</th>
+                <th className="num">累计消耗</th>
+                <th>最后活跃</th>
+                <th>注册时间</th>
+                <th className="text-right">操作</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr key={row.id}>
+                  <td>
+                    <button className="buyer-link font-semibold text-left" onClick={() => void openDetail(row.id)}>
+                      {row.name}
+                    </button>
+                    <div className="text-[11.5px] text-slate-400 num">{row.slug}</div>
+                  </td>
+                  <td>
+                    <StatusTag status={row.status} />
+                    {row.statusNote ? (
+                      <div className="text-[11px] text-slate-400 mt-0.5 max-w-[160px] truncate" title={row.statusNote}>
+                        {row.statusNote}
+                      </div>
+                    ) : null}
+                  </td>
+                  <td className="num">{row.userCount}</td>
+                  <td className="num">{row.companyCount}</td>
+                  <td className="num">{cents(row.balanceCents)}</td>
+                  <td className="num">{cents(row.spentCents)}</td>
+                  <td className="num text-[12px]">{time(row.lastActiveAt)}</td>
+                  <td className="num text-[12px]">{time(row.createdAt)}</td>
+                  <td className="text-right whitespace-nowrap">
+                    <div className="flex justify-end gap-1.5">
+                      <button className="btn-outline text-[12px] py-1 px-2.5" onClick={() => void openDetail(row.id)}>
+                        详情
+                      </button>
+                      {row.status === 'ACTIVE' ? (
+                        <button className="btn-outline text-[12px] py-1 px-2.5 text-red-600" onClick={() => flipTenant(row, 'DISABLED')}>
+                          停用
+                        </button>
+                      ) : (
+                        <button className="btn-primary text-[12px] py-1 px-2.5" onClick={() => flipTenant(row, 'ACTIVE')}>
+                          恢复
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
 
       <Drawer
         open={Boolean(detail) || detailBusy}
@@ -427,6 +606,164 @@ export default function PlatformAdminPage() {
           />
         </div>
       </Modal>
+
+      <ProvisionModal
+        open={provisionOpen}
+        onClose={() => setProvisionOpen(false)}
+        onDone={() => {
+          setProvisionOpen(false);
+          void load();
+          void loadUsers(userSearch);
+        }}
+      />
+
+      {resetTarget ? <ResetPasswordModal user={resetTarget} onClose={() => setResetTarget(null)} /> : null}
+
+      <Modal
+        open={Boolean(userDeleteTarget)}
+        title={userDeleteTarget ? '删除账号 ' + userDeleteTarget.email : ''}
+        onCancel={() => {
+          setUserDeleteTarget(null);
+          setUserDeleteConfirm('');
+        }}
+        onOk={() => void deleteUser()}
+        okText="永久删除"
+        okButtonProps={{
+          danger: true,
+          disabled: !userDeleteTarget || userDeleteConfirm.trim().toLowerCase() !== userDeleteTarget.email.toLowerCase(),
+        }}
+        cancelText="取消"
+      >
+        <div className="space-y-2.5 pt-1">
+          <p className="text-[13px] text-slate-600 leading-relaxed">
+            删除后该账号立即无法登录，<b className="text-red-600">不可恢复</b>
+            。其历史业务痕迹（审计/消息）保留于所属租户。若该账号是租户唯一在用负责人，服务端将拒绝——请改用租户级停用或删除。
+          </p>
+          <p className="text-[13px] text-slate-600">
+            输入账号邮箱 <b className="select-all">{userDeleteTarget?.email}</b> 确认：
+          </p>
+          <Input value={userDeleteConfirm} onChange={(e) => setUserDeleteConfirm(e.target.value)} placeholder={userDeleteTarget?.email} />
+        </div>
+      </Modal>
     </div>
+  );
+}
+
+function ProvisionModal({ open, onClose, onDone }: { open: boolean; onClose: () => void; onDone: () => void }) {
+  const { message } = App.useApp();
+  const [tenantName, setTenantName] = useState('');
+  const [displayName, setDisplayName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setTenantName('');
+      setDisplayName('');
+      setEmail('');
+      setPassword('');
+    }
+  }, [open]);
+
+  const submit = async () => {
+    if (!tenantName.trim() || !displayName.trim() || !email.trim() || !password) {
+      message.error('请填全四项');
+      return;
+    }
+    setBusy(true);
+    try {
+      await apiRequest('/platform/tenants', {
+        method: 'POST',
+        body: { tenantName: tenantName.trim(), displayName: displayName.trim(), email: email.trim(), password },
+      });
+      message.success('开户成功：租户已建立，负责人账号可立即登录，种子额度已入账');
+      onDone();
+    } catch (cause) {
+      message.error(cause instanceof Error ? cause.message : '开户失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      title="新增开户（租户 + 负责人账号）"
+      onCancel={() => !busy && onClose()}
+      onOk={() => void submit()}
+      okText="创建账号"
+      okButtonProps={{ loading: busy }}
+      cancelText="取消"
+    >
+      <div className="space-y-2.5 pt-1">
+        <p className="text-[12.5px] text-slate-500 leading-relaxed">
+          与自助注册同链：自动建立企业工作区并入种子额度，不受公开注册开关影响。创建后请将初始密码安全传达给客户。
+        </p>
+        <label className="block text-[12.5px] font-semibold">
+          租户/企业名
+          <Input
+            className="mt-1"
+            value={tenantName}
+            onChange={(e) => setTenantName(e.target.value)}
+            placeholder="例如：苏州某某机械有限公司"
+          />
+        </label>
+        <label className="block text-[12.5px] font-semibold">
+          负责人姓名
+          <Input className="mt-1" value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder="例如：王工" />
+        </label>
+        <label className="block text-[12.5px] font-semibold">
+          登录邮箱
+          <Input className="mt-1" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="owner@example.com" />
+        </label>
+        <label className="block text-[12.5px] font-semibold">
+          初始密码（至少 10 位）
+          <Input.Password className="mt-1" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="创建后可随时重置" />
+        </label>
+      </div>
+    </Modal>
+  );
+}
+
+function ResetPasswordModal({ user, onClose }: { user: UserRow; onClose: () => void }) {
+  const { message } = App.useApp();
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const submit = async () => {
+    if (password.length < 10) {
+      message.error('密码至少 10 位');
+      return;
+    }
+    setBusy(true);
+    try {
+      await apiRequest('/platform/users/' + user.id + '/password', { method: 'POST', body: { password } });
+      message.success('密码已重置，新密码即时生效');
+      onClose();
+    } catch (cause) {
+      message.error(cause instanceof Error ? cause.message : '重置失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      open
+      title={'重置密码 · ' + user.email}
+      onCancel={() => !busy && onClose()}
+      onOk={() => void submit()}
+      okText="确认重置"
+      okButtonProps={{ loading: busy, disabled: password.length < 10 }}
+      cancelText="取消"
+    >
+      <div className="space-y-2.5 pt-1">
+        <p className="text-[12.5px] text-slate-500 leading-relaxed">
+          重置即时生效，审计只记录操作事实（密码与散列均不落痕）。注意：已签发的会话令牌在到期前仍有效——若需立即逐出，请先停用该账号。
+        </p>
+        <Input.Password value={password} onChange={(e) => setPassword(e.target.value)} placeholder="新密码（至少 10 位）" autoFocus />
+      </div>
+    </Modal>
   );
 }

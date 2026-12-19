@@ -1050,7 +1050,7 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
   await registerOperationRoutes(app, { env, repository });
   await registerTaskRoutes(app, { workflowRunner, repository });
   await registerSocialRoutes(app, { env, repository, ...(options.fetchFn ? { fetcher: options.fetchFn as never } : {}) });
-  await registerPlatformAdminRoutes(app, { env, repository });
+  await registerPlatformAdminRoutes(app, { env, repository, ...(meteringStore ? { metering: meteringStore } : {}) });
   await registerSystemHealthRoutes(app, {
     env,
     repository,

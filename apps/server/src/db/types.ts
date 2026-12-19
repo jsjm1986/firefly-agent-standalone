@@ -69,6 +69,20 @@ export type PlatformTenantDetail = {
   usageByCapability: Array<{ capability: string; totalTokens: number; costCents: number }>;
 };
 
+/** 平台运营后台的扁平账号行——跨租户，仅元数据。 */
+export type PlatformUserRow = {
+  id: string;
+  email: string;
+  displayName: string;
+  role: Role;
+  status: string;
+  tenantId: string;
+  tenantName: string;
+  tenantStatus: string;
+  createdAt: string;
+  lastLoginAt: string | null;
+};
+
 export type TenantMember = {
   id: string;
   tenantId: string;
@@ -1456,6 +1470,15 @@ export interface Repository {
    * （须先停用/禁删本租户/键名确认）与审计（写进操作员租户流，不随目标销毁）。
    */
   platformDeleteTenant(tenantId: string): Promise<void>;
+  /** 扁平跨租户账号清单（SaaS 运营视角）：按邮箱/姓名模糊搜索，上限 500 行。 */
+  platformListUsers(search?: string): Promise<PlatformUserRow[]>;
+  /** 运营重置密码：同步 users 与 auth_identities 两行散列。 */
+  platformSetUserPassword(userId: string, passwordHash: string): Promise<void>;
+  /**
+   * 删除单个账号（users 行，auth_identities 随 FK CASCADE）。
+   * 调用方负责防线（禁删自己/末位 ACTIVE OWNER 不可删）。
+   */
+  platformDeleteUser(userId: string): Promise<void>;
   /** 认证热路径：一次取回用户+租户状态（吊销判定）。用户不存在时返回 null。 */
   getAuthAccountStatus(userId: string): Promise<{ userStatus: string; tenantId: string; tenantStatus: string } | null>;
   /** 登录成功打点（失败静默——绝不因打点阻塞登录）。 */

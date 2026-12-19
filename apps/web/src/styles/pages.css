@@ -4682,3 +4682,42 @@
   min-height: 0;
   overflow-y: auto;
 }
+
+/* 平台运营后台视图切换 */
+.pa-view-switch {
+  display: flex;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.pa-view-switch button {
+  border: none;
+  background: #fff;
+  padding: 6px 14px;
+  font-size: 12.5px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.pa-view-switch button + button {
+  border-left: 1px solid var(--line);
+}
+.pa-view-switch button.on {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+.pa-view-switch button .num {
+  font-size: 11px;
+  opacity: 0.7;
+  margin-left: 2px;
+}
+
+.pa-actions {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
