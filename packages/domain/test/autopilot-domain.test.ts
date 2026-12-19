@@ -19,21 +19,25 @@ describe('全自动外贸托管领域纯逻辑（时区 / 预热 / 熔断 / 意�
     expect(isBuyerWorkHours('US', new Date(nextUs))).toBe(true);
   });
 
-  it('新邮箱 4 周渐进预热上限按周爬坡且不超过用户配置上限', () => {
-    expect(effectiveDailySendCap({ dailySendCap: 80, warmupEnabled: true, warmupStartDate: '2026-12-01' }, '2026-12-03')).toBe(10);
-    expect(effectiveDailySendCap({ dailySendCap: 80, warmupEnabled: true, warmupStartDate: '2026-12-01' }, '2026-12-10')).toBe(25);
-    expect(effectiveDailySendCap({ dailySendCap: 80, warmupEnabled: true, warmupStartDate: '2026-12-01' }, '2026-12-18')).toBe(50);
-    expect(effectiveDailySendCap({ dailySendCap: 80, warmupEnabled: true, warmupStartDate: '2026-12-01' }, '2026-12-25')).toBe(80);
-    expect(effectiveDailySendCap({ dailySendCap: 8, warmupEnabled: true, warmupStartDate: '2026-12-01' }, '2026-12-02')).toBe(8);
+  it('新邮箱 14 天渐进预热上限按段爬坡且不超过用户配置上限（文档 4.3 定版 5/15/30）', () => {
+    expect(effectiveDailySendCap({ dailySendCap: 80, warmupEnabled: true, warmupStartDate: '2026-12-01' }, '2026-12-03')).toBe(5);
+    expect(effectiveDailySendCap({ dailySendCap: 80, warmupEnabled: true, warmupStartDate: '2026-12-01' }, '2026-12-07')).toBe(15);
+    expect(effectiveDailySendCap({ dailySendCap: 80, warmupEnabled: true, warmupStartDate: '2026-12-01' }, '2026-12-12')).toBe(30);
+    expect(effectiveDailySendCap({ dailySendCap: 80, warmupEnabled: true, warmupStartDate: '2026-12-01' }, '2026-12-15')).toBe(80);
+    expect(effectiveDailySendCap({ dailySendCap: 4, warmupEnabled: true, warmupStartDate: '2026-12-01' }, '2026-12-02')).toBe(4);
     expect(effectiveDailySendCap({ dailySendCap: 80, warmupEnabled: false, warmupStartDate: '2026-12-01' }, '2026-12-02')).toBe(80);
   });
 
-  it('硬退信率熔断：样本不足 10 封不误熔断，达阈值立即熔断', () => {
+  it('硬退信率熔断：样本不足 10 封不误熔断，达阈值立即熔断（滚动 50 封 3% 预警 / 5% 停发）', () => {
     expect(evaluateBounceCircuit(5, 2, 8).tripped).toBe(false);
     const tripped = evaluateBounceCircuit(20, 2, 8);
     expect(tripped.tripped).toBe(true);
     expect(tripped.bounceRatePct).toBe(10);
     expect(tripped.reason).toContain('自动熔断');
+    // 预警带：20 封 1 退 = 5% 停发；需 3%-5% 区间——50 封 2 退 = 4% 仅预警
+    const warn = evaluateBounceCircuit(50, 2, 8);
+    expect(warn.tripped).toBe(false);
+    expect(warn.warning).toBe(true);
   });
 
   it('多语种来信意图精准分流：退信 / 退订 / 休假+返工日 / 转介联系人 / RFQ / 目录索取', () => {

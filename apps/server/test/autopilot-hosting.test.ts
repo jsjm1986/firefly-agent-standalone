@@ -1598,7 +1598,7 @@ describe('全自动 B2B 外贸托管闭环（SMTP/IMAP、批示包、序列、�
     const usedSenders = new Set(sentMails.map((m) => m.from));
     expect(usedSenders).toEqual(new Set(['export1@anbo.test', 'export2@anbo.test', 'export3@anbo.test']));
     expect(pacingDelaysMs).toHaveLength(2);
-    expect(pacingDelaysMs.every((ms) => ms >= 60_000 && ms <= 90_000)).toBe(true);
+    expect(pacingDelaysMs.every((ms) => ms >= 45_000 && ms <= 210_000)).toBe(true);
     for (const mail of sentMails) {
       expect(mail.body).toMatch(/reply "stop"|退订/i);
     }

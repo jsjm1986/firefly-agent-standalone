@@ -289,7 +289,7 @@ export function AutopilotBar({
             <button
               type="button"
               className="rg-btn rg-btn-sm rg-btn-primary"
-              onClick={() => onPrompt('帮我开启自动托管，采用半自动人工批示模式，每天最多发 20 封', true)}
+              onClick={() => onPrompt('帮我开启自动托管，采用 L1 草稿待审', true)}
             >
               对话开启托管
             </button>

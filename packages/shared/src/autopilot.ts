@@ -55,14 +55,14 @@ export const autopilotPolicySchema = z.object({
   respectBuyerWorkHours: z.boolean().default(true),
   /** 每日发信上限（配合新箱渐进预热取两者较小值）。 */
   dailySendCap: z.number().int().min(1).max(300).default(30),
-  /** 是否开启新邮箱 4 周渐进预热（10 → 25 → 50 → 满额）。 */
+  /** 是否开启新邮箱 14 天渐进预热（5 → 15 → 30 → 满额，文档 4.3 定版）。 */
   warmupEnabled: z.boolean().default(true),
   /** 预热起始日期 YYYY-MM-DD（空则从首次保存当日算起）。 */
   warmupStartDate: z
     .string()
     .regex(/^\d{4}-\d{2}-\d{2}$/)
     .optional(),
-  /** 硬退信率熔断阈值（百分比 2..30，默认 8%）。 */
+  /** 硬退信停发阈值收紧项（百分比 2..30，默认 8%）——滚动 50 封窗口内退信率达 min(此值, 5%) 停发该箱，3% 即预警（文档 4.3 双层定版）；配置更严值生效，更宽值不放宽 5% 上限。 */
   bounceCircuitThresholdPct: z.number().min(2).max(30).default(8),
   /** 每日商业找人/验邮上限。 */
   dailyEnrichCap: z.number().int().min(0).max(200).default(20),
@@ -74,7 +74,7 @@ export const autopilotPolicySchema = z.object({
   sequenceOffsetsDays: z.array(z.number().int().min(1).max(60)).min(1).max(5).default([4, 6, 11]),
   /** 无个人直邮时是否允许降级联系官网采购/业务通用邮箱（如 purchasing@/sales@）。 */
   allowRoleEmailFallback: z.boolean().default(true),
-  /** 连续外发最小安全间隔（秒，防邮局判定群发封号；测试环境自动跳过）。 */
+  /** 连续外发间隔开关（0=禁用 pacing；>0 时按文档 4.3 定版 45–210 秒均匀随机，此值不再作为基数）。 */
   minSendIntervalSec: z.number().int().min(0).max(900).default(90),
   /** 发送正式报价后自动开启 D+3/D+7/D+14 温和跟进序列。 */
   autoFollowUpPostQuote: z.boolean().default(true),
@@ -241,6 +241,8 @@ export type SmtpMailboxView = {
   recentBounceCount: number;
   circuitOpen: boolean;
   circuitReason: string | null;
+  /** 滚动窗口退信率 3%-5% 预警带文案（不停发）。 */
+  circuitWarnReason?: string | null;
 };
 
 export const smtpSenderPoolItemSchema = z.object({

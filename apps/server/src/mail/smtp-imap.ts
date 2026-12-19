@@ -24,7 +24,14 @@ import {
   type SmtpMailboxView,
   type SmtpSenderPoolView,
 } from '@firefly/shared';
-import { classifyInboundIntent, effectiveDailySendCap, evaluateBounceCircuit } from '@firefly/domain';
+import {
+  HOURLY_DOMAIN_CAP,
+  HOURLY_MAILBOX_CAP,
+  classifyInboundIntent,
+  effectiveDailySendCap,
+  evaluateBounceCircuit,
+  hourlyUsage,
+} from '@firefly/domain';
 import type { Repository } from '../db/types.js';
 import type { ServerEnv } from '../env.js';
 import { businessDate, businessZone } from '../routes/trade-orders.js';
@@ -124,6 +131,11 @@ type StoredSmtpMailbox = {
   recentBounceCount: number;
   circuitOpen: boolean;
   circuitReason: string | null;
+  /** 退信率处于 3%-5% 预警带时记录预警文案（不停发，仅提示名单质量）。 */
+  circuitWarnReason?: string | null;
+  /** 逐封发信明细环形缓冲（容量 50，滚动窗口熔断与每小时限量的数据源）。
+      域名为收件域；bounced 由退信处理回标；含退信原因摘要。 */
+  recentSends?: Array<{ id: string; to: string; domain: string; at: string; bounced?: boolean; bounceReason?: string }>;
   unmatchedSenders?: Array<{ address: string; count: number }>;
   unmatchedMessages?: StoredUnmatchedImapMessage[];
   revision: number;
@@ -156,6 +168,8 @@ type StoredPoolSender = {
   recentBounceCount: number;
   circuitOpen: boolean;
   circuitReason: string | null;
+  circuitWarnReason?: string | null;
+  recentSends?: Array<{ id: string; to: string; domain: string; at: string; bounced?: boolean; bounceReason?: string }>;
 };
 
 function cipherKey(env: ServerEnv): Buffer {
@@ -759,6 +773,7 @@ export function toPublicSmtpMailbox(stored: StoredSmtpMailbox | null, today?: st
       recentBounceCount: 0,
       circuitOpen: false,
       circuitReason: null,
+      circuitWarnReason: null,
     };
   }
   const sentToday = today && stored.sentDate === today ? stored.sentToday : 0;
@@ -861,7 +876,30 @@ export async function testSmtpMailbox(
   p: Principal,
   companyId: string,
   transport: SmtpTransport = defaultSmtpTransport,
-): Promise<{ ok: boolean; detail: string; mailbox: SmtpMailboxView }> {
+  inline?: { smtpHost: string; smtpPort: number; smtpSecure: boolean; smtpUser: string; smtpPassword: string },
+): Promise<{ ok: boolean; detail: string; mailbox: SmtpMailboxView | null; inlineTested?: boolean }> {
+  // 填入即测（BE-05 对称性修复）：body 携带完整连接参数时直接测未保存配置——
+  // 不读库、不落库、不改状态，用户不必先保存才能验证密码是否正确。
+  if (inline) {
+    try {
+      await transport.verify({
+        host: inline.smtpHost,
+        port: inline.smtpPort,
+        secure: inline.smtpSecure,
+        user: inline.smtpUser,
+        password: inline.smtpPassword,
+      });
+      return {
+        ok: true,
+        detail: `SMTP 连通验证通过（${inline.smtpHost}:${inline.smtpPort}，未保存配置直测）`,
+        mailbox: null,
+        inlineTested: true,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new AppError(502, 'SMTP_VERIFY_FAILED', `SMTP 连接测试失败：${msg}`);
+    }
+  }
   const stored = await loadStoredSmtpMailbox(repo, p, companyId);
   if (!stored) throw new AppError(404, 'SMTP_NOT_CONFIGURED', '尚未配置通用 SMTP/IMAP 企业邮箱');
   const password = decryptSecret(env, stored.encryptedSmtpPassword);
@@ -933,6 +971,7 @@ export async function sendViaSmtpMailbox(args: {
         smtpSecure: boolean;
         smtpUser: string;
         encryptedSmtpPassword: string;
+        recentSends: Array<{ id: string; to: string; domain: string; at: string; bounced?: boolean }>;
       }
     | {
         kind: 'pool';
@@ -949,6 +988,7 @@ export async function sendViaSmtpMailbox(args: {
         smtpSecure: boolean;
         smtpUser: string;
         encryptedSmtpPassword: string;
+        recentSends: Array<{ id: string; to: string; domain: string; at: string; bounced?: boolean }>;
       };
 
   const candidates: Candidate[] = [
@@ -966,6 +1006,7 @@ export async function sendViaSmtpMailbox(args: {
       smtpSecure: stored.smtpSecure,
       smtpUser: stored.smtpUser,
       encryptedSmtpPassword: stored.encryptedSmtpPassword,
+      recentSends: stored.recentSends ?? [],
     },
     ...poolItems
       .map((item, idx) => ({ item, idx }))
@@ -986,13 +1027,38 @@ export async function sendViaSmtpMailbox(args: {
           smtpSecure: item.smtpSecure,
           smtpUser: item.smtpUser,
           encryptedSmtpPassword: item.encryptedSmtpPassword,
+          recentSends: item.recentSends ?? [],
         }),
       ),
   ];
 
-  const nonCircuit = candidates.filter((c) => !c.circuitOpen);
-  if (nonCircuit.length === 0) {
+  const nonCircuit0 = candidates.filter((c) => !c.circuitOpen);
+  if (nonCircuit0.length === 0) {
     throw new AppError(409, 'MAIL_CIRCUIT_OPEN', stored.circuitReason || '发信健康熔断已触发，请先核查退信并重置熔断后再发信');
+  }
+
+  // 文档 4.3 双维限量：单箱每小时 ≤12 封（按逐封明细滚动一小时窗口）；
+  // 同域每小时 ≤2 封（跨全部发件箱汇总——同一收件域无论从哪箱发出都计入）。
+  const nowForHourly = new Date();
+  const nonCircuit = nonCircuit0.filter((c) => hourlyUsage(c.recentSends, nowForHourly).mailboxCount < HOURLY_MAILBOX_CAP);
+  if (nonCircuit.length === 0) {
+    throw new AppError(
+      429,
+      'HOURLY_SEND_CAP_REACHED',
+      `全部发件箱均已达每小时 ${HOURLY_MAILBOX_CAP} 封限量（文档 4.3 反封号保护），请稍后再试`,
+    );
+  }
+  const recipientDomain = args.to.split('@')[1]?.trim().toLowerCase() ?? '';
+  if (recipientDomain) {
+    const allSends = [...(stored.recentSends ?? []), ...poolItems.flatMap((it) => it.recentSends ?? [])];
+    const domainCount = hourlyUsage(allSends, nowForHourly).domainCounts.get(recipientDomain) ?? 0;
+    if (domainCount >= HOURLY_DOMAIN_CAP) {
+      throw new AppError(
+        429,
+        'DOMAIN_HOURLY_CAP_REACHED',
+        `收件域 ${recipientDomain} 一小时内已发 ${domainCount} 封（上限 ${HOURLY_DOMAIN_CAP} 封/小时，文档 4.3 反垃圾保护）——该域暂缓，下一小时窗口自动恢复`,
+      );
+    }
   }
 
   const totalSentBefore = candidates.reduce((sum, c) => sum + c.sentToday, 0);
@@ -1049,6 +1115,12 @@ export async function sendViaSmtpMailbox(args: {
         sentDate: today,
         sentToday: prevSentToday + 1,
         recentSentCount: freshPrimary.recentSentCount + 1,
+        recentSends: appendRecentSend(freshPrimary.recentSends, {
+          id: result.messageId,
+          to: args.to,
+          domain: args.to.split('@')[1]?.trim().toLowerCase() ?? '',
+          at: new Date().toISOString(),
+        }),
         revision: freshPrimary.revision + 1,
       };
       await repo.updateWorkspaceRecord(principal, companyId, RECORD_KIND, RECORD_KEY, updated as unknown as Record<string, unknown>);
@@ -1063,6 +1135,12 @@ export async function sendViaSmtpMailbox(args: {
             sentDate: today,
             sentToday: (item.sentDate === today ? item.sentToday : 0) + 1,
             recentSentCount: item.recentSentCount + 1,
+            recentSends: appendRecentSend(item.recentSends, {
+              id: result.messageId,
+              to: args.to,
+              domain: args.to.split('@')[1]?.trim().toLowerCase() ?? '',
+              at: new Date().toISOString(),
+            }),
           }
         : item,
     );
@@ -1076,6 +1154,47 @@ export async function sendViaSmtpMailbox(args: {
   return { messageId: result.messageId, from: chosen.senderEmail, sentToday: updatedTotal, effectiveCap };
 }
 
+/** 逐封明细环形缓冲容量（文档 4.3 滚动 50 封窗口）。 */
+const RECENT_SENDS_CAP = 50;
+
+type RecentSendEntry = { id: string; to: string; domain: string; at: string; bounced?: boolean; bounceReason?: string };
+
+function appendRecentSend(list: RecentSendEntry[] | undefined, entry: RecentSendEntry): RecentSendEntry[] {
+  const next = [...(list ?? []), entry];
+  return next.length > RECENT_SENDS_CAP ? next.slice(next.length - RECENT_SENDS_CAP) : next;
+}
+
+/** 滚动窗口熔断输入：窗口发信量/退信量——窗口即最近 50 封逐封明细。 */
+function rollingCounts(
+  list: RecentSendEntry[] | undefined,
+  fallbackSent: number,
+  fallbackBounce: number,
+): { sent: number; bounced: number } {
+  if (!list || list.length === 0) {
+    // 窗口数据尚未积累期的兼容：退化为历史累计口径（仅存在于升级前既有数据）。
+    return { sent: fallbackSent, bounced: fallbackBounce };
+  }
+  return { sent: list.length, bounced: list.filter((e) => e.bounced).length };
+}
+
+/** 退信回标：按收件人匹配窗口内最近一封未退信记录，标注退信与原因。返回是否命中。 */
+function markRecentBounce(
+  list: RecentSendEntry[] | undefined,
+  recipient: string,
+  reason: string,
+): { list: RecentSendEntry[]; hit: boolean } {
+  const items = [...(list ?? [])];
+  const target = recipient.trim().toLowerCase();
+  for (let i = items.length - 1; i >= 0; i--) {
+    const entry = items[i]!;
+    if (!entry.bounced && entry.to.trim().toLowerCase() === target) {
+      items[i] = { ...entry, bounced: true, bounceReason: reason.slice(0, 200) };
+      return { list: items, hit: true };
+    }
+  }
+  return { list: items, hit: false };
+}
+
 /** 记录一次硬退信并评估是否触发域名保护熔断（兼容主发件箱与多发件箱轮询池）。 */
 export async function recordMailboxBounce(
   repo: Repository,
@@ -1083,25 +1202,35 @@ export async function recordMailboxBounce(
   companyId: string,
   thresholdPct: number,
   senderEmail?: string,
-): Promise<{ tripped: boolean; bounceRatePct: number; reason?: string }> {
+  recipientEmail?: string,
+  bounceReason?: string,
+): Promise<{ tripped: boolean; warning: boolean; bounceRatePct: number; reason?: string; warnReason?: string }> {
   return repo.atomic(p, 'smtp-counter:' + companyId, async () => {
     const stored = await loadStoredSmtpMailbox(repo, p, companyId);
-    if (!stored) return { tripped: false, bounceRatePct: 0 };
+    if (!stored) return { tripped: false, warning: false, bounceRatePct: 0 };
     const pool = await loadStoredSenderPool(repo, p, companyId);
     const normalizedSender = senderEmail?.trim().toLowerCase();
     const poolIdx = normalizedSender ? pool.findIndex((it) => it.senderEmail.toLowerCase() === normalizedSender) : -1;
+    const reasonText = bounceReason ?? '硬退信';
 
     if (poolIdx >= 0) {
       const target = pool[poolIdx]!;
+      // 逐封明细回标：退信与原始外发按收件人关联，滚动窗口从此反映真实退信分布。
+      const marked = recipientEmail
+        ? markRecentBounce(target.recentSends, recipientEmail, reasonText)
+        : { list: target.recentSends ?? [], hit: false };
       const nextItemBounces = target.recentBounceCount + 1;
-      const itemCheck = evaluateBounceCircuit(target.recentSentCount, nextItemBounces, thresholdPct);
+      const windowed = rollingCounts(marked.list, target.recentSentCount, nextItemBounces);
+      const itemCheck = evaluateBounceCircuit(windowed.sent, windowed.bounced, thresholdPct);
       const nextPool = pool.map((it, i) =>
         i === poolIdx
           ? {
               ...it,
               recentBounceCount: nextItemBounces,
+              ...(recipientEmail ? { recentSends: marked.list } : {}),
               circuitOpen: it.circuitOpen || itemCheck.tripped,
               circuitReason: itemCheck.tripped ? (itemCheck.reason ?? it.circuitReason) : it.circuitReason,
+              circuitWarnReason: itemCheck.warning && !itemCheck.tripped ? (itemCheck.warnReason ?? null) : null,
             }
           : it,
       );
@@ -1122,19 +1251,21 @@ export async function recordMailboxBounce(
       return itemCheck;
     }
 
-    // 归入主发件箱，并结合轮询池总发信/总退信口径评估（避免多箱轮询分摊后单箱样本 < 10 漏检高退信率）
+    // 归入主发件箱：退信回标逐封明细，滚动 50 封窗口评估（3% 预警 / 5% 停发该箱）。
+    const marked = recipientEmail
+      ? markRecentBounce(stored.recentSends, recipientEmail, reasonText)
+      : { list: stored.recentSends ?? [], hit: false };
     const nextBounces = stored.recentBounceCount + 1;
-    const primaryCheck = evaluateBounceCircuit(stored.recentSentCount, nextBounces, thresholdPct);
-    const aggSent = stored.recentSentCount + pool.reduce((sum, it) => sum + it.recentSentCount, 0);
-    const aggBounces = nextBounces + pool.reduce((sum, it) => sum + it.recentBounceCount, 0);
-    const aggCheck = evaluateBounceCircuit(aggSent, aggBounces, thresholdPct);
-    const check = primaryCheck.tripped ? primaryCheck : aggCheck;
+    const windowed = rollingCounts(marked.list, stored.recentSentCount, nextBounces);
+    const check = evaluateBounceCircuit(windowed.sent, windowed.bounced, thresholdPct);
 
     const updated: StoredSmtpMailbox = {
       ...stored,
       recentBounceCount: nextBounces,
+      ...(recipientEmail ? { recentSends: marked.list } : {}),
       circuitOpen: stored.circuitOpen || check.tripped,
       circuitReason: check.tripped ? (check.reason ?? stored.circuitReason) : stored.circuitReason,
+      circuitWarnReason: check.warning && !check.tripped ? (check.warnReason ?? null) : null,
       revision: stored.revision + 1,
     };
     await repo.updateWorkspaceRecord(p, companyId, RECORD_KIND, RECORD_KEY, updated as unknown as Record<string, unknown>);
@@ -1144,8 +1275,8 @@ export async function recordMailboxBounce(
         entityType: 'company',
         entityId: companyId,
         after: {
-          recentSentCount: aggSent,
-          recentBounceCount: aggBounces,
+          recentSentCount: windowed.sent,
+          recentBounceCount: windowed.bounced,
           bounceRatePct: check.bounceRatePct,
         },
       });
@@ -1809,6 +1940,8 @@ export type UnifiedMailStats = {
   recentBounceCount: number;
   circuitOpen: boolean;
   circuitReason: string | null;
+  circuitWarnReason?: string | null;
+  recentSends?: Array<{ id: string; to: string; domain: string; at: string; bounced?: boolean; bounceReason?: string }>;
 };
 
 const STATS_KIND = RECORD_KIND;
@@ -1829,7 +1962,13 @@ export async function loadUnifiedMailStats(repo: Repository, p: Principal, compa
 }
 
 /** 统一记录所有通道（含 Zoho）发信量，用于仪表盘统计与跨通道日上限护栏。 */
-export async function recordUnifiedMailSend(repo: Repository, p: Principal, companyId: string, today: string): Promise<UnifiedMailStats> {
+export async function recordUnifiedMailSend(
+  repo: Repository,
+  p: Principal,
+  companyId: string,
+  today: string,
+  sendDetail?: { messageId: string; to: string },
+): Promise<UnifiedMailStats> {
   const prev = await loadUnifiedMailStats(repo, p, companyId, today);
   const next: UnifiedMailStats = {
     sentToday: prev.sentToday + 1,
@@ -1838,6 +1977,16 @@ export async function recordUnifiedMailSend(repo: Repository, p: Principal, comp
     recentBounceCount: prev.recentBounceCount,
     circuitOpen: prev.circuitOpen,
     circuitReason: prev.circuitReason,
+    ...(sendDetail
+      ? {
+          recentSends: appendRecentSend(prev.recentSends, {
+            id: sendDetail.messageId,
+            to: sendDetail.to,
+            domain: sendDetail.to.split('@')[1]?.trim().toLowerCase() ?? '',
+            at: new Date().toISOString(),
+          }),
+        }
+      : {}),
   };
   await repo.updateWorkspaceRecord(p, companyId, STATS_KIND, STATS_KEY, next as unknown as Record<string, unknown>);
   return next;
@@ -1851,21 +2000,30 @@ export async function recordUnifiedMailBounce(
   thresholdPct: number,
   today: string,
   senderEmail?: string,
-): Promise<{ tripped: boolean; bounceRatePct: number; reason?: string }> {
+  recipientEmail?: string,
+  bounceReason?: string,
+): Promise<{ tripped: boolean; warning: boolean; bounceRatePct: number; reason?: string; warnReason?: string }> {
   // 与 resolveMailTransport / getAutopilotDashboard 保持同一通道优先级：Zoho 已连接时退信计入 unifiedStats，否则若 SMTP 启用则计入 SMTP 主邮箱/轮询池
   const zoho = await repo.getEmailConnection(p, companyId).catch(() => null);
   const smtp = await loadStoredSmtpMailbox(repo, p, companyId);
   if (zoho?.status !== 'CONNECTED' && smtp?.enabled && smtp.status !== 'DISABLED') {
-    return recordMailboxBounce(repo, p, companyId, thresholdPct, senderEmail);
+    return recordMailboxBounce(repo, p, companyId, thresholdPct, senderEmail, recipientEmail, bounceReason);
   }
   const prev = await loadUnifiedMailStats(repo, p, companyId, today);
+  const reasonText = bounceReason ?? '硬退信';
+  const marked = recipientEmail
+    ? markRecentBounce(prev.recentSends, recipientEmail, reasonText)
+    : { list: prev.recentSends ?? [], hit: false };
   const nextBounces = prev.recentBounceCount + 1;
-  const check = evaluateBounceCircuit(prev.recentSentCount, nextBounces, thresholdPct);
+  const windowed = rollingCounts(marked.list, prev.recentSentCount, nextBounces);
+  const check = evaluateBounceCircuit(windowed.sent, windowed.bounced, thresholdPct);
   const next: UnifiedMailStats = {
     ...prev,
     recentBounceCount: nextBounces,
+    ...(recipientEmail ? { recentSends: marked.list } : {}),
     circuitOpen: prev.circuitOpen || check.tripped,
     circuitReason: check.tripped ? (check.reason ?? prev.circuitReason) : prev.circuitReason,
+    circuitWarnReason: check.warning && !check.tripped ? (check.warnReason ?? null) : null,
   };
   await repo.updateWorkspaceRecord(p, companyId, STATS_KIND, STATS_KEY, next as unknown as Record<string, unknown>);
   if (check.tripped) {

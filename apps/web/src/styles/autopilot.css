@@ -1407,3 +1407,11 @@
   background: #d4380d !important;
   color: #fff !important;
 }
+
+.hs-circuit-warn {
+  border-color: #faad14 !important;
+  background: #fffbe6 !important;
+}
+.hs-circuit-warn span {
+  color: #ad6800 !important;
+}

@@ -576,7 +576,28 @@ export async function registerAutopilotRoutes(app: FastifyInstance, context: Aut
   app.post('/api/v1/companies/:companyId/smtp-mailbox/test', { preHandler: admin }, async (request) => {
     const { companyId } = companyParams.parse(request.params);
     await requireCompany(request.user, companyId);
-    return testSmtpMailbox(repo, env, request.user, companyId, context.smtpTransport ?? defaultSmtpTransport);
+    // 填入即测：body 携带完整连接参数时直测未保存配置（密码不落库）；空 body 回退测已存配置。
+    const inlineBody = z
+      .object({
+        smtpHost: z.string().trim().min(1),
+        smtpPort: z.number().int().min(1).max(65535),
+        smtpSecure: z.boolean().default(true),
+        smtpUser: z.string().trim().min(1),
+        smtpPassword: z.string().min(1),
+      })
+      .partial()
+      .parse(request.body ?? {});
+    const inline =
+      inlineBody.smtpHost && inlineBody.smtpUser && inlineBody.smtpPassword
+        ? {
+            smtpHost: inlineBody.smtpHost,
+            smtpPort: inlineBody.smtpPort ?? 465,
+            smtpSecure: inlineBody.smtpSecure ?? true,
+            smtpUser: inlineBody.smtpUser,
+            smtpPassword: inlineBody.smtpPassword,
+          }
+        : undefined;
+    return testSmtpMailbox(repo, env, request.user, companyId, context.smtpTransport ?? defaultSmtpTransport, inline);
   });
 
   app.post('/api/v1/companies/:companyId/smtp-mailbox/sync', { preHandler: write }, async (request) => {

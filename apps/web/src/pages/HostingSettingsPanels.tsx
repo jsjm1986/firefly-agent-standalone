@@ -495,7 +495,7 @@ export function AutopilotPolicyTab({ companyId, isAdmin }: { companyId: string; 
         <div className="hs-block-head">
           <div>
             <h2>发信风控与域名信誉护栏</h2>
-            <p>控制每日外发节奏、新邮箱 4 周渐进预热及硬退信率自动熔断，防止进入海外垃圾箱。</p>
+            <p>控制每日外发节奏、新邮箱 14 天渐进预热（5→15→30→满额）及滚动 50 封退信双层熔断（3% 预警 / 5% 停发），防止进入海外垃圾箱。</p>
           </div>
         </div>
         <div className="hs-form-grid">
@@ -1113,11 +1113,23 @@ export function UnifiedMailTab({ companyId, isAdmin }: { companyId: string; isAd
   const testSmtp = async () => {
     setBusy('test');
     try {
-      const res = await apiRequest<{ detail: string; mailbox: SmtpMailboxView }>(
+      // 填入即测（BE-05）：表单已填主机+账号+密码时直测未保存配置——不必先保存再验证，
+      // 密码错误的试错循环不再污染已存配置状态；未填齐则回退测已存配置。
+      const canInlineTest = Boolean(form.smtpHost.trim() && form.smtpUser.trim() && form.smtpPassword);
+      const body = canInlineTest
+        ? {
+            smtpHost: form.smtpHost.trim(),
+            smtpPort: form.smtpPort,
+            smtpSecure: form.smtpSecure,
+            smtpUser: form.smtpUser.trim(),
+            smtpPassword: form.smtpPassword,
+          }
+        : {};
+      const res = await apiRequest<{ detail: string; mailbox: SmtpMailboxView | null; inlineTested?: boolean }>(
         `/companies/${encodeURIComponent(companyId)}/smtp-mailbox/test`,
-        { method: 'POST', body: {} },
+        { method: 'POST', body },
       );
-      setView(res.mailbox);
+      if (res.mailbox) setView(res.mailbox);
       message.success(res.detail);
     } catch (err) {
       message.error(err instanceof Error ? err.message : '连接测试失败');
@@ -1269,6 +1281,11 @@ export function UnifiedMailTab({ companyId, isAdmin }: { companyId: string; isAd
           {currentPresetTip ? <p className="hs-presets-tip">{currentPresetTip}</p> : null}
         </div>
 
+        {!view?.circuitOpen && view?.circuitWarnReason ? (
+          <div className="hs-circuit-banner hs-circuit-warn">
+            <span>{view.circuitWarnReason}</span>
+          </div>
+        ) : null}
         {view?.circuitOpen ? (
           <div className="hs-alert-circuit">
             <span>{view.circuitReason || '发信健康熔断已触发，系统已暂停外发。'}</span>
@@ -1399,7 +1416,7 @@ export function UnifiedMailTab({ companyId, isAdmin }: { companyId: string; isAd
             ) : null}
             {view?.configured && isAdmin ? (
               <button type="button" className="rg-btn" disabled={busy !== null} onClick={() => void testSmtp()}>
-                {busy === 'test' ? '测试中…' : '测试 SMTP 连通'}
+                {busy === 'test' ? '测试中…' : form.smtpHost && form.smtpPassword ? '填入即测 SMTP 连通' : '测试已存 SMTP 连通'}
               </button>
             ) : null}
             {view?.configured && view.imapHost ? (

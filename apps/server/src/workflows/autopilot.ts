@@ -44,6 +44,7 @@ import {
   type BuyerWebsiteReader,
   type DeepSeekWebTools,
   type ModelGateway,
+  randomSendIntervalSec,
 } from '@firefly/domain';
 import type { Pool } from 'pg';
 import type { ChatProvider, HarnessStore } from '@firefly/harness';
@@ -339,13 +340,14 @@ async function saveSequence(repo: Repository, p: Principal, companyId: string, s
 async function paceBeforeNextSend(deps: AutopilotDeps, policy: AutopilotPolicy, sentInBatch: number): Promise<void> {
   if (sentInBatch <= 0 || policy.minSendIntervalSec <= 0) return;
   if (!deps.pauseBetweenSends && deps.env.NODE_ENV === 'test') return;
-  const jitterFactor = 1 + Math.random() * 0.5;
-  const delayMs = Math.round(policy.minSendIntervalSec * jitterFactor * 1000);
+  // 文档 4.3 定版：发送间隔 45–210 秒均匀随机（防邮局判定群发封号）。
+  // minSendIntervalSec 仅保留「0=禁用 pacing」的开关语义，不再作为基数参与计算。
+  const delayMs = randomSendIntervalSec() * 1000;
   if (deps.pauseBetweenSends) {
     await deps.pauseBetweenSends(delayMs);
     return;
   }
-  await new Promise((resolve) => setTimeout(resolve, Math.min(delayMs, 180_000)));
+  await new Promise((resolve) => setTimeout(resolve, Math.min(delayMs, 210_000)));
 }
 
 /** 发出正式报价单后，自动结案该买家遗留的待批示询盘草稿并解冻 openDrafts，避免阻塞后续报价跟进序列。 */
@@ -1092,7 +1094,20 @@ async function runAutopilotCycleInner(
     const existingSeq = seqMap.get(customer.id);
 
     if (intent.intent === 'HARD_BOUNCE') {
-      const bounceRes = await recordUnifiedMailBounce(repo, p, companyId, policy.bounceCircuitThresholdPct, today);
+      // 退信回标收件人：DSN 进入我方信箱，被退信的原始收件人即该客户的邮件渠道地址——
+      // 逐封明细回标依赖此关联， rolling 窗口才能反映真实退信分布。
+      const customerChannels = await repo.listCustomerChannels(p, customer.id).catch(() => []);
+      const bounceChannel = customerChannels.find((c) => c.type === 'EMAIL');
+      const bounceRes = await recordUnifiedMailBounce(
+        repo,
+        p,
+        companyId,
+        policy.bounceCircuitThresholdPct,
+        today,
+        undefined,
+        bounceChannel?.address,
+        intent.reason,
+      );
       if (existingSeq && ['ACTIVE', 'PAUSED'].includes(existingSeq.status)) {
         await retireFollowups(repo, p, companyId, customer.id);
         const stoppedSeq: OutreachSequenceRecord = {

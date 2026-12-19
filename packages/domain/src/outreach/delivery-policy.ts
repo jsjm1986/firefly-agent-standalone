@@ -3,8 +3,8 @@
  *
  * 全部规则确定性执行，不依赖模型猜测：
  * - 买家当地时间工作时段（周一至周五 09:00-17:00）；
- * - 新邮箱 4 周渐进预热上限（10 → 25 → 50 → 满额）；
- * - 硬退信率自动熔断（样本 >= 10 且退信率 >= 阈值）；
+ * - 新邮箱 14 天渐进预热上限（5 → 15 → 30 → 满额，文档 4.3 定版）；
+ * - 硬退信率滚动 50 封双层熔断（3% 预警、5% 停发该箱，样本 >=10）；
  * - 多语种来信意图路由（退订 / 硬退信 / 休假自动回复+返工日提取 / 转介联系人提取 / 询价RFQ / 要目录）；
  * - 基于基础价目表 + BigInt Trade.evaluate 的确定性报价预填预览。
  */
@@ -112,8 +112,9 @@ export function nextBuyerWorkSlot(countryCode?: string, now = new Date()): strin
 }
 
 /**
- * 新邮箱 4 周渐进预热上限计算：
- * 第 1 周 10 封/天，第 2 周 25 封/天，第 3 周 50 封/天，第 4 周起采用用户配置 dailySendCap。
+ * 新邮箱 14 天渐进预热上限（文档 4.3 定版：5 → 15 → 30 → 全额）：
+ * 第 1-5 天 5 封/天，第 6-10 天 15 封/天，第 11-14 天 30 封/天，第 15 天起采用用户配置 dailySendCap。
+ * 分段按 14 天三等分取整（5/5/4），起始日期缺失或异常按最保守 5 封处理。
  */
 export function effectiveDailySendCap(
   policy: Pick<AutopilotPolicy, 'dailySendCap' | 'warmupEnabled' | 'warmupStartDate'>,
@@ -123,34 +124,81 @@ export function effectiveDailySendCap(
   if (!policy.warmupEnabled) return configured;
   const start = policy.warmupStartDate ? Date.parse(policy.warmupStartDate + 'T00:00:00Z') : NaN;
   const today = Date.parse(todayIso.slice(0, 10) + 'T00:00:00Z');
-  if (!Number.isFinite(start) || !Number.isFinite(today)) return Math.min(10, configured);
+  if (!Number.isFinite(start) || !Number.isFinite(today)) return Math.min(5, configured);
   const days = Math.max(0, Math.floor((today - start) / 86_400_000));
-  if (days < 7) return Math.min(10, configured);
-  if (days < 14) return Math.min(25, configured);
-  if (days < 21) return Math.min(50, configured);
+  if (days < 5) return Math.min(5, configured);
+  if (days < 10) return Math.min(15, configured);
+  if (days < 14) return Math.min(30, configured);
   return configured;
 }
 
-/** 硬退信率熔断评估：至少发出 10 封才触发比例判定，防止单封误熔断。 */
+/**
+ * 滚动窗口硬退信熔断评估（文档 4.3 定版：滚动 50 封，3% 预警、5% 停发该箱）。
+ * 入参为滚动窗口内的发信/退信计数（调用方维护逐封明细环形缓冲，容量 50）。
+ * 样本 <10 不做比例判定（防单封误熔断）；3%≤rate<5% 仅预警不停发。
+ * thresholdPct 参数保留兼容但不再主导——双层阈值为文档定值。
+ */
+export const BOUNCE_ROLLING_WINDOW = 50;
+export const BOUNCE_WARN_PCT = 3;
+export const BOUNCE_STOP_PCT = 5;
+
 export function evaluateBounceCircuit(
   sentCount: number,
   bounceCount: number,
   thresholdPct: number,
 ): {
   tripped: boolean;
+  warning: boolean;
   bounceRatePct: number;
   reason?: string;
+  warnReason?: string;
 } {
-  if (sentCount <= 0) return { tripped: false, bounceRatePct: 0 };
+  if (sentCount <= 0) return { tripped: false, warning: false, bounceRatePct: 0 };
   const rate = Math.round((bounceCount / sentCount) * 1000) / 10;
-  if (sentCount >= 10 && rate >= thresholdPct) {
+  if (sentCount < 10) return { tripped: false, warning: false, bounceRatePct: rate };
+  const stopPct = Math.min(thresholdPct, BOUNCE_STOP_PCT);
+  if (rate >= stopPct) {
     return {
       tripped: true,
+      warning: true,
       bounceRatePct: rate,
-      reason: `近周期发信 ${sentCount} 封中硬退信 ${bounceCount} 封（退信率 ${rate}% ≥ 阈值 ${thresholdPct}%），已自动熔断暂停外发以保护发件域名信誉。`,
+      reason: `滚动窗口发信 ${sentCount} 封中硬退信 ${bounceCount} 封（退信率 ${rate}% ≥ 停发阈值 ${stopPct}%），已自动熔断暂停该箱外发以保护发件域名信誉。`,
     };
   }
-  return { tripped: false, bounceRatePct: rate };
+  if (rate >= BOUNCE_WARN_PCT) {
+    return {
+      tripped: false,
+      warning: true,
+      bounceRatePct: rate,
+      warnReason: `滚动窗口发信 ${sentCount} 封中硬退信 ${bounceCount} 封（退信率 ${rate}% ≥ 预警线 ${BOUNCE_WARN_PCT}%），请检查收件人名单质量——达 ${stopPct}% 将自动停发该箱。`,
+    };
+  }
+  return { tripped: false, warning: false, bounceRatePct: rate };
+}
+
+/** 发送间隔随机化（文档 4.3 定版：45–210 秒均匀随机，防邮局判定群发封号）。 */
+export function randomSendIntervalSec(rand: number = Math.random()): number {
+  return 45 + Math.floor(rand * 166);
+}
+
+/** 每小时单箱限量与同域每小时限量（文档 4.3 定版：单箱每小时 ≤12 封；同域每小时 ≤2 封）。 */
+export const HOURLY_MAILBOX_CAP = 12;
+export const HOURLY_DOMAIN_CAP = 2;
+
+/** 滚动一小时内计数辅助：输入逐封时间戳/域明细，输出当前小时窗口用量。 */
+export function hourlyUsage(
+  sends: Array<{ at: string; domain: string }>,
+  now: Date,
+): { mailboxCount: number; domainCounts: Map<string, number> } {
+  const cutoff = now.getTime() - 3_600_000;
+  const domainCounts = new Map<string, number>();
+  let mailboxCount = 0;
+  for (const send of sends) {
+    if (Date.parse(send.at) < cutoff) continue;
+    mailboxCount += 1;
+    domainCounts.set(send.domain, (domainCounts.get(send.domain) ?? 0) + 1);
+  }
+  return { mailboxCount, domainCounts };
 }
 
 export type InboundIntentKind =

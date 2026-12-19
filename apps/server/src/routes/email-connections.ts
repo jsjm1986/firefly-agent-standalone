@@ -518,7 +518,16 @@ export async function syncCompanyInbox(context: EmailConnectionRoutesContext, pr
       // 识别 Zoho 收件箱中的 mailer-daemon / postmaster 硬退信，触发统一熔断计数而不永久滞留 pending
       const bounceProbe = `${fromAddr}\n${String(mail.subject ?? '')}\n${String(mail.summary ?? '')}`;
       if (/^(?:mailer-daemon|postmaster)@/i.test(fromAddr) || classifyInboundIntent(bounceProbe).intent === 'HARD_BOUNCE') {
-        await recordUnifiedMailBounce(repository, principal, companyId, zohoPolicy.bounceCircuitThresholdPct, today);
+        await recordUnifiedMailBounce(
+          repository,
+          principal,
+          companyId,
+          zohoPolicy.bounceCircuitThresholdPct,
+          today,
+          undefined,
+          undefined,
+          String(mail.subject ?? '硬退信'),
+        );
         continue;
       }
       keep(mail);

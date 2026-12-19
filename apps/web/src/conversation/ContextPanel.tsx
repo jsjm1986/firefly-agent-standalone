@@ -197,10 +197,7 @@ export function ContextPanel({
                       type="button"
                       className="context-inline-act"
                       onClick={() =>
-                        onPrompt(
-                          autopilotEnabled ? '查看今日托管进展和待拍板邮件' : '帮我开启自动托管，采用稳健批示模式，每天最多发 20 封',
-                          true,
-                        )
+                        onPrompt(autopilotEnabled ? '查看今日托管进展和待拍板邮件' : '帮我开启自动托管，采用 L1 草稿待审', true)
                       }
                     >
                       {autopilotEnabled ? '看进展' : '对话开启'}

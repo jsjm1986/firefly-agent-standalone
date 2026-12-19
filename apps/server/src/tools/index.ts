@@ -4436,7 +4436,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
           mode: z.enum(['SUPERVISED_BATCH', 'FULL_AUTOPILOT']).optional().describe('【已废弃，勿用】旧二级模式，请改用 autonomyLevel'),
           dailySendCap: z.number().int().min(1).max(300).optional().describe('每日最多发信封数（1–300）'),
           cycleIntervalMinutes: z.number().int().min(15).max(1440).optional().describe('自动巡检间隔（分钟）'),
-          warmupEnabled: z.boolean().optional().describe('是否开启新邮箱 4 周渐进预热'),
+          warmupEnabled: z.boolean().optional().describe('是否开启新邮箱 14 天渐进预热'),
           respectBuyerWorkHours: z.boolean().optional().describe('是否仅在买家当地工作日 9–17 点自动发信'),
           autoEnrichAndImport: z.boolean().optional().describe('是否自动补全买家邮箱并入库'),
           allowRoleEmailFallback: z
