@@ -64,26 +64,41 @@ describe('HybridModelGateway 路由锁定', () => {
     expect(openai.analyzeReview).not.toHaveBeenCalled();
   });
 
-  it('执行类失败时错误直接抛出，不静默切换到 OpenAI', async () => {
+  it('执行类基础设施故障自动降级 OpenAI（BE-10 扩面：降级事件台账承担可见性，可用性优先）', async () => {
+    // 旧契约（逐行移植自旧系统）：执行类失败原样抛出、不跨供应商回退——彼时无持久留痕，
+    // 静默降级会遮蔽故障。BE-10 起降级事件落台账+系统自检呈现，遮蔽问题由留痕机制承担，
+    // 「断开主模型降级生效且时间线留痕」成为验收标准，本测试锁定新语义。
     const openai = spyGateway('openai');
     const deepseek = spyGateway('deepseek');
     const failure = new ModelProviderError('DeepSeek', '测试', 'unavailable', true, '测试错误');
     (deepseek.generateConversationReply as ReturnType<typeof vi.fn>).mockRejectedValueOnce(failure);
     const hybrid = new HybridModelGateway(openai, deepseek);
-    await expect(hybrid.generateConversationReply({} as never)).rejects.toMatchObject({ code: 'MODEL_PROVIDER_UNAVAILABLE' });
+    const result = await hybrid.generateConversationReply({} as never);
+    expect(result).toMatchObject({ provider: 'openai' });
+    expect(openai.generateConversationReply).toHaveBeenCalledTimes(1);
+  });
+
+  it('逻辑错误（invalid_request）仍直接抛出、不降级——BE-10 扩面的明确边界', async () => {
+    const openai = spyGateway('openai');
+    const deepseek = spyGateway('deepseek');
+    const failure = new ModelProviderError('DeepSeek', '测试', 'invalid_request', false, '请求非法');
+    (deepseek.generateConversationReply as ReturnType<typeof vi.fn>).mockRejectedValueOnce(failure);
+    const hybrid = new HybridModelGateway(openai, deepseek);
+    await expect(hybrid.generateConversationReply({} as never)).rejects.toBe(failure);
     expect(openai.generateConversationReply).not.toHaveBeenCalled();
   });
 
-  it('研究类失败时错误直接抛出，不静默切换到 DeepSeek（对照旧系统 hybrid-routing.test.js L48-55）', async () => {
-    // 逐个覆盖三个研究类方法：OpenAI 失败必须原样抛出，DeepSeek 永远不被调用。
+  it('研究类基础设施故障自动降级 DeepSeek（BE-10 扩面，对照旧系统 hybrid-routing.test.js L48-55 的旧契约已迭代）', async () => {
+    // 逐个覆盖三个研究类方法：基础设施故障降级次选，返回结果诚实保留实际 provider 溯源。
     for (const method of ['generateEnterpriseProfile', 'generateMarketAnalysis', 'discoverBuyers'] as const) {
       const openai = spyGateway('openai');
       const deepseek = spyGateway('deepseek');
       const failure = new ModelProviderError('OpenAI', '测试', 'unavailable', true, 'OpenAI 不可用');
       (openai[method] as ReturnType<typeof vi.fn>).mockRejectedValueOnce(failure);
       const hybrid = new HybridModelGateway(openai, deepseek);
-      await expect(hybrid[method]({} as never)).rejects.toMatchObject({ code: 'MODEL_PROVIDER_UNAVAILABLE' });
-      expect(deepseek[method]).not.toHaveBeenCalled();
+      const result = await hybrid[method]({} as never);
+      expect(result).toMatchObject({ provider: 'deepseek' });
+      expect(deepseek[method]).toHaveBeenCalledTimes(1);
     }
   });
 

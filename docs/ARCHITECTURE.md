@@ -294,6 +294,14 @@ type RetryPolicy = { maximumAttempts: number, initialIntervalMs: number, backoff
 11. `demo/anbo-demo`：安玻种子数据幂等填充（数量断言测试移植）。
 12. 状态机：首次触达 `DRAFT→REVIEWED→COPIED→EXECUTED`、会话回复同构、草稿过期规则、商机门槛（eligible 才能建）、报价不可变版本+咨询锁+幂等键。
 
+7. **BE-10 能力治理与模型网关（2026-12-19 落地）**：
+   - **对称降级扩面**：`HybridModelGateway` 双车道（情报 OpenAI 主 / 执行 DeepSeek 主）各自带次选——主供应商故障（`shouldTriggerProviderFallback`：额度耗尽/鉴权失效/限流/5xx/超时/断网）自动降级次选并冷却 10 分钟，恢复自动切回。请求逻辑错误（invalid_request）与输出解析失败（invalid_output）**不降级**——换供应商同样失败或掩盖模型行为问题。此前「仅额度耗尽才降级、其余直接抛出」的旧契约刻意迭代：遮蔽问题改由台账+自检呈现承担，可用性优先（验收标准「断开主模型：降级生效且时间线留痕」）。主对话（FallbackChatProvider `widenedChatShouldFallback` 注入）与资料解析（FallbackSourceContentExtractor，音视频转写除外——DeepSeek 无转写能力不虚假降级）同语义。
+   - **降级事件台账**（`model_fallback_events` 系统表，`model/fallback-events.ts` 双实现）：三条链路的降级/恢复全部落库——此前仅 pino 日志重启即失。活跃降级在 system-health 聚合为 WARNING 项（第 7 检查面）。
+   - **槽位登记簿**（`GET model-slots`）：文档七槽位（找客/背调/触达/深挖/多模态/翻译/兜底）+内容生成+主对话如实增补；系统真实拓扑是**车道结构**（情报/执行/多模态/主对话四车道），槽位是能力分组呈现层，每能力标注实际承载车道——不虚构「逐槽位独立配置」的假象。登记内容全部从装配事实推导（env+实例 getStatus），与运行时同源无漂移；前端设置页「模型与能力」页签呈现。
+   - **能力上限登记**：机制本存在（步数上限/超时/压缩/重试耗尽死信），BE-10 聚合作呈现事实源（`deriveCapabilityLimits`），逐车道列出限值与执行口径；外发另受审批链硬约束——任何未过审批的触达不出系统。
+   - **余额主动预警**（`model/balance-watch.ts`）：每 6 小时真实探测 DeepSeek 余额（共享缓存，成本可忽略），低位经 announce 升级主对话（按日 dedupeKey 幂等）——被动面板之外的主动告警。OpenAI 无公开余额接口，其余额耗尽经降级事件链呈现，不假装覆盖。
+   - **单价登记簿**（`model_price_book` 表）：按供应商+模型登记输入/输出单价（每百万 tokens），PUT 需管理员；BE-12 计量计费以本表折算成本。
+
 ## 8. apps/server —— Fastify 控制面
 
 - 装配：`main.ts` → env(zod) → Postgres pool + migrate(sha256) → repository → modelGateway(fake/openai/deepseek/hybrid) → durable worker + harness → Fastify 路由。

@@ -14,6 +14,7 @@ import { QUOTA_ZH, ROLE_ZH } from '../utils/zh';
 import { MiniTable } from '../components/registry/shared';
 import { PageShell } from './PageShell';
 import { SystemHealthPanel } from '../components/SystemHealthPanel';
+import { ModelSlotsPanel } from '../components/ModelSlotsPanel';
 import { AutopilotPolicyTab, NotificationsAndDataTab, QuickProfileConfirmTab, UnifiedMailTab } from './HostingSettingsPanels';
 import { CompanyMemoryTab } from './CompanyMemoryTab';
 
@@ -432,6 +433,7 @@ const TABS = [
   { key: 'mail', label: '邮箱与发信' },
   { key: 'notify', label: '推送与数据源' },
   { key: 'health', label: '系统自检' },
+  { key: 'models', label: '模型与能力' },
   { key: 'team', label: '团队与套餐' },
 ] as const;
 
@@ -520,6 +522,13 @@ export function SettingsPage() {
         )
       ) : null}
       {tab === 'health' ? companyId ? <SystemHealthPanel companyId={companyId} /> : <p className="settings-note">请先选择企业。</p> : null}
+      {tab === 'models' ? (
+        companyId ? (
+          <ModelSlotsPanel companyId={companyId} isAdmin={isAdmin} />
+        ) : (
+          <p className="settings-note">请先选择企业。</p>
+        )
+      ) : null}
       {tab === 'mail' ? (
         companyId ? (
           <UnifiedMailTab companyId={companyId} isAdmin={isAdmin} />

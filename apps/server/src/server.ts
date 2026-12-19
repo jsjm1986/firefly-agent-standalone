@@ -108,6 +108,10 @@ import { registerCompanyMemoryRoutes } from './routes/company-memory.js';
 import { registerProductSpecRoutes } from './routes/product-specs.js';
 import { registerAiDossierRoutes } from './routes/ai-dossiers.js';
 import { createMemoryDataSourceHealthStore, createPostgresDataSourceHealthStore } from './workflows/data-source-probes.js';
+import { createMemoryModelFallbackEventStore, createPostgresModelFallbackEventStore } from './model/fallback-events.js';
+import { createMemoryModelPriceBook, createPostgresModelPriceBook } from './model/price-book.js';
+import { registerModelSlotsRoutes } from './routes/model-slots.js';
+import { startBalanceWatch } from './model/balance-watch.js';
 import { startFailureEscalation } from './workflows/escalation.js';
 import { flushMemoryFromEvents, formatCompanyMemoryForPrompt, getCompanyMemory } from './workflows/company-memory.js';
 import { formatProductSpecsForAiPrompt, listProductAiSpecs } from './workflows/product-ai-spec.js';
@@ -180,7 +184,11 @@ const WEB_DIST_DIR = resolve(SERVER_ROOT, 'apps/web/dist');
  * - hybrid：智能类（画像/市场/获客）优先走 OpenAI（OpenAI 没 tokens 时自动切 DeepSeek），执行类走 DeepSeek；
  * - fake：本地模拟；production 拒绝启动（env 校验之外的装配层兜底，防止绕过 loadEnv 直接注入）。
  */
-export function buildModelGateway(env: ServerEnv, onFallback?: (event: FallbackNotice) => void): ModelGateway {
+export function buildModelGateway(
+  env: ServerEnv,
+  onFallback?: (event: FallbackNotice) => void,
+  onRecover?: (info: { primaryProvider: string }) => void,
+): ModelGateway {
   const makeDeepSeek = () =>
     new OpenAiModelGateway(
       env.DEEPSEEK_API_KEY!,
@@ -207,14 +215,14 @@ export function buildModelGateway(env: ServerEnv, onFallback?: (event: FallbackN
     if (!env.OPENAI_API_KEY) throw new Error('MODEL_PROVIDER=openai 时必须配置 OPENAI_API_KEY');
     const openai = makeOpenAi();
     if (env.DEEPSEEK_API_KEY) {
-      return new HybridModelGateway(openai, makeDeepSeek(), onFallback, { routeAllOpenAiFirst: true });
+      return new HybridModelGateway(openai, makeDeepSeek(), onFallback, { routeAllOpenAiFirst: true, ...(onRecover ? { onRecover } : {}) });
     }
     return openai;
   }
   if (env.MODEL_PROVIDER === 'hybrid') {
     if (!env.OPENAI_API_KEY || !env.DEEPSEEK_API_KEY)
       throw new Error('MODEL_PROVIDER=hybrid 时必须同时配置 OPENAI_API_KEY 与 DEEPSEEK_API_KEY');
-    return new HybridModelGateway(makeOpenAi(), makeDeepSeek(), onFallback);
+    return new HybridModelGateway(makeOpenAi(), makeDeepSeek(), onFallback, { ...(onRecover ? { onRecover } : {}) });
   }
   if (env.NODE_ENV === 'production') throw new Error('生产环境禁止使用 fake 模型供应商');
   return new FakeModelGateway();
@@ -227,11 +235,26 @@ export function buildModelGateway(env: ServerEnv, onFallback?: (event: FallbackN
  * - openai / hybrid 且同时配置 OPENAI_API_KEY 与 DEEPSEEK_API_KEY → FallbackChatProvider（主 OpenAI，没 tokens 自动切 DeepSeek）；
  * - 仅配置其一时走已配置的真实供应商。
  */
+/**
+ * BE-10 主对话降级判定扩面：额度耗尽、可重试的基础设施故障（超时/断网/限流/5xx）、
+ * 鉴权失效（401/403，密钥级持续故障）均触发切换；请求逻辑错误（400/422 等非 retryable 4xx）
+ * 不切换——同一非法请求在备用供应商必然同样失败。
+ * 遮蔽风险由降级事件台账+系统自检呈现承担，不再以「直接失败」为代价换可见性。
+ */
+export function widenedChatShouldFallback(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const e = error as { quotaExhausted?: unknown; retryable?: unknown; upstreamStatus?: unknown };
+  if (e.quotaExhausted === true) return true;
+  if (e.retryable === true) return true;
+  return e.upstreamStatus === 401 || e.upstreamStatus === 403;
+}
+
 export function buildChatProvider(
   env: ServerEnv,
   hooks?: {
     onFallback?: (notice: ChatFallbackNotice) => void;
     onRecover?: (info: { primaryProvider: string; fallbackProvider: string }) => void;
+    shouldFallback?: (error: unknown) => boolean;
   },
 ): ChatProvider {
   if (env.MODEL_PROVIDER === 'fake') return new FakeChatProvider();
@@ -261,6 +284,7 @@ export function buildChatProvider(
         primaryLabel: 'OpenAI',
         fallbackLabel: 'DeepSeek',
         cooldownMs: 30 * 60_000,
+        ...(hooks?.shouldFallback ? { shouldFallback: hooks.shouldFallback } : {}),
         ...(hooks?.onFallback ? { onFallback: hooks.onFallback } : {}),
         ...(hooks?.onRecover ? { onRecover: hooks.onRecover } : {}),
       });
@@ -286,27 +310,75 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
   const harnessStore = options.harnessStore ?? (pool ? new PostgresHarnessStore(pool) : new MemoryHarnessStore());
   // 数据源健康存取单一实例：探测记录与自检聚合共用（内存模式拆两会分裂事实）。
   const dataSourceHealth = pool ? createPostgresDataSourceHealthStore(pool) : createMemoryDataSourceHealthStore();
+  const modelFallbackEvents = pool ? createPostgresModelFallbackEventStore(pool) : createMemoryModelFallbackEventStore();
+  const modelPriceBook = pool ? createPostgresModelPriceBook(pool) : createMemoryModelPriceBook();
   // hybrid 回退告警回调闭包引用后文的 app 与双向容灾实例：回调只在运行期触发，彼时均已完成初始化。
   let chatProviderRef: ChatProvider | undefined;
   let sourceExtractorRef: SourceContentExtractor | undefined;
   const modelGateway =
     options.modelGateway ??
-    buildModelGateway(env, (event) => {
-      app.log.warn({ modelFallback: event }, 'model provider fallback');
-      if (event.errorCode === 'QUOTA_EXHAUSTED') {
-        if (chatProviderRef instanceof FallbackChatProvider) {
-          chatProviderRef.markQuotaExhausted(event.message);
+    buildModelGateway(
+      env,
+      (event) => {
+        app.log.warn({ modelFallback: event }, 'model provider fallback');
+        void modelFallbackEvents
+          .record({
+            lane: 'gateway',
+            kind: 'fallback',
+            operation: event.operation,
+            primaryProvider: event.primaryProvider,
+            fallbackProvider: event.fallbackProvider,
+            errorCode: event.errorCode,
+            failureKind: event.failureKind,
+            upstreamStatus: event.statusCode,
+            message: event.message,
+          })
+          .catch(() => {});
+        if (event.errorCode === 'QUOTA_EXHAUSTED') {
+          if (chatProviderRef instanceof FallbackChatProvider) {
+            chatProviderRef.markQuotaExhausted(event.message);
+          }
+          if (sourceExtractorRef instanceof FallbackSourceContentExtractor) {
+            sourceExtractorRef.markQuotaExhausted();
+          }
         }
-        if (sourceExtractorRef instanceof FallbackSourceContentExtractor) {
-          sourceExtractorRef.markQuotaExhausted();
-        }
-      }
-    });
+      },
+      (info) => {
+        app.log.info({ modelRecover: info }, '模型网关主供应商已恢复');
+        void modelFallbackEvents
+          .record({
+            lane: 'gateway',
+            kind: 'recovery',
+            operation: '工作流结构化调用',
+            primaryProvider: info.primaryProvider,
+            fallbackProvider: info.primaryProvider === 'openai' ? 'deepseek' : 'openai',
+            errorCode: '',
+            failureKind: '',
+            upstreamStatus: null,
+            message: '主供应商恢复，切回主用',
+          })
+          .catch(() => {});
+      },
+    );
   const chatProvider =
     options.chatProvider ??
     buildChatProvider(env, {
+      shouldFallback: widenedChatShouldFallback,
       onFallback: (notice) => {
-        app.log.warn({ chatFallback: notice }, 'OpenAI 对话额度不足，已自动切换至 DeepSeek');
+        app.log.warn({ chatFallback: notice }, 'OpenAI 对话故障，已自动切换至 DeepSeek');
+        void modelFallbackEvents
+          .record({
+            lane: 'chat',
+            kind: 'fallback',
+            operation: '主对话',
+            primaryProvider: notice.primaryProvider,
+            fallbackProvider: notice.fallbackProvider,
+            errorCode: 'CHAT_PROVIDER_FAILURE',
+            failureKind: '',
+            upstreamStatus: typeof notice.upstreamStatus === 'number' ? notice.upstreamStatus : null,
+            message: notice.reason,
+          })
+          .catch(() => {});
         const untilMs = Date.parse(notice.cooldownUntil);
         const validUntil = Number.isFinite(untilMs) ? untilMs : undefined;
         if (modelGateway instanceof HybridModelGateway) {
@@ -317,7 +389,20 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
         }
       },
       onRecover: (info) => {
-        app.log.info({ chatRecover: info }, 'OpenAI 对话额度已恢复，切回主供应商');
+        app.log.info({ chatRecover: info }, 'OpenAI 对话已恢复，切回主供应商');
+        void modelFallbackEvents
+          .record({
+            lane: 'chat',
+            kind: 'recovery',
+            operation: '主对话',
+            primaryProvider: info.primaryProvider,
+            fallbackProvider: info.fallbackProvider,
+            errorCode: '',
+            failureKind: '',
+            upstreamStatus: null,
+            message: '主供应商恢复，切回主用',
+          })
+          .catch(() => {});
       },
     });
   chatProviderRef = chatProvider;
@@ -350,7 +435,20 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
       : openaiSourceExtractor && deepseekSourceExtractor
         ? new FallbackSourceContentExtractor(openaiSourceExtractor, deepseekSourceExtractor, {
             onFallback: (info) => {
-              app.log.warn({ sourceExtractorFallback: info }, 'OpenAI 资料解析额度不足，已自动切换至 DeepSeek');
+              app.log.warn({ sourceExtractorFallback: info }, 'OpenAI 资料解析故障，已自动切换至 DeepSeek');
+              void modelFallbackEvents
+                .record({
+                  lane: 'source-extractor',
+                  kind: 'fallback',
+                  operation: `资料解析 ${info.filename}`.slice(0, 80),
+                  primaryProvider: 'openai',
+                  fallbackProvider: 'deepseek',
+                  errorCode: 'EXTRACTOR_PROVIDER_FAILURE',
+                  failureKind: info.failureKind ?? '',
+                  upstreamStatus: null,
+                  message: info.reason,
+                })
+                .catch(() => {});
               if (chatProviderRef instanceof FallbackChatProvider) chatProviderRef.markQuotaExhausted(info.reason);
               if (modelGateway instanceof HybridModelGateway) modelGateway.markQuotaExhausted(info.reason);
             },
@@ -903,6 +1001,18 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
     repository,
     workflowRunner,
     dataSourceHealth,
+    modelFallbackEvents,
+    modelGateway,
+    chatProvider,
+    ...(options.fetchFn ? { fetcher: options.fetchFn as never } : {}),
+  });
+  await registerModelSlotsRoutes(app, {
+    env,
+    repository,
+    modelGateway,
+    chatProvider,
+    modelFallbackEvents,
+    modelPriceBook,
     ...(options.fetchFn ? { fetcher: options.fetchFn as never } : {}),
   });
   registerWhatsApp(app, repository, env, options.fetchFn);
@@ -1081,6 +1191,17 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
     ...(announceDeps ? { announce: announceDeps } : {}),
     onLog: (msg) => app.log.info(msg),
   });
+  // BE-10 余额主动预警：周期真实探测 DeepSeek 余额，低位升级主对话（按日幂等）。
+  const stopBalanceWatch =
+    pool && env.NODE_ENV !== 'test'
+      ? startBalanceWatch({
+          pool,
+          env,
+          announce: announceDeps,
+          ...(options.fetchFn ? { fetcher: options.fetchFn as never } : {}),
+          onLog: (msg) => app.log.info(msg),
+        })
+      : null;
   const stopAutopilotWatchdog =
     pool && durableEngine && env.NODE_ENV !== 'test'
       ? startAutopilotWatchdog({
@@ -1099,6 +1220,7 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
     clearInterval(watchdogTimer);
     unsubscribeResume();
     unsubscribeEscalation();
+    stopBalanceWatch?.();
     await workflowUiBinder.stop();
     await workflowRunner.stop?.();
     await initialRecovery;

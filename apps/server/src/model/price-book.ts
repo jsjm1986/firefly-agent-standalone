@@ -1,0 +1,66 @@
+/**
+ * BE-10 · 模型单价登记簿（model_price_book 表）。
+ * 按 供应商+模型 维度登记输入/输出单价（每百万 tokens），BE-12 计量计费以本表折算成本。
+ * 系统级数据（模型价格是部署级事实），memory/pg 双实现。
+ */
+
+export type ModelPriceEntry = {
+  provider: string;
+  model: string;
+  inputPricePerMillion: number;
+  outputPricePerMillion: number;
+  currency: string;
+  updatedAt: string;
+};
+
+export interface ModelPriceBook {
+  list(): Promise<ModelPriceEntry[]>;
+  upsert(entry: Omit<ModelPriceEntry, 'updatedAt'>): Promise<ModelPriceEntry>;
+}
+
+export function createMemoryModelPriceBook(): ModelPriceBook {
+  const rows = new Map<string, ModelPriceEntry>();
+  return {
+    async list() {
+      return [...rows.values()].sort((a, b) => (a.provider + a.model).localeCompare(b.provider + b.model));
+    },
+    async upsert(entry) {
+      const row: ModelPriceEntry = { ...entry, updatedAt: new Date().toISOString() };
+      rows.set(`${entry.provider}/${entry.model}`, row);
+      return row;
+    },
+  };
+}
+
+type Queryable = { query(text: string, params?: unknown[]): Promise<{ rows: Array<Record<string, unknown>> }> };
+
+export function createPostgresModelPriceBook(pool: Queryable): ModelPriceBook {
+  const mapRow = (row: Record<string, unknown>): ModelPriceEntry => ({
+    provider: String(row.provider),
+    model: String(row.model),
+    inputPricePerMillion: Number(row.input_price_per_million ?? 0),
+    outputPricePerMillion: Number(row.output_price_per_million ?? 0),
+    currency: String(row.currency ?? 'USD'),
+    updatedAt: new Date(String(row.updated_at)).toISOString(),
+  });
+  return {
+    async list() {
+      const res = await pool.query('SELECT * FROM model_price_book ORDER BY provider, model');
+      return res.rows.map(mapRow);
+    },
+    async upsert(entry) {
+      const res = await pool.query(
+        `INSERT INTO model_price_book(provider, model, input_price_per_million, output_price_per_million, currency, updated_at)
+         VALUES($1,$2,$3,$4,$5,now())
+         ON CONFLICT(provider, model) DO UPDATE SET
+           input_price_per_million = EXCLUDED.input_price_per_million,
+           output_price_per_million = EXCLUDED.output_price_per_million,
+           currency = EXCLUDED.currency,
+           updated_at = now()
+         RETURNING *`,
+        [entry.provider, entry.model, entry.inputPricePerMillion, entry.outputPricePerMillion, entry.currency],
+      );
+      return mapRow(res.rows[0]!);
+    },
+  };
+}

@@ -13,12 +13,19 @@ import type { WorkflowRunner } from '../workflows/runner.js';
 import type { ServerEnv } from '../env.js';
 import { authenticate } from '../auth/index.js';
 import type { DataSourceHealthStore } from '../workflows/data-source-probes.js';
+import type { ModelFallbackEventStore } from '../model/fallback-events.js';
+import type { ModelGateway } from '@firefly/domain';
+import type { ChatProvider } from '@firefly/harness';
+import { readDeepseekBalance, isLowBalance } from '../model/balance.js';
 
 export type SystemHealthDeps = {
   env: ServerEnv;
   repository: Repository;
   workflowRunner?: WorkflowRunner;
   dataSourceHealth?: DataSourceHealthStore;
+  modelFallbackEvents?: ModelFallbackEventStore;
+  modelGateway?: ModelGateway;
+  chatProvider?: ChatProvider;
   fetcher?: (
     url: string,
     init?: { headers?: Record<string, string> },
@@ -32,38 +39,6 @@ export type HealthItem = {
   detail: string;
   actionHint: string;
 };
-
-/* DeepSeek 余额缓存：系统级单provider，10 分钟 TTL，失败不穿透为用户面错误。 */
-let balanceCache: { at: number; value: { available: boolean; balance: string; currency: string } | null } = { at: 0, value: null };
-
-async function readDeepseekBalance(
-  env: ServerEnv,
-  fetcher: NonNullable<SystemHealthDeps['fetcher']>,
-): Promise<{ available: boolean; balance: string; currency: string } | null> {
-  if (!env.DEEPSEEK_API_KEY) return null;
-  if (Date.now() - balanceCache.at < 10 * 60_000 && balanceCache.value) return balanceCache.value;
-  try {
-    const base = (env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com').replace(/\/$/, '');
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8_000);
-    void timer;
-    const res = await fetcher(`${base}/user/balance`, { headers: { Authorization: `Bearer ${env.DEEPSEEK_API_KEY}` } });
-    if (!res.ok) return balanceCache.value;
-    const payload = (await res.json()) as Record<string, unknown>;
-    const infos = Array.isArray(payload['balance_infos']) ? (payload['balance_infos'] as Array<Record<string, unknown>>) : [];
-    const first = infos[0];
-    if (!first) return null;
-    const value = {
-      available: payload['is_available'] !== false,
-      balance: String(first['total_balance'] ?? '0'),
-      currency: String(first['currency'] ?? 'CNY'),
-    };
-    balanceCache = { at: Date.now(), value };
-    return value;
-  } catch {
-    return balanceCache.value;
-  }
-}
 
 const defaultFetcher: NonNullable<SystemHealthDeps['fetcher']> = async (url, init) => {
   const res = await fetch(url, init as RequestInit);
@@ -151,8 +126,7 @@ export function registerSystemHealthRoutes(app: FastifyInstance, deps: SystemHea
     // 6. DeepSeek 网关余额
     const balance = await readDeepseekBalance(deps.env, fetcher);
     if (balance) {
-      const amount = Number(balance.balance);
-      if (!balance.available || (Number.isFinite(amount) && amount < 5)) {
+      if (isLowBalance(balance)) {
         items.push({
           key: 'gateway-balance',
           severity: 'WARNING',
@@ -161,6 +135,32 @@ export function registerSystemHealthRoutes(app: FastifyInstance, deps: SystemHea
           actionHint: '到 DeepSeek 控制台充值后回设置页验证连通',
         });
       }
+    }
+
+    // 7. 模型供应商降级中（BE-10：降级不再静默——活跃降级即告警项）
+    const laneStates: string[] = [];
+    const gw = deps.modelGateway as
+      | { getStatus?: () => { lanes?: Record<string, { inFallback: boolean; fallbackUntil: string | null; lastReason: string | null }> } }
+      | undefined;
+    const gwStatus = gw?.getStatus?.();
+    if (gwStatus?.lanes) {
+      for (const [lane, state] of Object.entries(gwStatus.lanes)) {
+        if (state.inFallback) laneStates.push(`工作流 ${lane === 'openai' ? 'OpenAI' : 'DeepSeek'} 降级中`);
+      }
+    }
+    const chat = deps.chatProvider as
+      | { getStatus?: () => { inFallback: boolean; primaryProvider: string; fallbackProvider: string } }
+      | undefined;
+    const chatStatus = chat?.getStatus?.();
+    if (chatStatus?.inFallback) laneStates.push('主对话降级中');
+    if (laneStates.length > 0) {
+      items.push({
+        key: 'model-fallback',
+        severity: 'WARNING',
+        title: `模型供应商降级生效中（${laneStates.length} 条链路）`,
+        detail: `${laneStates.join('、')}——系统自动切换至备用供应商维持服务，降级事件已落台账`,
+        actionHint: '检查主供应商账户状态（余额/密钥/网络）；恢复后自动切回，时间线可在模型与能力面板查看',
+      });
     }
 
     return {

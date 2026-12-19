@@ -141,3 +141,25 @@ function redactSecrets(value: string): string {
 }
 
 export { redactSecrets };
+
+/**
+ * BE-10 · 降级触发判定（扩面后的统一语义）。
+ *
+ * 此前仅 quotaExhausted 触发降级，普通限流/5xx/超时/断网原样抛出——设计意图是防故障遮蔽。
+ * 如今降级事件台账落库+系统自检聚合呈现，遮蔽问题由留痕机制承担，可用性优先：
+ * - 触发：额度耗尽、鉴权失败（401/403，密钥失效属持续性故障）、限流、服务不可用、超时、断网；
+ * - 不触发：invalid_request（请求本身非法，换供应商同样失败且双倍成本）、
+ *   invalid_output（输出解析失败多与内容相关，盲目换供应商掩盖模型行为问题）。
+ * 恢复留痕与冷却窗口由各路容灾包装器负责。
+ */
+export function shouldTriggerProviderFallback(error: unknown): boolean {
+  if (!(error instanceof ModelProviderError)) return false;
+  if (error.quotaExhausted) return true;
+  return (
+    error.failureKind === 'authentication' ||
+    error.failureKind === 'rate_limit' ||
+    error.failureKind === 'unavailable' ||
+    error.failureKind === 'timeout' ||
+    error.failureKind === 'network'
+  );
+}

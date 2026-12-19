@@ -1,7 +1,12 @@
 /** AI 资料内容提取器 —— 逐行语义移植自旧系统 `source/source-content-extractor.js`。中文提示词原文照搬。 */
 import { extname } from 'node:path';
 import { AppError } from '../errors.js';
-import { isModelQuotaExhausted, providerHttpError, providerOutputError, providerTransportError } from '../gateways/model-provider-error.js';
+import {
+  providerHttpError,
+  providerOutputError,
+  providerTransportError,
+  shouldTriggerProviderFallback,
+} from '../gateways/model-provider-error.js';
 
 const imageExtensions = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
 const mediaExtensions = new Set(['.mp3', '.mp4', '.mpeg', '.mpga', '.m4a', '.wav', '.webm']);
@@ -192,7 +197,7 @@ export class OpenAISourceContentExtractor implements SourceContentExtractor {
   }
 }
 
-/** 资料视觉解析容灾包装：当 OpenAI 余额/token 耗尽时自动切换至 DeepSeek 视觉模型（音视频转写除外）。 */
+/** 资料视觉解析容灾包装：OpenAI 额度耗尽或基础设施故障（BE-10 扩面）时自动切换至 DeepSeek 视觉模型（音视频转写除外——DeepSeek 无转写能力，不虚假降级）。 */
 export class FallbackSourceContentExtractor implements SourceContentExtractor {
   private fallbackUntilMs = 0;
 
@@ -202,7 +207,7 @@ export class FallbackSourceContentExtractor implements SourceContentExtractor {
     private readonly options: {
       cooldownMs?: number;
       now?: () => number;
-      onFallback?: (info: { filename: string; reason: string }) => void;
+      onFallback?: (info: { filename: string; reason: string; failureKind?: string }) => void;
     } = {},
   ) {}
 
@@ -229,11 +234,13 @@ export class FallbackSourceContentExtractor implements SourceContentExtractor {
       if (!isMedia) this.fallbackUntilMs = 0;
       return res;
     } catch (error) {
-      if (isMedia || !isModelQuotaExhausted(error)) throw error;
+      if (isMedia || !shouldTriggerProviderFallback(error)) throw error;
       this.fallbackUntilMs = now() + cooldownMs;
       this.options.onFallback?.({
         filename: input.filename,
         reason: error instanceof Error ? error.message : String(error),
+        failureKind:
+          typeof (error as { failureKind?: unknown }).failureKind === 'string' ? (error as { failureKind: string }).failureKind : '',
       });
       return this.fallback.extract(input);
     }
