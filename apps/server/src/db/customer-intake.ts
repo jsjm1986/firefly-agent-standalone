@@ -44,6 +44,18 @@ const norm = (s: unknown): string =>
     .toLowerCase();
 const companyName = (value: unknown): string => norm(String(value || '').replace(/\s*\([A-Z][A-Z0-9& -]{1,11}\)\s*$/u, ''));
 
+/**
+ * 名称兼容判定（三重去重语义裁决）：归一化后相等或一方包含另一方即视为同一实体的名称变体
+ * （「Siemens」vs「Siemens Energy」兼容；「Siemens Energy」vs「Siemens Healthineers」不兼容——
+ * 集团不同法人共用官网时绝不误并，对齐 collectLeads 刻意不按域名的既有决策）。
+ */
+export const intakeNamesCompatible = (a: string, b: string): boolean => {
+  const na = companyName(a);
+  const nb = companyName(b);
+  if (!na || !nb) return false;
+  return na === nb || na.includes(nb) || nb.includes(na);
+};
+
 export function intakeRows(
   principal: Principal,
   companyId: string,
@@ -55,9 +67,14 @@ export function intakeRows(
   const results: IntakeResultItem[] = [];
   for (const [index, row] of rows.entries()) {
     const domain = domainKey(row.domain);
+    // 三重去重语义统一裁决（2026-12-19）：公司名归一化+国家为主键；域名仅在名称兼容时作佐证，
+    // 绝不单独构成合并依据——此前 intake 仅凭域名即并，集团不同法人共用官网会被错误并户
+    // （如 Siemens Energy 并入 Siemens Healthineers）。域名命中但名称不兼容时按独立实体入池
+    // 并在 profile 留 sharedDomainNote 供人工复核，宁可保留疑似重复也不制造不可逆错误合并。
+    const domainClash = domain ? known.find((c) => domainKey(c.domain) === domain) : undefined;
     const existing = known.find(
       (c) =>
-        (domain && domainKey(c.domain) === domain) ||
+        (domain && domainKey(c.domain) === domain && intakeNamesCompatible(c.legalName, row.legalName)) ||
         (companyName(c.legalName) === companyName(row.legalName) && c.countryCode === row.countryCode),
     );
     const stamp = new Date().toISOString();
@@ -81,6 +98,14 @@ export function intakeRows(
             sourceType: row.sourceType || 'OWN',
             sourceLabel: row.source || '自有客户',
             businessSummary: row.note || '',
+            // 集团例外复核标注：域名与他户相同但名称不兼容（如集团不同法人共用官网）——
+            // 按裁决不合并但如实留痕，人工复核时可甄别是否真为重复。
+            ...(domainClash && !intakeNamesCompatible(domainClash.legalName, row.legalName)
+              ? {
+                  sharedDomainNote: `域名与「${domainClash.legalName}」相同但企业名不兼容，按去重裁决未自动合并——若实为同一企业请人工归并。`,
+                  sharedDomainWithCustomerId: domainClash.id,
+                }
+              : {}),
             ...(row.importStage ? { importStage: row.importStage } : {}),
             marketScope: row.marketScope || '',
             ...(row.linkedProducts?.length ? { linkedProducts: [...new Set(row.linkedProducts.filter(Boolean))] } : {}),

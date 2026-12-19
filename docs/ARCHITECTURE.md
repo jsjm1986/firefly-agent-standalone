@@ -241,7 +241,7 @@ type RetryPolicy = { maximumAttempts: number, initialIntervalMs: number, backoff
 - `客户池统一计数口径`（`customer-counting.ts`，BE-13 指标字典种子）：任何回答「客户池有多少客户」的数字必须走同一规则——排除 DISQUALIFIED 与演练客户（`isCountableCustomer`）；演练判定三重标记合一（sourceType EXERCISE / dataStatus CURATED_DEMO / .invalid 占位域名），全仓演练判定只允许这一个出处（autopilot、buyer-intelligence、workbench 快照标记均已收口）。适用面：大脑简报 counts.customers、CRM 汇总条、工作台概览工具、Brain Pulse 卡。列表分页 total 与按状态分布分解不属于池规模计数，不适用本口径；DISQUALIFIED 与演练客户仍在列表可见并带标识。
 - `入池质量闸`（`intake-quality.ts`）：域名字符串/品类描述短语等 AI 提取噪声永远不具备入池资格——高精确度机械规则（宁漏勿冤），占位域名/邮箱按真实生成器模式（`.invalid`/`.example`）拦截，演练（EXERCISE）来源按用户决策豁免。`promoteFrontierPoolProspect` 为最后防线（422 如实拒绝），托管三处自动入池点先行评估并计数汇报。拦截不计入待入池水位，避免噪声压制低水位触发线。
 - `范围约束强制执行`：用户对话中明示的「不要入池」类约束经记忆抽取沉淀后，执行层确定性尊重（`detectAutoImportConstraint`，时间新近优先——许可覆盖禁止），命中即当轮强制关闭自动入池并引用规则原文告知。不再只是 prompt 软影响。
-- `批次血缘`：自动入池带结构化批次标记入 `profile.researchOrigins`（托管周期批次 `autopilot-cycle:<runId>`、勘探轮次批次 `frontier:<frontierKey>:r<n>`），与 discovery-job 血缘同构；portfolio 端点 `?batch=` 过滤兼容 `jobId`/`batchId` 双键。回滚无物理删除路径（10+ 表 FK 级联），只能 DISQUALIFIED 式软逆转+批次反查。
+- `批次血缘`：自动入池带结构化批次标记入 `profile.researchOrigins`（托管周期批次 `autopilot-cycle:<runId>`、勘探轮次批次 `frontier:<frontierKey>:r<n>`），与 discovery-job 血缘同构；portfolio 端点 `?batch=` 过滤兼容 `jobId`/`batchId` 双键（zod 已放宽非 UUID frontier 键），响应含行级批次投影与池级 `batches` 汇总（标签/客户数/最近入池时间），前端经营看板「更多筛选」有批次下拉、行内徽标区分自动/手动批次。回滚无物理删除路径（10+ 表 FK 级联），只能 DISQUALIFIED 式软逆转+批次反查。
 
 ### 6.1 AI-first 作业档案与全球勘探扩展
 
@@ -276,7 +276,7 @@ type RetryPolicy = { maximumAttempts: number, initialIntervalMs: number, backoff
 从 `系统文件/apps/api/dist/src` 移植为 TS 纯逻辑 + zod schemas：
 1. `domain/trade-core.cjs` → `domain/trade/`：BigInt 有理数报价引擎、Incoterms 2020 规则、币种/保险/费用校验、问题清单生成、快照。**这是最重要的确定性模块，逐行语义保留**，配套测试移植。
 2. `domain/account-queue.js`：客户队列（VERIFY/FIRST_TOUCH/REPLY/FOLLOW/OPPORTUNITY/ENGAGED/CLOSED）。
-3. `domain/customer-intake.js`：域名/legalName+countryCode 去重、intake 合并、`MEMORY_CHANGED`/`MEMORY_REPLACED` 乐观并发。
+3. `domain/customer-intake.js`：三重去重统一裁决（2026-12-19）——公司名归一化+国家为主键，域名仅在名称兼容（`intakeNamesCompatible`：归一化相等或一方包含另一方）时佐证，绝不单独构成合并依据；域名命中但名称不兼容（集团不同法人共用官网）按独立实体入池并留 `profile.sharedDomainNote` 复核标注。宁可保留疑似重复也不制造不可逆错误合并；collectLeads 刻意不按域名合并的既有决策与此同向。`MEMORY_CHANGED`/`MEMORY_REPLACED` 乐观并发。
 4. `domain/trade-intelligence.js`：UN Comtrade 拉取/缓存/限流/基线 HS854610。
 5. `domain/integration-directory.js`：集成目录。
 6. `domain/market-scope.js`、`domain/research-origin.js`。

@@ -26,9 +26,18 @@ export type PortfolioQuery = {
   source: string;
   status: string;
   queue: string;
+  batch: string;
   search: string;
   page: number;
   pageSize: number;
+};
+
+/** 入池批次血缘（BE-00 配套）：行级归属与池级汇总共用形状。 */
+export type PortfolioBatch = {
+  jobId: string;
+  label: string;
+  collectedAt: string;
+  automatic: boolean;
 };
 
 export type PortfolioCustomer = {
@@ -55,6 +64,8 @@ export type PortfolioCustomer = {
   hasResearchOrigins: boolean;
   /** profile.intakeReferences 存在 = 自有录入来源（对齐服务端 source=OWN 判定）。 */
   hasIntakeReferences: boolean;
+  /** 批次血缘原始条目（本地兜底批次过滤用，仅保留 jobId/batchLabel/collectedAt/automatic 四字段）。 */
+  researchOrigins: Array<{ jobId: string; batchLabel: string; collectedAt: string; automatic: boolean }>;
 };
 
 export type PortfolioWork = {
@@ -69,6 +80,7 @@ export type PortfolioRow = {
   work: PortfolioWork | null;
   lastActivityAt: string;
   daysInactive: number;
+  batches: PortfolioBatch[];
   needsAction: boolean;
   latestMessage: { direction: string; channelType: string; chineseText: string } | null;
   conversationState: string;
@@ -101,6 +113,8 @@ export type PortfolioData = {
   summary: PortfolioSummary;
   groups: { country: PortfolioGroup[]; buyerType: PortfolioGroup[]; status: PortfolioGroup[]; assignee: PortfolioGroup[] };
   queues: Record<string, number>;
+  /** 池级批次汇总：过滤器枚举数据源。 */
+  batches: Array<{ jobId: string; label: string; count: number; automatic: boolean; latestAt: string }>;
   /** true = 服务端聚合端点未就绪，当前为工作区数据本地汇总。 */
   degraded: boolean;
 };
@@ -139,6 +153,15 @@ function parseCustomer(raw: unknown): PortfolioCustomer | null {
     updatedAt: asString(raw.updatedAt),
     hasResearchOrigins: asArray(profile.researchOrigins).length > 0,
     hasIntakeReferences: asArray(profile.intakeReferences).length > 0,
+    researchOrigins: asArray(profile.researchOrigins)
+      .filter(isRecord)
+      .map((origin) => ({
+        jobId: asString(origin.jobId),
+        batchLabel: asString(origin.batchLabel),
+        collectedAt: asString(origin.collectedAt),
+        automatic: asBoolean(origin.automatic),
+      }))
+      .filter((origin) => origin.jobId.length > 0),
   };
 }
 
@@ -161,6 +184,15 @@ function parseRow(raw: unknown): PortfolioRow | null {
     work: parseWork(raw.work),
     lastActivityAt: asString(raw.lastActivityAt),
     daysInactive: asNumber(raw.daysInactive, 0),
+    batches: asArray(raw.batches)
+      .filter(isRecord)
+      .map((b) => ({
+        jobId: asString(b.jobId),
+        label: asString(b.label),
+        collectedAt: asString(b.collectedAt),
+        automatic: asBoolean(b.automatic),
+      }))
+      .filter((b) => b.jobId.length > 0),
     needsAction: asBoolean(raw.needsAction),
     latestMessage: message
       ? { direction: asString(message.direction), channelType: asString(message.channelType), chineseText: asString(message.chineseText) }
@@ -426,6 +458,12 @@ export function derivePortfolio(workspace: PortfolioWorkspace, query: PortfolioQ
       work,
       lastActivityAt,
       daysInactive,
+      batches: customer.researchOrigins.map((origin) => ({
+        jobId: origin.jobId,
+        label: origin.batchLabel || origin.jobId,
+        collectedAt: origin.collectedAt,
+        automatic: origin.automatic,
+      })),
       needsAction,
       latestMessage: latestMessage
         ? { direction: latestMessage.direction, channelType: latestMessage.channelType, chineseText: latestMessage.chineseText }
@@ -467,6 +505,7 @@ export function derivePortfolio(workspace: PortfolioWorkspace, query: PortfolioQ
       if (query.source === 'EXERCISE' && !example) return false;
       if (query.source === 'DISCOVERY' && (example || (!customer.sourceLeadId && !customer.hasResearchOrigins))) return false;
     }
+    if (query.batch && !row.batches.some((b) => b.jobId === query.batch)) return false;
     if (term) {
       const fields = [
         customer.legalName,
@@ -524,8 +563,29 @@ export function derivePortfolio(workspace: PortfolioWorkspace, query: PortfolioQ
       assignee: groupCount(rows, (row) => memberName(row.customer.ownerUserId) || '未分配'),
     },
     queues,
+    batches: summarizeBatches(rows),
     degraded: true,
   };
+}
+
+/** 池级批次汇总（双路径共用）：按 jobId 去重聚合客户数与最近入池时间。 */
+function summarizeBatches(
+  rows: PortfolioRow[],
+): Array<{ jobId: string; label: string; count: number; automatic: boolean; latestAt: string }> {
+  const map = new Map<string, { jobId: string; label: string; count: number; automatic: boolean; latestAt: string }>();
+  for (const row of rows) {
+    for (const b of row.batches) {
+      const prev = map.get(b.jobId);
+      map.set(b.jobId, {
+        jobId: b.jobId,
+        label: b.label || b.jobId,
+        count: (prev?.count ?? 0) + 1,
+        automatic: Boolean(prev?.automatic || b.automatic),
+        latestAt: !prev?.latestAt || (b.collectedAt && b.collectedAt > prev.latestAt) ? b.collectedAt : (prev?.latestAt ?? ''),
+      });
+    }
+  }
+  return [...map.values()].sort((a, b) => (b.latestAt ?? '').localeCompare(a.latestAt ?? ''));
 }
 
 /* ---------- 主入口：端点优先，workspace 兜底 ---------- */
@@ -542,6 +602,7 @@ export async function loadPortfolio(workspace: PortfolioWorkspace, query: Portfo
   if (query.source) params.set('source', query.source);
   if (query.status) params.set('status', query.status);
   if (query.queue) params.set('queue', query.queue);
+  if (query.batch) params.set('batch', query.batch);
   if (query.search.trim()) params.set('search', query.search.trim());
   params.set('page', String(query.page));
   params.set('pageSize', String(query.pageSize));
@@ -582,6 +643,16 @@ export async function loadPortfolio(workspace: PortfolioWorkspace, query: Portfo
         assignee: parseGroups(groupsRaw.assignee),
       },
       queues,
+      batches: asArray(pick(payload, 'batches'))
+        .filter(isRecord)
+        .map((b) => ({
+          jobId: asString(b.jobId),
+          label: asString(b.label),
+          count: asNumber(b.count, 0),
+          automatic: asBoolean(b.automatic),
+          latestAt: asString(b.latestAt),
+        }))
+        .filter((b) => b.jobId.length > 0),
       degraded: false,
     };
   } catch (cause) {

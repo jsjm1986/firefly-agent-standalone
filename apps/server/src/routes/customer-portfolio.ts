@@ -19,7 +19,7 @@ const portfolioQuery = z.object({
   queue: z.enum(accountQueues).optional(),
   assignee: z.union([z.literal('me'), z.string().uuid()]).optional(),
   view: z.enum(['ALL', 'NEEDS_ACTION', 'INACTIVE', 'ACTIVE_OPPORTUNITY', 'NURTURING']).default('ALL'),
-  batch: z.string().uuid().optional(),
+  batch: z.string().min(1).max(160).optional(),
   country: z.string().length(2).optional(),
   source: z.enum(['OWN', 'DISCOVERY', 'EXERCISE']).optional(),
   status: z.string().max(40).optional(),
@@ -59,11 +59,27 @@ export async function registerCustomerPortfolioRoutes(app: FastifyInstance, cont
       ].filter(Boolean) as string[];
       const lastActivityAt = activityCandidates.sort().at(-1) ?? customer.createdAt;
       const daysInactive = Math.max(0, Math.floor((now - new Date(lastActivityAt).getTime()) / 86_400_000));
+      const rowProfile = rec(customer.profile);
+      const rowOrigins = arr(rowProfile['researchOrigins']) as Array<Record<string, unknown>>;
+      const batches = rowOrigins
+        .map((origin) => ({
+          jobId: typeof origin['jobId'] === 'string' ? (origin['jobId'] as string) : null,
+          label:
+            typeof origin['batchLabel'] === 'string'
+              ? (origin['batchLabel'] as string)
+              : typeof origin['jobId'] === 'string'
+                ? (origin['jobId'] as string)
+                : null,
+          collectedAt: typeof origin['collectedAt'] === 'string' ? (origin['collectedAt'] as string) : null,
+          automatic: origin['automatic'] === true,
+        }))
+        .filter((b): b is { jobId: string; label: string; collectedAt: string | null; automatic: boolean } => Boolean(b.jobId));
       return {
         customer,
         work,
         lastActivityAt,
         daysInactive,
+        batches,
         needsAction: !restriction && (['FOLLOW', 'REPLY'].includes(work.queue) || (customer.status === 'ACTIVE' && daysInactive >= 14)),
         latestMessage: latestMessage
           ? { direction: latestMessage.direction, channelType: latestMessage.channelType, chineseText: latestMessage.chineseText }
@@ -159,6 +175,27 @@ export async function registerCustomerPortfolioRoutes(app: FastifyInstance, cont
         buyerType: groupCount((row) => row.customer.buyerType),
         status: groupCount((row) => row.customer.status),
       },
+      // 批次血缘汇总（BE-00 入池纪律配套的审查入口）：去重后的入池批次清单，
+      // 供前端过滤器枚举——每条含展示标签与归属客户数、最近入池时间。
+      batches: [
+        ...rows
+          .flatMap((row) => row.batches)
+          .reduce((map, b) => {
+            const prev = map.get(b.jobId);
+            map.set(b.jobId, {
+              jobId: b.jobId,
+              label: b.label,
+              count: (prev?.count ?? 0) + 1,
+              automatic: prev?.automatic || b.automatic,
+              latestAt:
+                !prev?.latestAt || (b.collectedAt && b.collectedAt > prev.latestAt)
+                  ? (b.collectedAt ?? prev?.latestAt ?? null)
+                  : prev.latestAt,
+            });
+            return map;
+          }, new Map<string, { jobId: string; label: string; count: number; automatic: boolean; latestAt: string | null }>())
+          .values(),
+      ].sort((a, b) => (b.latestAt ?? '').localeCompare(a.latestAt ?? '')),
     };
   });
 }

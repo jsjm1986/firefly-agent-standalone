@@ -81,7 +81,7 @@ const STATUS_OPTIONS = [
 const PAGE_SIZE = 20;
 
 function initialQuery(): PortfolioQuery {
-  return { view: 'ALL', assignee: '', country: '', source: '', status: '', queue: '', search: '', page: 1, pageSize: PAGE_SIZE };
+  return { view: 'ALL', assignee: '', country: '', source: '', status: '', queue: '', batch: '', search: '', page: 1, pageSize: PAGE_SIZE };
 }
 
 /** 行「下一步」取舍：跟进建议 > 商机下一步 > 客户登记的下一步 > 队列动作。 */
@@ -270,7 +270,7 @@ export function PortfolioPage() {
     [navigate, workspace],
   );
 
-  const advancedCount = [query.queue, query.assignee, query.country, query.source, query.status].filter(Boolean).length;
+  const advancedCount = [query.queue, query.assignee, query.country, query.source, query.status, query.batch].filter(Boolean).length;
 
   return (
     <PageShell
@@ -415,11 +415,26 @@ export function PortfolioPage() {
                   onChange={(value) => patchQuery({ status: value ?? '' })}
                   options={STATUS_OPTIONS}
                 />
+                {(data?.batches.length ?? 0) > 0 ? (
+                  <Select
+                    allowClear
+                    showSearch
+                    optionFilterProp="label"
+                    placeholder="入池批次"
+                    aria-label="按入池批次筛选"
+                    value={query.batch || undefined}
+                    onChange={(value) => patchQuery({ batch: value ?? '' })}
+                    options={(data?.batches ?? []).map((b) => ({
+                      value: b.jobId,
+                      label: `${b.label}（${b.count} 家${b.automatic ? '·自动' : ''}）`,
+                    }))}
+                  />
+                ) : null}
                 {advancedCount ? (
                   <button
                     type="button"
                     className="rg-btn rg-btn-sm"
-                    onClick={() => patchQuery({ queue: '', assignee: '', country: '', source: '', status: '' })}
+                    onClick={() => patchQuery({ queue: '', assignee: '', country: '', source: '', status: '', batch: '' })}
                   >
                     清除筛选
                   </button>
@@ -477,6 +492,14 @@ export function PortfolioPage() {
                         {intel && intel.riskAlertCount > 0 ? (
                           <Tag color="#b7392f" title={intel.topRiskAlert}>
                             权威预警
+                          </Tag>
+                        ) : null}
+                        {row.batches.length > 0 ? (
+                          <Tag
+                            color={row.batches[0]!.automatic ? '#5b6b8c' : '#4a7c59'}
+                            title={`入池批次：${row.batches.map((b) => b.label).join('、')}${row.batches[0]!.collectedAt ? ` · ${row.batches[0]!.collectedAt.slice(0, 10)}` : ''}`}
+                          >
+                            {row.batches[0]!.automatic ? '批次·自动' : '批次'}
                           </Tag>
                         ) : null}
                       </span>
