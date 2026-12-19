@@ -127,6 +127,12 @@ export type DurableEngineOptions = {
   /** 崩溃恢复判定阈值（毫秒）：updated_at 超过该时长未刷新的被占用运行视为孤儿，默认 30000。 */
   staleMs?: number;
   /**
+   * 步骤默认单次执行超时（毫秒）：缺省 15 分钟。僵尸步骤（永不 resolve 的 promise）
+   * 在心跳掩护下永不触达僵死回收——通行证槽位被永久占死；默认超时把「永远挂起」
+   * 转化为「失败重试/终态」，超时可按步覆盖（opts.timeoutMs，含显式传 0 关闭）。
+   */
+  defaultStepTimeoutMs?: number;
+  /**
    * 表名限定的 schema（可选）：提供后所有 SQL 使用 `"schema".durable_runs` 形式。
    * 生产环境通常缺省（依赖 search_path）；测试用它隔离到专用 schema。
    */
@@ -341,7 +347,7 @@ class PassContext implements WorkflowContext {
     this.insideStep = name;
     this.executingStepSeq = seq;
     try {
-      value = await this.executeWithTimeout(name, fn, opts?.timeoutMs);
+      value = await this.executeWithTimeout(name, fn, opts?.timeoutMs ?? this.engine.defaultStepTimeoutMs);
     } catch (err) {
       if (err instanceof PassAbortedControl || err instanceof RunCancelledControl || err instanceof SuspendExecution) throw err;
       // 永久性业务错误（4xx）不重试：落库一次失败记录后直接以原始错误终态运行，
@@ -559,6 +565,8 @@ export class DurableEngine {
   private readonly concurrency: number;
   private readonly heartbeatMs: number;
   private readonly staleMs: number;
+  /** 步骤默认超时（PassContext 读取——步骤未显式指定时的僵尸防护闸）。 */
+  readonly defaultStepTimeoutMs: number;
   private readonly schemaPrefix: string;
   private readonly workflows = new Map<string, WorkflowDefinition<never, never>>();
   private readonly listeners: DurableEventListener[] = [];
@@ -577,6 +585,7 @@ export class DurableEngine {
     this.concurrency = Math.max(1, options.concurrency ?? 4);
     this.heartbeatMs = options.heartbeatMs ?? 2000;
     this.staleMs = options.staleMs ?? 30_000;
+    this.defaultStepTimeoutMs = options.defaultStepTimeoutMs ?? 15 * 60_000;
     if (options.schema !== undefined) {
       if (!IDENT_RE.test(options.schema)) {
         throw new DurableError('INVALID_SCHEMA', `schema 名「${options.schema}」非法：必须是合法 SQL 标识符`);
@@ -1001,6 +1010,14 @@ export class DurableEngine {
       if (available > 0) {
         const rows = await this.claimDueRuns(available);
         for (const row of rows) {
+          // 自领取防护：心跳抖动/事件循环 stall 期间本进程的执行行可能被僵死回收
+          // 并再次发给本 worker——绝不在同进程并发重放同一运行（controller 覆盖
+          // 会级联丢失原通行证的心跳与中止追踪）。原通行证仍在执行，跳过此次领取；
+          // 行已被回收释放，其他 worker 可正常接管（at-least-once 跨进程语义不变）。
+          if (this.active.has(row.id)) {
+            console.error(`[durable] 运行 ${row.id} 在本进程仍在执行却被重新发派——已跳过自领取，请排查心跳链`);
+            continue;
+          }
           const controller: PassController = { aborted: false };
           this.active.set(row.id, controller);
           this.runWorkflowNames.set(row.id, row.workflow);
