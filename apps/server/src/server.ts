@@ -921,6 +921,12 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
   });
 
   const app = Fastify({
+    // 安全终审加固（fastify GHSA-5jx6 类慢速 body DoS 的纵深防御）：
+    // requestTimeout 只约束「完整接收请求」阶段——慢速发送/永不结束的 body 在 5 分钟内被切断；
+    // 响应发送（含 SSE 长连接、批量拟稿的长等待响应）不受此限。
+    requestTimeout: 300_000,
+    // bodyLimit 显式化（默认同为 1MB）——JSON 表单上限；文件上传走 multipart 独立限额不受影响。
+    bodyLimit: 1_048_576,
     logger:
       env.NODE_ENV === 'test'
         ? false
@@ -1071,7 +1077,7 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
     modelPriceBook,
     ...(options.fetchFn ? { fetcher: options.fetchFn as never } : {}),
   });
-  registerBillingRoutes(app, { metering: meteringStore, enforcementEnabled: env.BILLING_ENFORCEMENT_ENABLED });
+  registerBillingRoutes(app, { metering: meteringStore, enforcementEnabled: env.BILLING_ENFORCEMENT_ENABLED, env });
   registerWhatsApp(app, repository, env, options.fetchFn);
   await registerIntegrationRoutes(app, { env, repository });
   await registerMarketRoutes(app, { repository });

@@ -324,7 +324,8 @@ type RetryPolicy = { maximumAttempts: number, initialIntervalMs: number, backoff
    - **上下文归属**（AsyncLocalStorage 三层叠加）：①认证 preHandler `enterMeteringContext` 建立租户基线（路由级 AI 调用如邮件翻译由此覆盖，能力名 `http-request`）；②工作流注册前 `wrapWorkflowForMetering` 包裹——能力名=工作流名、任务 runId 归属；③主对话 `instrumentRunLoop`（harness 通用插桩点）——run→thread 链解析租户，崩溃恢复路径同样覆盖。嵌套上下文子级覆盖能力名但保留父级租户。
    - **调用前拦截**（enforcement 语义）：`BILLING_ENFORCEMENT_ENABLED` 开+余额 ≤ 0 → 402 `INSUFFICIENT_BALANCE`（中文用户消息）；关则仅计量不拦截。**上线次序纪律**：先部署（计量空转积累事实）→ 管理员登记单价（模型与能力页签）→ 充值 → 最后开 enforcement——直接开闸会瞬间冻结全部 AI 能力。
    - **成本折算**：`model_price_book` 按供应商+模型前缀命中，输入/输出分段计价；**无单价登记成本如实记 0**——计量事件仍有 tokens 事实，账单不虚构金额。
-   - **端点**：`GET /billing`（余额+30 天按能力分布+事件+台账）、`POST /billing/recharge`（OWNER/ADMIN，正负皆可、note 必填留痕）、`GET /billing/export`（CSV 含合计行）。前端设置页「计量计费」页签——负余额红标「透支」态。
+   - **端点**：`GET /billing`（余额+30 天按能力分布+事件+台账）、`POST /billing/recharge`（OWNER/ADMIN、note 必填留痕）、`GET /billing/export`（CSV 含合计行）。前端设置页「计量计费」页签——负余额红标「透支」态。
+   - **充值闸（2026-12-20 安全终审整改）**：`POST /billing/recharge` **正向金额仅限平台操作员**（assertPlatformOperator 名册闸）——开放注册下"注册即自助无限充值"等于无限烧真实 OpenAI/DeepSeek 额度；负向调减仍为租户 OWNER/ADMIN 自助（只减损己方余额）。运营入账正道：`POST /platform/tenants/:tenantId/recharge`（平台后台、操作员专属、appendAudit 留痕、幂等键防双击）——线下收款/对公转账确认后由操作员入账。
 
 10. **BE-09 深化余项收尾（2026-12-19）**——核对报告认定的两件真缺口闭环：
    - **任务号点开溯源**：assistant 文本中的任务短号（「任务 dc1765a8」runId 前 8 位，prompt 层既有约定）在 Markdown inline 渲染层拦截为可点击引用——点击滚动定位到 `conversation-task-workflow-<runId>` 锚点（前缀匹配）并高亮闪烁；未命中锚点（任务卡不在当前流）时按钮呈现 miss 红闪反馈而非静默。生成侧约束（系统 prompt 带短号）+锚点基板此前已就位，本项接通最后一环。

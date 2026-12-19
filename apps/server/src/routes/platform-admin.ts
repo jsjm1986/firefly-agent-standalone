@@ -77,6 +77,30 @@ export async function registerPlatformAdminRoutes(
     return { ok: true, status: body.status };
   });
 
+  // 运营侧租户入账——安全终审整改后的正向充值唯一通道：
+  // 租户自助充值端点已收闸（正向仅限操作员），线下收款/对公转账确认后由操作员在此入账。
+  app.post('/api/v1/platform/tenants/:tenantId/recharge', { preHandler: gate }, async (request) => {
+    const { tenantId } = z.object({ tenantId: z.string().uuid() }).parse(request.params);
+    const body = z
+      .object({
+        amountCents: z.number().int().safe().min(1, '入账金额必须为正').max(100_000_000, '单次入账幅度超限——大额请分批'),
+        note: z.string().trim().min(1, '备注必填留痕（建议含付款凭证号/对公尾号）').max(500),
+        idempotencyKey: z.string().trim().min(8).max(120).optional(),
+      })
+      .parse(request.body);
+    const detail = await repository.platformGetTenantDetail(tenantId);
+    if (!detail) throw new AppError(404, 'TENANT_NOT_FOUND', '租户不存在');
+    if (!metering) throw new AppError(503, 'METERING_UNAVAILABLE', '计量存储不可用');
+    const view = await metering.adjustBalance(tenantId, body.amountCents, 'RECHARGE', body.note, request.user.userId, body.idempotencyKey);
+    await repository.appendAudit(request.user, {
+      action: 'platform.tenant_recharged',
+      entityType: 'tenant',
+      entityId: tenantId,
+      after: { amountCents: body.amountCents, note: body.note, tenantName: detail.tenant.name, balanceAfterCents: view.balanceCents },
+    });
+    return { ok: true, balanceCents: view.balanceCents };
+  });
+
   app.delete('/api/v1/platform/tenants/:tenantId', { preHandler: gate }, async (request) => {
     const { tenantId } = z.object({ tenantId: z.string().uuid() }).parse(request.params);
     const body = z.object({ confirmName: z.string().trim().min(1) }).parse(request.body ?? {});

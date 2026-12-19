@@ -12,10 +12,13 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { MeteringStore } from '../model/metering.js';
 import { authenticate, requireRole } from '../auth/index.js';
+import { assertPlatformOperator } from './platform-admin.js';
+import type { ServerEnv } from '../env.js';
 
 export type BillingRoutesDeps = {
   metering: MeteringStore;
   enforcementEnabled?: boolean;
+  env: ServerEnv;
 };
 
 const centsToDisplay = (cents: number) => (cents / 100).toFixed(2);
@@ -89,6 +92,13 @@ export function registerBillingRoutes(app: FastifyInstance, deps: BillingRoutesD
         idempotencyKey: z.string().trim().min(8).max(120).optional(),
       })
       .parse(request.body);
+    // 安全终审整改：正向充值仅限平台操作员——开放注册下「租户自己确认自己的付款」
+    // 等于把余额闸交给攻击者（注册即自助充值即可无限消耗平台真实模型预算）。
+    // 负向调减保持 OWNER/ADMIN 自助（只减损己方余额，无滥用价值）；
+    // 租户正向入账走运营确认后由平台后台 /platform/tenants/:id/recharge 入账。
+    if (body.amountCents > 0) {
+      assertPlatformOperator(deps.env, request.user.email);
+    }
     const kind = body.amountCents > 0 ? 'RECHARGE' : 'ADJUSTMENT';
     const view = await deps.metering.adjustBalance(
       request.user.tenantId,
