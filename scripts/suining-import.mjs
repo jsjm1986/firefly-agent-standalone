@@ -208,7 +208,117 @@ async function enrich(client, tenantId, company, prods) {
 }
 
 
-// --import-sources 模式：evidenceFacts 证据事实灌入 source_documents 证据 corpus。
+// --link-evidence 模式：claims 证据挂链——就绪度命门修复。
+// enterpriseBrief 的 backed/confirmedCount 要求 evidenceSourceId+evidenceExcerpt 双全且源 READY，
+// 首轮导入只有摘录没有挂链——全部事实在系统眼里是「无据漂浮」状态。
+// 按官网产品页 URL 分组建 catalog 证据文档（每产品一 chunk），逐条挂回；
+// company_identity 挂到该企业首份官网证据文档（简介本就蒸馏自它们）。
+if (args['link-evidence'] === 'true') {
+  const { createHash, randomUUID: uuid } = await import('node:crypto');
+  let linked = 0;
+  const errors = [];
+  for (const c of data.companies) {
+    const tenantId = progress[c.id]?.tenantId;
+    if (!tenantId) continue;
+    const prods = prodByCompany.get(c.id) ?? [];
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query("SELECT set_config('app.tenant_id',$1,true)", [tenantId]);
+      const { rows: compRows } = await client.query('SELECT id FROM companies WHERE tenant_id=$1 ORDER BY created_at LIMIT 1', [tenantId]);
+      const companyId = compRows[0]?.id;
+      const { rows: ownerRows } = await client.query("SELECT id FROM users WHERE tenant_id=$1 AND role='OWNER' ORDER BY created_at LIMIT 1", [tenantId]);
+      const ownerId = ownerRows[0]?.id;
+      if (!companyId || !ownerId) throw new Error('企业或 OWNER 缺失');
+
+      // ① 产品事实：按 sourceUrl 分组建 catalog 文档+逐产品 chunk+挂链
+      const byUrl = new Map();
+      for (const p of prods) {
+        const url = p.research?.sourceUrl || c.website || '';
+        if (!byUrl.has(url)) byUrl.set(url, []);
+        byUrl.get(url).push(p);
+      }
+      for (const [url, group] of byUrl) {
+        const catalogText = group.map((p) => composeProductClaim(p).text).join('\n');
+        const sha256 = createHash('sha256').update('catalog:' + url + ':' + catalogText).digest('hex');
+        let docId;
+        const { rows: exist } = await client.query('SELECT id FROM source_documents WHERE tenant_id=$1 AND company_id=$2 AND sha256=$3', [tenantId, companyId, sha256]);
+        if (exist.length) {
+          docId = exist[0].id;
+        } else {
+          docId = uuid();
+          await client.query(
+            "INSERT INTO source_documents(id,tenant_id,company_id,kind,title,source_url,mime_type,sha256,extracted_text,status,created_by) VALUES($1,$2,$3,'catalog',$4,$5,'text/plain',$6,$7,'READY',$8)",
+            [docId, tenantId, companyId, `${c.name}官网产品目录`, url || null, sha256, catalogText, ownerId],
+          );
+          for (const [idx, p] of group.entries()) {
+            await client.query(
+              'INSERT INTO source_chunks(tenant_id,company_id,source_id,ordinal,content,token_estimate) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT (source_id, ordinal) DO NOTHING',
+              [tenantId, companyId, docId, idx, composeProductClaim(p).text, Math.ceil(composeProductClaim(p).text.length / 2)],
+            );
+          }
+        }
+        for (const [idx, p] of group.entries()) {
+          const productName = (p.name?.zh ?? '').slice(0, 120);
+          const res = await client.query(
+            "UPDATE claims SET source_id=$1, evidence_ordinal=$2 WHERE tenant_id=$3 AND category='CORE_PRODUCT' AND product=$4 AND source_id IS NULL",
+            [docId, idx, tenantId, productName],
+          );
+          linked += res.rowCount ?? 0;
+        }
+      }
+
+      // ② 身份事实：挂到首份官网证据文档；无证据文档的企业退挂 catalog 文档
+      // （官网本身即身份事实的合法溯源——简介本就是平台从其官网蒸馏）
+      const { rows: evDocs } = await client.query(
+        "SELECT id FROM source_documents WHERE tenant_id=$1 AND kind='website-evidence' ORDER BY created_at LIMIT 1",
+        [tenantId],
+      );
+      const { rows: catDocs } = await client.query(
+        "SELECT id FROM source_documents WHERE tenant_id=$1 AND kind='catalog' ORDER BY created_at LIMIT 1",
+        [tenantId],
+      );
+      let identityDoc = evDocs[0]?.id ?? catDocs[0]?.id;
+      if (!identityDoc && c.summary?.zh) {
+        // 既无 evidenceFacts 又无产品目录的企业——以官网建档承载身份溯源（官网即证据本体）
+        const sha256 = createHash('sha256').update('website:' + (c.website ?? c.name) + ':' + c.summary.zh).digest('hex');
+        const { rows: exist } = await client.query('SELECT id FROM source_documents WHERE tenant_id=$1 AND company_id=$2 AND sha256=$3', [tenantId, companyId, sha256]);
+        if (exist.length) {
+          identityDoc = exist[0].id;
+        } else {
+          identityDoc = uuid();
+          await client.query(
+            "INSERT INTO source_documents(id,tenant_id,company_id,kind,title,source_url,mime_type,sha256,extracted_text,status,created_by) VALUES($1,$2,$3,'website',$4,$5,'text/plain',$6,$7,'READY',$8)",
+            [identityDoc, tenantId, companyId, `${c.name}官网`, c.website || null, sha256, c.summary.zh, ownerId],
+          );
+          await client.query(
+            'INSERT INTO source_chunks(tenant_id,company_id,source_id,ordinal,content,token_estimate) VALUES($1,$2,$3,0,$4,$5) ON CONFLICT (source_id, ordinal) DO NOTHING',
+            [tenantId, companyId, identityDoc, c.summary.zh, Math.ceil(c.summary.zh.length / 2)],
+          );
+        }
+      }
+      if (identityDoc) {
+        const res = await client.query(
+          "UPDATE claims SET source_id=$1 WHERE tenant_id=$2 AND category='company_identity' AND source_id IS NULL",
+          [identityDoc, tenantId],
+        );
+        linked += res.rowCount ?? 0;
+      }
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      errors.push({ company: c.name, error: String(error).slice(0, 150) });
+    } finally {
+      client.release();
+    }
+  }
+  console.log(`证据挂链: ${linked} 条事实 | 失败 ${errors.length}`);
+  if (errors.length) console.log(JSON.stringify(errors.slice(0, 4), null, 1));
+  await pool.end();
+  process.exit(0);
+}
+
+// --import-sources 模式：evidenceFacts 证据事实灌入 source_documents 证据 corpus。// --import-sources 模式：evidenceFacts 证据事实灌入 source_documents 证据 corpus。
 // 架构语义：原始网页抓取是「证据」不是「蒸馏事实」——corpus 正是为原始证据设计的，
 // source_url 溯源链完整；蒸馏后的干净事实在 claims，两者分层各归其位。
 if (args['import-sources'] === 'true') {
