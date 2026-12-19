@@ -42,6 +42,21 @@ const CATEGORY_ZH = {
   materials: '化工与新材料', living: '建筑与日用制造', packaging: '包装与纺织', trade: '贸易与供应链服务',
   electrical: '电气与电缆', health: '医药与健康制造', culture: '文化创意服务', unclassified: '制造业',
 };
+// 编辑覆盖表：源数据 141 份简介中 10 份系原始网页抓取垃圾（导航 chrome/乱码/半句截断），
+// 逐份人工通读后清洗——只用源文中已存在的事实，不增补任何信息，风格对齐数据集的诚实编辑笔触。
+const IDENTITY_OVERRIDES = {
+  'sn-009': '1999年6月成立，位于遂宁经济开发区机场北路2号，以人用中成药生产为主的精深加工企业；注册资本1000万元，为国家高新技术企业、四川省专精特新企业。拥有符合GMP要求的固体制剂车间（胶囊剂、颗粒剂、片剂三条生产线）及中药前处理提取车间。',
+  'sn-012': '机械密封专业制造企业，提供从设计、加工、安装到运行调整的一体化服务；产品销往中石油、中海油、中石化等化工企业并远销海外。密封产品系列含58B、59U、103、104等型号。',
+  'sn-042': '晁禾集团2007年成立于香港，为中港合资半导体封测高新技术企业；专注中高端分立器件与功率器件的研发、封装、测试与销售，旗下拥有“晁禾”与“神舟微科”两大工厂。',
+  'sn-053': '2018年迁移至四川遂宁生产基地并更名为“遂宁慈云香料香精有限公司”；2019年5月新生产基地正式设立。2021年通过质量管理体系认证（GB/T 19001-2016/ISO 9001:2015）及食品安全体系认证（ISO 22000:2018）。',
+  'sn-063': '位于遂宁，集设计、制造、销售于一体的高端全屋定制家具工厂。',
+  'sn-109': '达科特成立于2003年，致力于制氢、碳捕集及其它工业气体分离与提纯的定制化综合解决方案，集研究、技术、生产、工程设计、建设安装及运维为一体。经中国石油和石化工程研究会认定为气体分离净化技术中心，具有化工石化医药行业（化工工程）专业甲级资质、四川省环境污染防治工程设计甲级资质。',
+  'sn-113': '2006年成立，位于遂宁市经济技术开发区，专注兽药、饲料添加剂的研发、生产与销售。',
+  'sn-122': 'Tri-Wall Pak® 重型瓦楞纸包装品牌企业，官网 tri-wall.com；该品牌材料最初于美国发明，以重型瓦楞纸替代木制品，广泛应用于工业与农业运输包装。',
+  'sn-137': '2016年成立，国家高新技术企业、省级专精特新企业；拥有绵竹、大英两个生产基地，位于大英县经济开发区盛马大道中段。主要产品包括特种絮凝剂（聚丙烯酰胺）、除磷剂、有机还原剂、硫酸铝等。',
+  'sn-140': '邦普刀具专注硬质合金切削刀具的研发、生产与销售，拥有四大生产基地，产品3000余个品种；产品线涵盖高精度硬质合金可转位刀片、整体合金刀具、金属陶瓷刀片等，广泛应用于航空、航天、军工、汽车、工程、能源、建筑、机械等领域。',
+};
+
 // 参数标签权威源：数据集自带 parameterLabels 五语词典（含 v13- 哈希 opacity 键的全量解析——
 // 不自建映射，键只有经此词典解析才有语义；无标签裸键不渲染，入事实文本即是噪音）。
 // 值字符串化：源数据混装 str 与五语 dict——dict 取 zh（无 zh 退 en），杜绝 [object Object] 入事实
@@ -117,7 +132,7 @@ function composeProductClaim(p) {
   const name = p.name?.zh ?? p.name?.en ?? '未命名产品';
   const parts = [`供应${name}`];
   const model = textValue(p.model);
-  if (model && !/to-confirm/i.test(model)) parts.push(`型号 ${model}`);
+  if (model && !/to-confirm/i.test(model) && model !== name) parts.push(`型号 ${model}`);
   const params = (p.parameters ?? [])
     .filter((x) => x.key !== 'model')
     .map((x) => ({ label: paramLabel(x.key), value: textValue(x.value) }))
@@ -155,10 +170,11 @@ async function enrich(client, tenantId, company, prods) {
   );
   const evidence = '遂宁制造平台公开资料汇编（源自企业官网及公开渠道）；开户预置，待企业核验';
   let count = 0;
-  if (company.summary?.zh) {
+  const identityText = IDENTITY_OVERRIDES[company.id] ?? company.summary?.zh;
+  if (identityText) {
     await client.query(
       "INSERT INTO claims(tenant_id,company_id,profile_version_id,category,claim_text,confidence,status,sensitive,evidence_excerpt) VALUES($1,$2,$3,'company_identity',$4,0.85,'APPROVED',false,$5)",
-      [tenantId, companyId, pvId, company.summary.zh.slice(0, 480), evidence],
+      [tenantId, companyId, pvId, identityText.slice(0, 480), evidence],
     );
     count++;
   }
@@ -190,13 +206,22 @@ if (args.repair === 'true') {
       await client.query("SELECT set_config('app.tenant_id',$1,true)", [tenantId]);
       const displayName = c.brand && /[\u4e00-\u9fff]/.test(c.brand) ? c.brand : c.name;
       await client.query('UPDATE companies SET display_name=$2 WHERE tenant_id=$1', [tenantId, displayName]);
-      await client.query("DELETE FROM claims WHERE tenant_id=$1 AND category='CORE_PRODUCT'", [tenantId]);
+      await client.query("DELETE FROM claims WHERE tenant_id=$1 AND category IN ('CORE_PRODUCT','company_identity')", [tenantId]);
+      const identityTextRepair = IDENTITY_OVERRIDES[c.id] ?? c.summary?.zh;
+      let identityInsertSql = null;
+      if (identityTextRepair) identityInsertSql = identityTextRepair.slice(0, 480);
       const { rows: compRows } = await client.query('SELECT id FROM companies WHERE tenant_id=$1 ORDER BY created_at LIMIT 1', [tenantId]);
       const companyId = compRows[0]?.id;
       const { rows: pvRows } = await client.query('SELECT id FROM profile_versions WHERE tenant_id=$1 ORDER BY created_at LIMIT 1', [tenantId]);
       const pvId = pvRows[0]?.id;
       if (!companyId || !pvId) throw new Error('企业或画像版本缺失');
       const evidence = '遂宁制造平台公开资料汇编（源自企业官网及公开渠道）；开户预置，待企业核验';
+      if (identityInsertSql) {
+        await client.query(
+          "INSERT INTO claims(tenant_id,company_id,profile_version_id,category,claim_text,confidence,status,sensitive,evidence_excerpt) VALUES($1,$2,$3,'company_identity',$4,0.85,'APPROVED',false,$5)",
+          [tenantId, companyId, pvId, identityInsertSql, evidence],
+        );
+      }
       const prods = prodByCompany.get(c.id) ?? [];
       for (const p of prods) {
         const { text, product } = composeProductClaim(p);

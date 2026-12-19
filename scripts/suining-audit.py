@@ -24,6 +24,19 @@ CATEGORY_ZH = {
     'health': '医药与健康制造', 'culture': '文化创意服务', 'unclassified': '制造业',
 }
 EVIDENCE = '遂宁制造平台公开资料汇编（源自企业官网及公开渠道）；开户预置，待企业核验'
+IDENTITY_OVERRIDES = {
+    'sn-009': '1999年6月成立，位于遂宁经济开发区机场北路2号，以人用中成药生产为主的精深加工企业；注册资本1000万元，为国家高新技术企业、四川省专精特新企业。拥有符合GMP要求的固体制剂车间（胶囊剂、颗粒剂、片剂三条生产线）及中药前处理提取车间。',
+    'sn-012': '机械密封专业制造企业，提供从设计、加工、安装到运行调整的一体化服务；产品销往中石油、中海油、中石化等化工企业并远销海外。密封产品系列含58B、59U、103、104等型号。',
+    'sn-042': '晁禾集团2007年成立于香港，为中港合资半导体封测高新技术企业；专注中高端分立器件与功率器件的研发、封装、测试与销售，旗下拥有“晁禾”与“神舟微科”两大工厂。',
+    'sn-053': '2018年迁移至四川遂宁生产基地并更名为“遂宁慈云香料香精有限公司”；2019年5月新生产基地正式设立。2021年通过质量管理体系认证（GB/T 19001-2016/ISO 9001:2015）及食品安全体系认证（ISO 22000:2018）。',
+    'sn-063': '位于遂宁，集设计、制造、销售于一体的高端全屋定制家具工厂。',
+    'sn-109': '达科特成立于2003年，致力于制氢、碳捕集及其它工业气体分离与提纯的定制化综合解决方案，集研究、技术、生产、工程设计、建设安装及运维为一体。经中国石油和石化工程研究会认定为气体分离净化技术中心，具有化工石化医药行业（化工工程）专业甲级资质、四川省环境污染防治工程设计甲级资质。',
+    'sn-113': '2006年成立，位于遂宁市经济技术开发区，专注兽药、饲料添加剂的研发、生产与销售。',
+    'sn-122': 'Tri-Wall Pak® 重型瓦楞纸包装品牌企业，官网 tri-wall.com；该品牌材料最初于美国发明，以重型瓦楞纸替代木制品，广泛应用于工业与农业运输包装。',
+    'sn-137': '2016年成立，国家高新技术企业、省级专精特新企业；拥有绵竹、大英两个生产基地，位于大英县经济开发区盛马大道中段。主要产品包括特种絮凝剂（聚丙烯酰胺）、除磷剂、有机还原剂、硫酸铝等。',
+    'sn-140': '邦普刀具专注硬质合金切削刀具的研发、生产与销售，拥有四大生产基地，产品3000余个品种；产品线涵盖高精度硬质合金可转位刀片、整体合金刀具、金属陶瓷刀片等，广泛应用于航空、航天、军工、汽车、工程、能源、建筑、机械等领域。',
+}
+
 
 def sql(q):
     r = subprocess.run([*DB, '-c', q], capture_output=True, text=True)
@@ -52,7 +65,7 @@ def compose_product_claim(p, param_labels):
     name = (p.get('name') or {}).get('zh') or (p.get('name') or {}).get('en') or '未命名产品'
     parts = ['供应' + name]
     model = text_value(p.get('model'))
-    if model and not re.search(r'to-confirm', model, re.I):
+    if model and not re.search(r'to-confirm', model, re.I) and model != name:
         parts.append('型号 ' + model)
     params = []
     for x in (p.get('parameters') or []):
@@ -152,7 +165,7 @@ def main():
         actual_identity = [cl for cl in actual if cl[0] == 'company_identity']
 
         # 身份事实双向对应
-        src_summary = ((c.get('summary') or {}).get('zh') or '')
+        src_summary = IDENTITY_OVERRIDES.get(c['id']) or ((c.get('summary') or {}).get('zh') or '')
         if src_summary:
             check(len(actual_identity) == 1, f'{ctx} 身份事实数 {len(actual_identity)}≠1')
             if actual_identity:
