@@ -91,15 +91,6 @@ export function createDeepSeekWebTools(opts: {
         signal: AbortSignal.timeout(10_000),
       });
       if (!res.ok) return [];
-      // 成功响应即按次成本发生——结果为空也是真实消耗。
-      await emitModelUsage({
-        provider: 'DeepSeek',
-        model: 'deepseek-web-search',
-        promptTokens: 0,
-        completionTokens: 0,
-        totalTokens: 0,
-        callCount: 1,
-      });
       const json = (await res.json()) as {
         results?: Array<{
           title?: string;
@@ -113,6 +104,17 @@ export function createDeepSeekWebTools(opts: {
           date?: string | null;
         }>;
       };
+      // 官方法则如实映射：仅 HTTP 200 且 results 非空的请求计费——空结果/失败/超时官方不计费。
+      if ((json.results ?? []).length > 0) {
+        await emitModelUsage({
+          provider: 'DeepSeek',
+          model: 'deepseek-web-search',
+          promptTokens: 0,
+          completionTokens: 0,
+          totalTokens: 0,
+          callCount: 1,
+        });
+      }
       return (json.results ?? [])
         .filter((r) => typeof r.url === 'string' && /^https?:\/\//i.test(r.url))
         .map((r) => ({
@@ -146,16 +148,19 @@ export function createDeepSeekWebTools(opts: {
         signal: AbortSignal.timeout(12_000),
       });
       if (!res.ok) return null;
-      await emitModelUsage({
-        provider: 'DeepSeek',
-        model: 'deepseek-web-fetch',
-        promptTokens: 0,
-        completionTokens: 0,
-        totalTokens: 0,
-        callCount: 1,
-      });
       const json = (await res.json()) as { title?: string; content?: string };
       const content = (json.content ?? '').trim();
+      // 官方法则如实映射：仅返回网页正文才计费——无正文不计费。
+      if (content) {
+        await emitModelUsage({
+          provider: 'DeepSeek',
+          model: 'deepseek-web-fetch',
+          promptTokens: 0,
+          completionTokens: 0,
+          totalTokens: 0,
+          callCount: 1,
+        });
+      }
       if (!content) return null;
       return { title: (json.title ?? '').trim(), content };
     } catch {

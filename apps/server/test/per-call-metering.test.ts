@@ -84,4 +84,24 @@ describe('按次计费计量闭合', () => {
     expect(gateway).toContain("model: 'deepseek-web-search'");
     expect(gateway).toContain("model: 'deepseek-web-fetch'");
   });
+
+  it('官方法则对齐：空结果/无正文不计费——emit 必须在非空判定之后', () => {
+    const search = readFileSync(join(__dirname, '../../../packages/domain/src/intelligence/deepseek-search.ts'), 'utf8');
+    const gateway = readFileSync(join(__dirname, '../../../packages/domain/src/gateways/openai-model-gateway.ts'), 'utf8');
+    // 次序契约：results 非空判定在 emit 之前（deepseek-search 车道）
+    const searchResults = search.indexOf('(json.results ?? []).length > 0');
+    const searchEmit = search.indexOf("model: 'deepseek-web-search'");
+    expect(searchResults).toBeGreaterThan(-1);
+    expect(searchResults).toBeLessThan(searchEmit);
+    // fetch 车道：content 非空判定在 emit 之前
+    const fetchContent = search.indexOf("if (content) {");
+    const fetchEmit = search.indexOf("model: 'deepseek-web-fetch'");
+    expect(fetchContent).toBeGreaterThan(-1);
+    expect(fetchContent).toBeLessThan(fetchEmit);
+    // gateway fallback 车道同契约
+    const gwResults = gateway.indexOf('(json.results ?? []).length > 0');
+    const gwEmit = gateway.indexOf("model: 'deepseek-web-search'");
+    expect(gwResults).toBeGreaterThan(-1);
+    expect(gwResults).toBeLessThan(gwEmit);
+  });
 });

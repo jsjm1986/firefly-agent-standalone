@@ -421,16 +421,19 @@ export class OpenAiModelGateway implements ModelGateway {
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000),
     });
     if (!res.ok) return null;
-    await emitModelUsage({
-      provider: this.providerName,
-      model: 'deepseek-web-fetch',
-      promptTokens: 0,
-      completionTokens: 0,
-      totalTokens: 0,
-      callCount: 1,
-    });
     const json = (await res.json()) as { title?: string; content?: string };
     const content = (json.content ?? '').trim();
+    // 官方法则如实映射：仅返回网页正文才计费。
+    if (content) {
+      await emitModelUsage({
+        provider: this.providerName,
+        model: 'deepseek-web-fetch',
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 0,
+        callCount: 1,
+      });
+    }
     return content ? { title: (json.title ?? '').trim(), content } : null;
   }
 
@@ -450,17 +453,20 @@ export class OpenAiModelGateway implements ModelGateway {
           signal: AbortSignal.timeout(10_000),
         });
         if (!res.ok) continue;
-        await emitModelUsage({
-          provider: this.providerName,
-          model: 'deepseek-web-search',
-          promptTokens: 0,
-          completionTokens: 0,
-          totalTokens: 0,
-          callCount: 1,
-        });
         const json = (await res.json()) as {
           results?: Array<{ url?: string; title?: string; summary?: string; snippet?: string }>;
         };
+        // 官方法则如实映射：仅 results 非空才计费。
+        if ((json.results ?? []).length > 0) {
+          await emitModelUsage({
+            provider: this.providerName,
+            model: 'deepseek-web-search',
+            promptTokens: 0,
+            completionTokens: 0,
+            totalTokens: 0,
+            callCount: 1,
+          });
+        }
         for (const r of json.results ?? []) {
           if (typeof r.url !== 'string' || !/^https?:\/\//i.test(r.url)) continue;
           const u = normalizeUrl(r.url);
