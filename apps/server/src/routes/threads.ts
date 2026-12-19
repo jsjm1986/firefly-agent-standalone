@@ -541,6 +541,8 @@ function handlers(ctx: ThreadRoutesContext): Record<string, UiHandler> {
       const common = {
         companyId: found.draft.companyId,
         customerId: found.draft.customerId,
+        // 换版继承母版来源：重译/重排不改写拟稿主体。
+        origin: found.draft.origin ?? 'AI',
         channelId: found.draft.channelId,
         channelType: found.draft.channelType,
         targetLanguage: found.draft.targetLanguage,

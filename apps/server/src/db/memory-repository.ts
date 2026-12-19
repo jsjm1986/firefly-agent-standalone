@@ -1233,6 +1233,7 @@ export class MemoryRepository implements Repository {
       modelProvider: input.modelProvider,
       modelName: input.modelName,
       modelMode: input.modelMode,
+      origin: input.origin ?? 'AI',
       version,
       status: 'DRAFT',
       parentDraftId: input.parentDraftId,
@@ -1501,6 +1502,7 @@ export class MemoryRepository implements Repository {
     const draft: ReplyDraft = {
       ...data,
       evidenceClaimIds: input.evidenceClaimIds ?? [],
+      origin: input.origin ?? 'AI',
       id: id ?? randomUUID(),
       tenantId: principal.tenantId,
       version,

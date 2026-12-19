@@ -677,6 +677,8 @@ export type OutreachDraft = {
   modelMode: string;
   version: number;
   status: string; // DRAFT / REVIEWED / COPIED / EXECUTED / SUPERSEDED
+  /** FE-07④ 来源：AI（人工触发的 AI 拟稿）/ AUTO（托管巡检自动拟稿）/ MANUAL（邮件中心人工修订保存）。 */
+  origin?: string;
   parentDraftId: string | null;
   executionMode: string; // MANUAL_COPY
   reviewedBy: string | null;
@@ -705,6 +707,8 @@ export type CreateOutreachDraftInput = {
   modelProvider: string;
   modelName: string;
   modelMode: string;
+  /** 来源标记，缺省 'AI'；换版继承母版。 */
+  origin?: string;
   parentDraftId: string | null;
 };
 
@@ -795,6 +799,8 @@ export type ReplyDraft = {
   modelMode: string;
   version: number;
   status: string; // DRAFT / REVIEWED / COPIED / EXECUTED / SUPERSEDED
+  /** FE-07④ 来源：AI（人工触发的 AI 拟稿）/ AUTO（托管巡检自动拟稿）/ MANUAL（邮件中心人工修订保存）。 */
+  origin?: string;
   parentDraftId: string | null;
   reviewedBy: string | null;
   reviewedAt: string | null;
@@ -828,6 +834,8 @@ export type CreateReplyDraftInput = {
   modelProvider: string;
   modelName: string;
   modelMode: string;
+  /** 来源标记，缺省 'AI'；换版继承母版。 */
+  origin?: string;
   parentDraftId: string | null;
 };
 

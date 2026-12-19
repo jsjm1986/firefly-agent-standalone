@@ -809,6 +809,7 @@ export async function registerMailCenterRoutes(app: FastifyInstance, context: Ma
       if (priorMsgs.length > 0) {
         const latestMsg = priorMsgs.at(-1);
         const draft = await repository.createReplyDraft(request.user, {
+          origin: 'MANUAL',
           companyId,
           conversationId: conversation.id,
           customerId: customer.id,
@@ -834,6 +835,7 @@ export async function registerMailCenterRoutes(app: FastifyInstance, context: Ma
         return { sent: false, savedAsDraft: true, draftKind: 'reply' as const, draft };
       }
       const draft = await repository.createOutreachDraft(request.user, {
+        origin: 'MANUAL',
         companyId,
         customerId: customer.id,
         channelId: emailChannel.id,

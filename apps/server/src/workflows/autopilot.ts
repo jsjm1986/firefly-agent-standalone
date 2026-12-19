@@ -1394,6 +1394,7 @@ async function runAutopilotCycleInner(
       const validIds = new Set(scopedClaims.map((c) => c.id));
       const evidenceIds = (generated.evidenceClaimIds ?? []).filter((cid) => validIds.has(cid));
       replyDraft = await repo.createReplyDraft(p, {
+        origin: 'AUTO',
         companyId,
         conversationId: conversation.id,
         customerId: customer.id,
@@ -2254,6 +2255,7 @@ async function runAutopilotCycleInner(
           targetLanguage,
         });
         const created = await repo.createOutreachDraft(p, {
+          origin: 'AUTO',
           companyId,
           customerId: customer.id,
           channelId: emailChannel.id,
@@ -2306,6 +2308,7 @@ async function runAutopilotCycleInner(
         const validIds = new Set(scopedClaims.map((c) => c.id));
         const evidenceIds = (generated.evidenceClaimIds ?? []).filter((cid) => validIds.has(cid));
         const created = await repo.createReplyDraft(p, {
+          origin: 'AUTO',
           companyId,
           conversationId: conversation.id,
           customerId: customer.id,
@@ -2666,6 +2669,12 @@ export async function getAutopilotDashboard(repo: Repository, p: Principal, comp
     evaluateFullAutoReadiness(repo, p, companyId).catch(() => undefined),
   ]);
 
+  // FE-02④：通道在线数如实统计——仅计有真实连通状态的通道（邮箱 + 社媒账号）。
+  // WhatsApp 业务号当前仅为资产登记（无真实连通状态，BE-07 路线未定），不计入以免伪造在线假象。
+  const socialAccounts = await repo.listSocialAccounts(p, companyId).catch(() => []);
+  const socialTotal = socialAccounts.length;
+  const socialOnline = socialAccounts.filter((a) => a.status === 'ACTIVE').length;
+
   const smtp = toPublicSmtpMailbox(smtpStored, today);
   const enabledPool = senderPool.filter((s) => s.enabled);
   const healthyPool = enabledPool.filter((s) => !s.circuitOpen);
@@ -2701,6 +2710,8 @@ export async function getAutopilotDashboard(repo: Repository, p: Principal, comp
     policy,
     mailReady: mailTransport !== 'NONE' && !circuitOpen,
     mailTransport,
+    channelsOnline: (mailTransport !== 'NONE' && !circuitOpen ? 1 : 0) + socialOnline,
+    channelsTotal: 1 + socialTotal,
     effectiveDailyCap: effectiveCap,
     assessmentDailyCap,
     ...(autonomyReadiness ? { autonomyReadiness } : {}),

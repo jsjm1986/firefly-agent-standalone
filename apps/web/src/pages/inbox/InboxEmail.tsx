@@ -17,6 +17,8 @@ type ReplyDraft = {
   kind: 'outreach' | 'reply';
   channelType: string;
   updatedAt: string;
+  /** FE-07④ 来源：AI 人工触发拟稿 / AUTO 托管自动 / MANUAL 人工修订。 */
+  origin?: string;
   from?: string;
   to?: string;
   id: string;
@@ -274,6 +276,21 @@ export function InboxReplyDrafts({
       {drafts.map((draft, index) => (
         <details key={draft.id} className="rg-draft" open={index === 0}>
           <summary>
+            <span
+              className="tag"
+              style={{
+                marginRight: 6,
+                background:
+                  draft.origin === 'AUTO' ? 'var(--accent-faint)' : draft.origin === 'MANUAL' ? '#f0fdf4' : 'var(--slate-100, #f1f5f9)',
+                color: draft.origin === 'AUTO' ? 'var(--accent)' : draft.origin === 'MANUAL' ? '#15803d' : 'var(--slate-600, #475569)',
+                border: 'none',
+              }}
+              title={
+                draft.origin === 'AUTO' ? '托管巡检自动拟稿' : draft.origin === 'MANUAL' ? '邮件中心人工修订保存' : '人工触发的 AI 拟稿'
+              }
+            >
+              {draft.origin === 'AUTO' ? '托管自动' : draft.origin === 'MANUAL' ? '人工修订' : 'AI 拟稿'}
+            </span>
             {draft.channelType} · {draft.subject || (draft.kind === 'outreach' ? '首次联系' : '回复草稿')} ·{' '}
             {draft.status === 'REVIEWED'
               ? '已复核'

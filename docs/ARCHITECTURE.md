@@ -358,7 +358,8 @@ type RetryPolicy = { maximumAttempts: number, initialIntervalMs: number, backoff
 ## 9. apps/web —— 对话优先前端
 
 - React 19、TypeScript、Vite 7、AntD 6。新版工作台使用交接包 `ui-prototype/firefly_workbench_ui.html` 的导航、颜色和组件样式，局部工具类样式及原有专业组件并存，原型示例脚本不参与业务执行。
-- `WorkspaceScope → Workbench → Routes` 默认定位唯一企业。七区依次为 `/` 外贸大脑、`/discovery` 精准获客、`/crm` 客户池、`/inbox` 全渠道沟通、`/trade` 报价与单证、`/knowledge` 企业画像和 `/hosting` 托管与通道。历史会话、SSE、AI2UI、客户抽屉和移动端导航由现有页面和工作台共同承载。专业路由及原有深链继续有效。
+- `WorkspaceScope → Workbench → Routes` 默认定位唯一企业。一级导航定版七项（FE-02）：`/` 外贸大脑、`/discovery` 精准获客、`/crm` 客户池、`/inbox` 全渠道沟通、`/content` 社媒运营（BE-08 发布链落地后升一级）、`/trade` 报价与单证、`/knowledge` 企业画像。`/hosting` 托管与通道降二级——经顶部常驻托管状态标识（模式+通道在线数 channelsOnline/channelsTotal，仅计有真实连通状态的邮箱与社媒账号；WhatsApp 仅资产登记无连通状态故不计入）到达，不进一级导航；隐藏页页头标题经 hiddenPages 元信息正确解析。模型与能力、系统自检、数据源注册表为设置页页签（同属二级）。历史会话、SSE、AI2UI、客户抽屉和移动端导航由现有页面和工作台共同承载。专业路由及原有深链继续有效。
+- 呈现层事实纪律（FE 系列）：①获客页「需求依据」只承载锚定证据——`leadPage` 投影仅在锚定链成功时下发 aiDemandReason/aiEvidenceQuote，缺失留空绝不回退原始摘录；buyer-ai-brief 的 aiSummary 不再回退 businessSummary（任意语种爬取片段充当依据即文档点名的错乱），raw 摘录仍按「企业简介」自有标签呈现；表格证据带来源链接。②草稿来源三元徽章——`outreach_drafts.origin` / `conversation_reply_drafts.origin`：AI（人工触发拟稿，缺省）/ AUTO（托管巡检自动，autopilot 周期三处创建点显式标记）/ MANUAL（邮件中心人工修订保存）；换版（relocalize）继承母版来源；inbox 草稿清单自动投影上屏。③托管页邮箱表格带最近同步时间戳与最近异常（数据来自邮件中心真实状态，池内逐箱无数据层如实空缺）。
 - 试算由服务端执行。报价数据修改后，预览需等到当前数据对应的试算完成。英文金额由共享格式化函数按十进制字符串处理，正式 PDF 使用不可变版本与实际出运金额。
 - **渲染器**：`ComponentRenderer` 按注册表映射到 React 组件；未注册组件渲染降级错误卡。所有交互发 `ui-actions`。
 - **确定性页面**（对话仍是主入口，专业页面承载强规则/高密度操作）：

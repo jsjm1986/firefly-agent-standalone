@@ -94,6 +94,14 @@ export function registerWorkbench(app: FastifyInstance, repository: Repository, 
           procurement: research(lead.profile),
           score: lead.fitScore,
           evidence: lead.evidence.slice(0, 12),
+          // FE-09④：AI 需求依据只在证据锚定成功时存在（锚定链保证 aiEvidenceQuote 逐字出自取证原文），
+          // 缺失时不下发——获客页按文档「无证据留空」，绝不回退原始摘录冒充需求依据。
+          ...(typeof lead.profile['aiDemandReason'] === 'string' && lead.profile['aiDemandReason']
+            ? {
+                aiDemandReason: lead.profile['aiDemandReason'],
+                ...(typeof lead.profile['aiEvidenceQuote'] === 'string' ? { aiEvidenceQuote: lead.profile['aiEvidenceQuote'] } : {}),
+              }
+            : {}),
           status: lead.status,
         })),
     };

@@ -421,12 +421,17 @@ function Hosting() {
       stop = true;
     };
   }, [id]);
+  // FE-05：时间戳随状态上屏——主邮箱最近同步/最近异常取自邮件中心真实状态；
+  // 池内邮箱暂无逐箱同步时间戳数据层，如实空缺而不编造。
+  const fmtAt = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleString('zh-CN', { hour12: false }) : '');
   const accounts = pool.map((a) => ({
     name: a.senderEmail,
     provider: 'SMTP',
     count: a.sentToday,
     cap: a.dailyLimit,
     state: a.circuitOpen ? '已熔断' : a.enabled ? '已启用' : '停用',
+    at: '',
+    error: a.circuitOpen && a.circuitReason ? a.circuitReason : '',
   }));
   const primary = mail?.mailbox;
   if (primary?.senderEmail && !accounts.some((a) => a.name === primary.senderEmail))
@@ -436,6 +441,8 @@ function Hosting() {
       count: primary.sentToday,
       cap: primary.effectiveDailyCap,
       state: primary.circuitOpen ? '已熔断' : primary.connected ? '已连接' : '待授权',
+      at: fmtAt(primary.lastSyncAt),
+      error: primary.circuitOpen && primary.circuitReason ? primary.circuitReason : (primary.lastError ?? ''),
     });
   return (
     <main className="wb-page space-y-4">
@@ -455,6 +462,7 @@ function Hosting() {
                 <th>通道</th>
                 <th>今日/上限</th>
                 <th>运行状态</th>
+                <th>最近动态</th>
               </tr>
             </thead>
             <tbody>
@@ -466,6 +474,15 @@ function Hosting() {
                     {a.count} / {a.cap}
                   </td>
                   <td>{a.state}</td>
+                  <td className="text-[12px]">
+                    {a.at ? <div>{a.at} 同步</div> : null}
+                    {a.error ? (
+                      <div className="text-red-600 max-w-[240px] truncate" title={a.error}>
+                        {a.error}
+                      </div>
+                    ) : null}
+                    {!a.at && !a.error ? '—' : null}
+                  </td>
                 </tr>
               ))}
             </tbody>

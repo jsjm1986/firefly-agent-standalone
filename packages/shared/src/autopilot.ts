@@ -372,6 +372,9 @@ export type AutopilotDashboard = {
   policy: AutopilotPolicy;
   mailReady: boolean;
   mailTransport: 'ZOHO' | 'SMTP' | 'NONE';
+  /** 在线通道数 / 通道总数（邮箱 + 已接入社媒账号；WhatsApp 仅资产登记无连通状态，不计入）。 */
+  channelsOnline?: number;
+  channelsTotal?: number;
   effectiveDailyCap: number;
   sentToday: number;
   bounceRatePct: number;

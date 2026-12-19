@@ -435,8 +435,27 @@ export function Buyers({ crm }: { crm: boolean }) {
                           {c.isExercise || c.modelMode === 'fake' || c.modelMode === 'simulated' ? ' · 演练' : ''}
                         </div>
                         <div className="text-[12px] mt-1 line-clamp-2">
-                          {c.sourceCount && '合并 ' + c.sourceCount + ' 条来源 · '}
-                          {c.evidence?.[0]?.claim}
+                          {c.sourceCount ? '合并 ' + c.sourceCount + ' 条来源 · ' : ''}
+                          {c.aiDemandReason ? (
+                            <>
+                              {c.aiDemandReason}
+                              {c.aiEvidenceQuote ? <span className="wb-muted">「{c.aiEvidenceQuote}」</span> : null}
+                            </>
+                          ) : c.evidence?.[0]?.claim ? (
+                            c.evidence[0].sourceUrl ? (
+                              <a
+                                className="buyer-link"
+                                href={c.evidence[0].sourceUrl}
+                                target="_blank"
+                                rel="noreferrer noopener"
+                                title={c.evidence[0].sourceTitle || c.evidence[0].sourceUrl}
+                              >
+                                {c.evidence[0].claim}
+                              </a>
+                            ) : (
+                              c.evidence[0].claim
+                            )
+                          ) : null}
                         </div>
                       </td>
                       <td className="max-w-[235px]">

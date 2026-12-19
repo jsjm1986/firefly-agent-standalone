@@ -53,6 +53,9 @@ export type Buyer = {
   product?: string;
   modelMode?: string;
   score?: number;
+  /** FE-09④：锚定链保证的需求研判与逐字证据摘录，缺失即无证据（获客页留空）。 */
+  aiDemandReason?: string;
+  aiEvidenceQuote?: string;
   isExercise?: boolean;
   lei?: string;
   websiteVerifiedAt?: string;

@@ -276,9 +276,11 @@ export async function getBuyerAiBrief(
   })();
   const aiOutreachAngle = aiOutreachAngleRaw || extractedAngleFromSummary;
   const supplyRole = typeof prof['supplyChainRole'] === 'string' ? prof['supplyChainRole'].trim() : '';
+  // FE-09④：AI 研判摘要不回退 businessSummary——该字段混有任意语种原始爬取片段，
+  // 充当「需求依据」即文档点名的依据错乱。锚定需求依据缺失时用结构化中文模板，raw 摘录
+  // 仍按「企业简介」自有标签在详情呈现（ui-blocks），不冒充研判结论。
   const baseSummary =
     aiDemandReason ||
-    businessSummary ||
     `${customer.legalName}（${customer.countryCode}，${customer.buyerType || '采购方'}${supplyRole ? ` · ${supplyRole}` : ''}），当前状态 ${customer.status}。`;
 
   const memorySummary = extractCommunicationMemories(customer);
