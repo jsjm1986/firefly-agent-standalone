@@ -78,6 +78,70 @@ const params = z.object({ companyId: z.string().uuid(), customerId: z.string().u
 const incomingKey = (id: string, mid: string) => 'wa:' + id + ':' + mid;
 const waKind = 'DISPATCH';
 
+export type WhatsAppHealthState = 'OK' | 'AUTH_ERROR' | 'UNREACHABLE';
+
+const healthKey = (phoneNumberId: string) => 'wa-health:' + phoneNumberId;
+
+/** 通道健康落库（workspace 记录，免迁移）：状态+最近成功/失败时间，事实源为真实官方响应。 */
+async function recordHealth(
+  repo: Repository,
+  p: Principal,
+  companyId: string,
+  phoneNumberId: string,
+  patch: { state: WhatsAppHealthState; lastError?: string; success?: boolean },
+) {
+  const key = healthKey(phoneNumberId);
+  const old = (await repo.listWorkspaceRecords(p, companyId, 'DISPATCH', key))[0]?.data ?? {};
+  const now = new Date().toISOString();
+  await repo.updateWorkspaceRecord(p, companyId, 'DISPATCH', key, {
+    ...old,
+    state: patch.state,
+    ...(patch.success ? { lastSuccessAt: now } : { lastErrorAt: now, lastError: (patch.lastError ?? '').slice(0, 300) }),
+    checkedAt: now,
+  });
+}
+
+/**
+ * 主动探测单路由：GET /{version}/{phoneNumberId} 轻量元数据调用。
+ * 401/403 → AUTH_ERROR（令牌失效=官方通道的「掉线」等价语义）；
+ * 网络/5xx → UNREACHABLE（不确定，不翻转既有机密状态）；
+ * 200 → OK。返回健康状态供调用方复用。
+ */
+export async function probeWhatsAppRoute(
+  repo: Repository,
+  cfg: { version: string },
+  route: { tenantId: string; companyId: string; userId: string; phoneNumberId: string; accessToken: string },
+  requestGraph: typeof fetch = fetch,
+): Promise<WhatsAppHealthState> {
+  const scope: Principal = { tenantId: route.tenantId, userId: route.userId, role: 'OPERATOR', email: '' };
+  let state: WhatsAppHealthState;
+  let lastError = '';
+  try {
+    const response = await requestGraph('https://graph.facebook.com/' + cfg.version + '/' + route.phoneNumberId, {
+      headers: { authorization: 'Bearer ' + route.accessToken },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (response.ok) {
+      state = 'OK';
+    } else if (response.status === 401 || response.status === 403) {
+      state = 'AUTH_ERROR';
+      lastError = '官方令牌失效或权限被撤销（HTTP ' + response.status + '）';
+    } else {
+      state = 'UNREACHABLE';
+      lastError = '官方接口异常（HTTP ' + response.status + '）';
+    }
+  } catch {
+    state = 'UNREACHABLE';
+    lastError = '无法连接官方接口（网络超时或中断）';
+  }
+  try {
+    await recordHealth(repo, scope, route.companyId, route.phoneNumberId, { state, lastError, success: state === 'OK' });
+  } catch {
+    // 健康落库失败不阻断探测结果返回
+  }
+  return state;
+}
+
 export function registerWhatsApp(app: FastifyInstance, repo: Repository, env: ServerEnv, requestGraph: typeof fetch = fetch) {
   const cfg = load(env);
   const routes = cfg?.routes ?? [];
@@ -197,7 +261,24 @@ export function registerWhatsApp(app: FastifyInstance, repo: Repository, env: Se
     if (!(await repo.getCompany(req.user, companyId))) throw new AppError(404, 'COMPANY_NOT_FOUND', '企业不存在');
     const pending = await repo.listWorkspaceRecords(req.user, companyId, waKind, 'wa-unmatched:');
     return {
-      accounts: scoped(req.user, companyId).map(({ name, phoneNumberId, displayPhone }) => ({ name, phoneNumberId, displayPhone })),
+      accounts: await Promise.all(
+        scoped(req.user, companyId).map(async ({ name, phoneNumberId, displayPhone }) => {
+          const health = (await repo.listWorkspaceRecords(req.user, companyId, waKind, healthKey(phoneNumberId)))[0]?.data;
+          return {
+            name,
+            phoneNumberId,
+            displayPhone,
+            health: health
+              ? {
+                  state: health['state'] ?? null,
+                  lastError: health['lastError'] ?? null,
+                  lastSuccessAt: health['lastSuccessAt'] ?? null,
+                  checkedAt: health['checkedAt'] ?? null,
+                }
+              : null,
+          };
+        }),
+      ),
       pending: pending
         .filter((r) => r.data['state'] === 'UNMATCHED')
         .map((r) => ({ key: r.recordKey, from: r.data['from'], phoneNumberId: r.data['phoneNumberId'], at: r.data['at'] })),
@@ -216,6 +297,16 @@ export function registerWhatsApp(app: FastifyInstance, repo: Repository, env: Se
       await repo.updateWorkspaceRecord(req.user, companyId, waKind, key, { ...row.data, body: '', state: 'MATCHED' });
       return { matched: true };
     });
+  });
+  app.post(base + '/probe', { preHandler: requireRole(...writeRoles) }, async (req) => {
+    const { companyId } = params.pick({ companyId: true }).parse(req.params);
+    if (!cfg) throw unavailable();
+    const results: Record<string, WhatsAppHealthState> = {};
+    for (const route of scoped(req.user, companyId)) {
+      await actor(route);
+      results[route.phoneNumberId] = await probeWhatsAppRoute(repo, cfg, route, requestGraph);
+    }
+    return { results };
   });
   const thread = base + '/:customerId';
   async function session(p: Principal, companyId: string, customerId: string) {
@@ -315,10 +406,18 @@ export function registerWhatsApp(app: FastifyInstance, repo: Repository, env: Se
             context: { message_id: latest.externalReference!.slice(('wa:' + route.phoneNumberId + ':').length) },
           }),
         });
-        if (!response.ok && response.status >= 400 && response.status < 500 && response.status !== 408)
+        if (!response.ok && response.status >= 400 && response.status < 500 && response.status !== 408) {
+          // 被动健康信号：鉴权类拒绝记 AUTH_ERROR（令牌失效），其余 4xx 属窗口/参数语义不翻转通道状态。
+          if (response.status === 401 || response.status === 403)
+            await recordHealth(repo, p, companyId, route.phoneNumberId, {
+              state: 'AUTH_ERROR',
+              lastError: '发送被官方拒绝（HTTP ' + response.status + '），令牌可能已失效',
+            });
           throw new AppError(409, 'WA_REJECTED', '官方通道拒绝请求，请检查授权、号码和回复窗口。');
+        }
         if (!response.ok) throw new Error();
         mid = z.object({ messages: z.array(z.object({ id: z.string().min(1) })).min(1) }).parse(await response.json()).messages[0]!.id;
+        await recordHealth(repo, p, companyId, route.phoneNumberId, { state: 'OK', success: true });
       } catch (e) {
         if (e instanceof AppError) throw e;
         throw new AppError(502, 'WA_UNCERTAIN', '尚未收到可靠回执，请核对业务号消息，切勿重复发送。');

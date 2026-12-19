@@ -4,8 +4,9 @@ import { apiRequest } from '../api/client';
 import { useWorkspace } from '../WorkspaceScope';
 import { useBench } from './state';
 type Account = { name?: string; pageUrl?: string; accountId?: string; resourceId?: string; prepared: boolean };
+type CloudHealth = { state: string | null; lastError: string | null; lastSuccessAt: string | null; checkedAt: string | null } | null;
 type Cloud = {
-  accounts: { name: string; phoneNumberId: string; displayPhone: string }[];
+  accounts: { name: string; phoneNumberId: string; displayPhone: string; health?: CloudHealth }[];
   pending: { from: string; phoneNumberId: string; key: string; at: string }[];
 };
 export function WhatsAppAccounts({
@@ -70,13 +71,56 @@ export function WhatsAppAccounts({
   }
   const configured = (
     <>
-      {cloud.accounts.map((c) => (
-        <div className="flex flex-wrap gap-2 justify-between" key={c.phoneNumberId}>
-          <strong>{c.name}</strong>
-          {c.displayPhone}
-          <span className="tag tag-green">Cloud API 已配置</span>
-        </div>
-      ))}
+      {cloud.accounts.map((c) => {
+        const health = c.health;
+        const badge = !health?.state ? (
+          <span className="tag">未探测</span>
+        ) : health.state === 'OK' ? (
+          <span className="tag tag-green">通道正常</span>
+        ) : health.state === 'AUTH_ERROR' ? (
+          <span className="tag tag-red" title={health.lastError ?? ''}>
+            授权失效
+          </span>
+        ) : (
+          <span className="tag tag-amber" title={health.lastError ?? ''}>
+            探测不可达
+          </span>
+        );
+        return (
+          <div className="flex flex-wrap gap-2 justify-between items-center" key={c.phoneNumberId}>
+            <strong>{c.name}</strong>
+            {c.displayPhone}
+            <span className="tag tag-green">Cloud API 已配置</span>
+            {badge}
+            {health?.lastSuccessAt ? (
+              <small className="text-tertiary">最近连通 {new Date(health.lastSuccessAt).toLocaleString()}</small>
+            ) : null}
+            {['ADMIN', 'OWNER', 'OPERATOR'].includes(role) ? (
+              <button
+                className="btn-outline"
+                disabled={busy}
+                onClick={async () => {
+                  working(true);
+                  try {
+                    const res = await apiRequest<{ results: Record<string, string> }>(official + '/probe', { method: 'POST', body: {} });
+                    const state = res.results[c.phoneNumberId];
+                    reload((n) => n + 1);
+                    if (state === 'OK') message.success('通道正常');
+                    else if (state === 'AUTH_ERROR') message.error('授权失效——请更新访问令牌并重启服务');
+                    else message.warning('官方接口暂不可达，请稍后重试');
+                  } catch (e) {
+                    message.error((e as Error).message);
+                  } finally {
+                    working(false);
+                  }
+                }}
+              >
+                测试连接
+              </button>
+            ) : null}
+          </div>
+        );
+      })}
       {cloud.pending.length > 0 && (
         <details>
           <summary className="cursor-pointer">待匹配来信 ({cloud.pending.length})</summary>

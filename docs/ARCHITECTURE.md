@@ -340,6 +340,7 @@ type RetryPolicy = { maximumAttempts: number, initialIntervalMs: number, backoff
 - `GET / PUT /api/v1/companies/:companyId/whatsapp-accounts` 基于企业集成记录管理多个业务号，管理权限方可登记。登记不授予发送权限。社媒草稿沿用批量拟稿与人工复核、复制、站外发送登记动作。
 - 邮件中心复用已复核邮件投递。正式报价等直接投递使用 `DISPATCH` 记录和版本占位，通道结果不明时保留记录防止重发。MX 和公开地址不足以确认收件人。陌生询盘和同域来信保留实际发件地址，等待人工核对。IMAP 回复进入反馈和跟进策略。
 - WhatsApp 官方通道通过服务端 WHATSAPP_CLOUD_CONFIG 启用。迁移 20261237 新增消息来源。webhooks/whatsapp 对原始字节验签并按 WABA 与号码 ID 定位租户、企业和审计成员。来信匹配唯一已确认渠道，未匹配记录、来源摘要、发送占位及回执复用 DISPATCH。仅对最新官方来信在 24 小时内经逐条确认按原号回复，加入停联、反馈和跟进判断。见 [接入与验收](WHATSAPP_CLOUD.md)。
+- **BE-07 通道健康链（2026-12-19 收口）**：官方 Cloud API 无扫码掉线概念，**令牌失效/权限撤销即通道「掉线」等价语义**。双信号检测——主动：`whatsapp-health-watch.ts` 每 6 小时轻量 GET 号码元数据（+「测试连接」端点手动触发）；被动：发送被官方 401/403 拒绝即时落库。健康态（OK/AUTH_ERROR/UNREACHABLE+最近成功/失败时间）以 workspace 记录 `wa-health:<phoneNumberId>` 落库（免迁移），AUTH_ERROR 经 announce 升级主对话（按号按日幂等）+ system-health 聚合 WARNING 面，前端业务号行带状态徽章。UNREACHABLE（网络/5xx）为不确定态不翻转既有机密判定。
 - 公开采购读取 TED 投标及申请截止日。单一买方、单一邮箱、产品匹配、日期明确且未过期才可纳入项目咨询资料。标注 PROJECT_ONLY，保留来源和 MX 结果，禁止自动转成可营销渠道。客户抽屉从检索资料及入池时留存的 researchOrigins 汇总采购证据。企业能力摘要只引用可回查的有效、已批准、非敏感事实。
 - 手工邮件确认时绑定 expectedFrom，发送时复查该 SMTP 发件号的可用性，托管继续使用发件池。报价按日期读取欧洲央行参考价，保留来源、采纳日所选的基准日期和手工录入。批量下载校验同租户、企业和版本，每包最多 25 份已存单证并审计。
 - 精准获客页的 `/discovery?tab=procurement` 复用当前企业的 `/workspace/development`、`/workspace/procurement-watches` 和既有监测任务。按公告展示跟进、标书核对、待补证据、历史四类，支持搜索、分批显示和预填 AI 核对请求。同名客户只供人工核实。筛选和打开详情不启动外部查询。

@@ -108,6 +108,26 @@ export function registerSystemHealthRoutes(app: FastifyInstance, deps: SystemHea
       });
     }
 
+    // 4.5 WhatsApp 官方通道异常（BE-07 收口：令牌失效=官方通道「掉线」等价语义）
+    {
+      const waHealthRows = (await repository
+        .listWorkspaceRecords(request.user, companyId, 'DISPATCH', 'wa-health:')
+        .catch(() => [])) as Array<{
+        recordKey: string;
+        data: Record<string, unknown>;
+      }>;
+      const waBad = waHealthRows.filter((row) => row.data['state'] === 'AUTH_ERROR');
+      if (waBad.length > 0) {
+        items.push({
+          key: 'whatsapp-cloud',
+          severity: 'WARNING',
+          title: `${waBad.length} 个 WhatsApp 业务号授权失效`,
+          detail: String(waBad[0]?.data['lastError'] ?? '官方令牌失效或权限被撤销'),
+          actionHint: '到托管与通道 WhatsApp 区「测试连接」核实，并更新 WHATSAPP_CLOUD_CONFIG 令牌后重启',
+        });
+      }
+    }
+
     // 5. 数据源连通实测失败（仅已配置密钥/免 key 源的最近失败）
     if (deps.dataSourceHealth) {
       const healthRows = await deps.dataSourceHealth.listAll().catch(() => []);

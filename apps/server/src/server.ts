@@ -120,6 +120,7 @@ import { registerBillingHooks } from './model/billing-hooks.js';
 import { registerModelSlotsRoutes } from './routes/model-slots.js';
 import { registerBillingRoutes } from './routes/billing.js';
 import { startBalanceWatch } from './model/balance-watch.js';
+import { startWhatsAppHealthWatch } from './routes/whatsapp-health-watch.js';
 import { startFailureEscalation } from './workflows/escalation.js';
 import { flushMemoryFromEvents, formatCompanyMemoryForPrompt, getCompanyMemory } from './workflows/company-memory.js';
 import { formatProductSpecsForAiPrompt, listProductAiSpecs } from './workflows/product-ai-spec.js';
@@ -1227,6 +1228,16 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
           onLog: (msg) => app.log.info(msg),
         })
       : null;
+  // BE-07 收口：WhatsApp 官方通道令牌健康周期探测（配置存在时）。
+  const stopWhatsAppHealthWatch = env.WHATSAPP_CLOUD_CONFIG
+    ? startWhatsAppHealthWatch({
+        repository,
+        env,
+        announce: announceDeps,
+        ...(options.fetchFn ? { fetcher: options.fetchFn as never } : {}),
+        onLog: (msg) => app.log.info(msg),
+      })
+    : null;
   const stopAutopilotWatchdog =
     pool && durableEngine && env.NODE_ENV !== 'test'
       ? startAutopilotWatchdog({
@@ -1246,6 +1257,7 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
     unsubscribeResume();
     unsubscribeEscalation();
     stopBalanceWatch?.();
+    stopWhatsAppHealthWatch?.();
     await workflowUiBinder.stop();
     await workflowRunner.stop?.();
     await initialRecovery;
