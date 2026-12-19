@@ -256,12 +256,34 @@ const mapTx = (row: Record<string, unknown>): BalanceTransaction => ({
   createdAt: new Date(String(row.created_at)).toISOString(),
 });
 
+/** 单语句读也必须有租户上下文：RLS 谓词在 GUC 缺失时=null 过滤一切——
+ * 不设上下文的读不是报错而是静默返回空（余额显示为零的假象），比响铃更危险。
+ * 事务级 set_config（is_local=true）随 COMMIT/ROLLBACK 释放，不污染连接池复用。 */
+async function readWithTenant<T>(pool: PoolLike, tenantId: string, fn: (client: { query: PoolLike['query'] }) => Promise<T>): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query("SELECT set_config('app.tenant_id', $1, true)", [tenantId]);
+    const result = await fn(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
 export function createPostgresMeteringStore(pool: PoolLike): MeteringStore {
   return {
     async recordUsageWithDeduction(input) {
       const client = await pool.connect();
       try {
         await client.query('BEGIN');
+        // RLS 租户上下文：metering/billing 裸表已启用行级安全（迁移 20261271），
+        // 受限角色下缺失 set_config 会被 WITH CHECK 拒绝——宁可响铃不可静默丢账。
+        await client.query("SELECT set_config('app.tenant_id', $1, true)", [input.tenantId]);
         // 条件扣减：余额不足则整事务回滚——账单与余额永不脱节。
         const ded = await client.query(
           `INSERT INTO tenant_balances(tenant_id, balance_cents, updated_at) VALUES($1, 0, now())
@@ -311,24 +333,29 @@ export function createPostgresMeteringStore(pool: PoolLike): MeteringStore {
       }
     },
     async readBalanceCents(tenantId) {
-      const res = await pool.query('SELECT balance_cents FROM tenant_balances WHERE tenant_id=$1', [tenantId]);
-      return res.rows.length ? Number(res.rows[0]!.balance_cents) : 0;
+      return readWithTenant(pool, tenantId, async (client) => {
+        const res = await client.query('SELECT balance_cents FROM tenant_balances WHERE tenant_id=$1', [tenantId]);
+        return res.rows.length ? Number(res.rows[0]!.balance_cents) : 0;
+      });
     },
     async getBalanceView(tenantId) {
-      const res = await pool.query('SELECT * FROM tenant_balances WHERE tenant_id=$1', [tenantId]);
-      if (!res.rows.length) return { tenantId, balanceCents: 0, currency: 'USD', updatedAt: new Date().toISOString() };
-      const row = res.rows[0]!;
-      return {
-        tenantId,
-        balanceCents: Number(row.balance_cents),
-        currency: String(row.currency ?? 'USD'),
-        updatedAt: new Date(String(row.updated_at)).toISOString(),
-      };
+      return readWithTenant(pool, tenantId, async (client) => {
+        const res = await client.query('SELECT * FROM tenant_balances WHERE tenant_id=$1', [tenantId]);
+        if (!res.rows.length) return { tenantId, balanceCents: 0, currency: 'USD', updatedAt: new Date().toISOString() };
+        const row = res.rows[0]!;
+        return {
+          tenantId,
+          balanceCents: Number(row.balance_cents),
+          currency: String(row.currency ?? 'USD'),
+          updatedAt: new Date(String(row.updated_at)).toISOString(),
+        };
+      });
     },
     async adjustBalance(tenantId, amountCents, kind, note, actorUserId, idempotencyKey) {
       const client = await pool.connect();
       try {
         await client.query('BEGIN');
+        await client.query("SELECT set_config('app.tenant_id', $1, true)", [tenantId]);
         await client.query(
           `INSERT INTO tenant_balances(tenant_id, balance_cents, updated_at) VALUES($1, 0, now())
            ON CONFLICT(tenant_id) DO NOTHING`,
@@ -374,20 +401,24 @@ export function createPostgresMeteringStore(pool: PoolLike): MeteringStore {
       }
     },
     async listEvents(tenantId, opts) {
-      const res = await pool.query(
-        `SELECT * FROM metering_events WHERE tenant_id=$1
-           AND ($2::timestamptz IS NULL OR created_at >= $2) AND ($3::timestamptz IS NULL OR created_at <= $3)
-         ORDER BY created_at DESC LIMIT $4`,
-        [tenantId, opts?.since ?? null, opts?.until ?? null, opts?.limit ?? 200],
-      );
-      return res.rows.map(mapEvent);
+      return readWithTenant(pool, tenantId, async (client) => {
+        const res = await client.query(
+          `SELECT * FROM metering_events WHERE tenant_id=$1
+             AND ($2::timestamptz IS NULL OR created_at >= $2) AND ($3::timestamptz IS NULL OR created_at <= $3)
+           ORDER BY created_at DESC LIMIT $4`,
+          [tenantId, opts?.since ?? null, opts?.until ?? null, opts?.limit ?? 200],
+        );
+        return res.rows.map(mapEvent);
+      });
     },
     async listTransactions(tenantId, limit = 100) {
-      const res = await pool.query('SELECT * FROM balance_transactions WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2', [
-        tenantId,
-        limit,
-      ]);
-      return res.rows.map(mapTx);
+      return readWithTenant(pool, tenantId, async (client) => {
+        const res = await client.query('SELECT * FROM balance_transactions WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT $2', [
+          tenantId,
+          limit,
+        ]);
+        return res.rows.map(mapTx);
+      });
     },
   };
 }

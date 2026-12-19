@@ -20,6 +20,13 @@ const envSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
     DATABASE_URL: optionalNonEmpty,
+    // 平台跨租户运维通道（firefly_service/BYPASSRLS）：生产显式配置后 platform* 操作
+    // 走独立角色池，业务流量池（firefly_app/NOBYPASSRLS）的 RLS 才真正收束（迁移 20261271）。
+    // 缺省回退 DATABASE_URL 同池——dev 便利，生产部署工序负责注入。
+    DATABASE_SERVICE_URL: optionalNonEmpty,
+    // 启动时自动跑迁移：dev 便利默认开；受限角色 hardened 部署必须关——
+    // 迁移是运维动作（npm run migrate 以高权限身份执行），不是运行时职责。
+    RUN_MIGRATIONS_ON_BOOT: optionalNonEmpty,
     JWT_SECRET: z.string().min(16, 'JWT_SECRET 至少 16 位'),
     MODEL_PROVIDER: z.enum(['fake', 'openai', 'deepseek', 'hybrid']).default('fake'),
     WHATSAPP_CLOUD_CONFIG: optionalNonEmpty,
@@ -110,6 +117,7 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
   for (const key of [
     'NODE_ENV',
     'DATABASE_URL',
+    'DATABASE_SERVICE_URL',
     'JWT_SECRET',
     'MODEL_PROVIDER',
     'WHATSAPP_CLOUD_CONFIG',
@@ -176,6 +184,8 @@ export function testEnv(overrides: Partial<ServerEnv> = {}): ServerEnv {
   return {
     NODE_ENV: 'test',
     DATABASE_URL: undefined,
+    DATABASE_SERVICE_URL: undefined,
+    RUN_MIGRATIONS_ON_BOOT: undefined,
     JWT_SECRET: 'test-secret-test-secret',
     MODEL_PROVIDER: 'fake',
     WHATSAPP_CLOUD_CONFIG: undefined,

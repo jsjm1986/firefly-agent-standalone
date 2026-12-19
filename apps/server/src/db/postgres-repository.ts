@@ -178,11 +178,18 @@ export class PostgresRepository implements Repository {
    */
   private readonly expectedMigration?: string;
 
-  constructor(connectionStringOrPool: string | Pool, expectedMigration?: string) {
+  constructor(connectionStringOrPool: string | Pool, expectedMigration?: string, servicePool?: Pool) {
     this.pool =
       typeof connectionStringOrPool === 'string' ? new Pool({ connectionString: connectionStringOrPool, max: 10 }) : connectionStringOrPool;
     if (expectedMigration) this.expectedMigration = expectedMigration;
+    // 平台跨租户运维池（firefly_service/BYPASSRLS）：仅 platform* 方法使用——
+    // 业务流量池在受限角色下 RLS 真正收束，平台面保持既有跨租户语义不变。
+    // 缺省回退主池（dev 便利）；生产由装配层显式注入（迁移 20261271）。
+    this.servicePool = servicePool ?? this.pool;
   }
+
+  /** 平台运维池：platform* 跨租户操作的专用通道。 */
+  protected servicePool: Pool;
 
   /**
    * 租户事务：BEGIN → set_config('app.tenant_id', tenantId, true)（仅当前事务生效）
@@ -425,7 +432,7 @@ export class PostgresRepository implements Repository {
   // ---- 平台运营后台（跨租户直查，不进行 tenantTx——调用方是平台名册操作员，路由层把守）----
 
   async platformListTenants(): Promise<PlatformTenantSummary[]> {
-    const result = await this.pool.query(
+    const result = await this.servicePool.query(
       `SELECT t.id, t.name, t.slug, t.created_at, t.status, t.status_note, t.status_changed_at,
               (SELECT count(*) FROM users u WHERE u.tenant_id=t.id) AS user_count,
               (SELECT count(*) FROM companies c WHERE c.tenant_id=t.id) AS company_count,
@@ -460,19 +467,19 @@ export class PostgresRepository implements Repository {
     const tenant = summaries.find((row) => row.id === tenantId) ?? null;
     if (!tenant) return null;
     const [members, companies, usage] = await Promise.all([
-      this.pool.query(
+      this.servicePool.query(
         `SELECT u.id, u.email, u.display_name, u.role, u.status, u.created_at,
                 (SELECT max(ai.last_login_at) FROM auth_identities ai WHERE ai.user_id=u.id) AS last_login_at
          FROM users u WHERE u.tenant_id=$1 ORDER BY u.created_at`,
         [tenantId],
       ),
-      this.pool.query(
+      this.servicePool.query(
         `SELECT c.id, c.display_name, c.legal_name, c.created_at,
                 (SELECT count(*) FROM customer_records r WHERE r.company_id=c.id) AS customer_count
          FROM companies c WHERE c.tenant_id=$1 ORDER BY c.created_at`,
         [tenantId],
       ),
-      this.pool.query(
+      this.servicePool.query(
         `SELECT capability, sum(total_tokens) AS total_tokens, sum(cost_cents) AS cost_cents
          FROM metering_events WHERE tenant_id=$1 GROUP BY capability ORDER BY cost_cents DESC`,
         [tenantId],
@@ -504,7 +511,7 @@ export class PostgresRepository implements Repository {
   }
 
   async platformSetTenantStatus(tenantId: string, status: 'ACTIVE' | 'DISABLED', note?: string): Promise<void> {
-    await this.pool.query('UPDATE tenants SET status=$2, status_note=$3, status_changed_at=now() WHERE id=$1', [
+    await this.servicePool.query('UPDATE tenants SET status=$2, status_note=$3, status_changed_at=now() WHERE id=$1', [
       tenantId,
       status,
       note ?? null,
@@ -512,7 +519,7 @@ export class PostgresRepository implements Repository {
   }
 
   async platformSetUserStatus(userId: string, status: 'ACTIVE' | 'DISABLED', note?: string): Promise<void> {
-    const client = await this.pool.connect();
+    const client = await this.servicePool.connect();
     try {
       await client.query('BEGIN');
       await client.query('UPDATE users SET status=$2, status_note=$3, status_changed_at=now() WHERE id=$1', [userId, status, note ?? null]);
@@ -542,7 +549,7 @@ export class PostgresRepository implements Repository {
       'trade_documents',
       'workspace_business_records',
     ];
-    const client = await this.pool.connect();
+    const client = await this.servicePool.connect();
     try {
       await client.query('BEGIN');
       for (const table of orphanTables) {
@@ -560,7 +567,7 @@ export class PostgresRepository implements Repository {
 
   async platformListUsers(search?: string): Promise<import('./types.js').PlatformUserRow[]> {
     const pattern = search?.trim() ? '%' + search.trim().toLowerCase() + '%' : null;
-    const result = await this.pool.query(
+    const result = await this.servicePool.query(
       `SELECT u.id, u.email, u.display_name, u.role, u.status, u.tenant_id, u.created_at,
               t.name AS tenant_name, t.status AS tenant_status,
               (SELECT max(ai.last_login_at) FROM auth_identities ai WHERE ai.user_id=u.id) AS last_login_at
@@ -584,7 +591,7 @@ export class PostgresRepository implements Repository {
   }
 
   async platformSetUserPassword(userId: string, passwordHash: string): Promise<void> {
-    const client = await this.pool.connect();
+    const client = await this.servicePool.connect();
     try {
       await client.query('BEGIN');
       await client.query('UPDATE users SET password_hash=$2 WHERE id=$1', [userId, passwordHash]);
@@ -601,7 +608,7 @@ export class PostgresRepository implements Repository {
   async platformDeleteUser(userId: string): Promise<void> {
     // auth_identities 对 users 是 FK CASCADE——单行删除带走身份行；
     // 审计/消息等 Soft reference 不阻塞（历史事实本就该存活）。
-    await this.pool.query('DELETE FROM users WHERE id=$1', [userId]);
+    await this.servicePool.query('DELETE FROM users WHERE id=$1', [userId]);
   }
 
   async getAuthAccountStatus(userId: string): Promise<{ userStatus: string; tenantId: string; tenantStatus: string } | null> {

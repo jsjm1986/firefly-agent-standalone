@@ -314,11 +314,17 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
     throw new Error('生产环境必须配置 DATABASE_URL（PostgreSQL 连接串）');
   }
   const pool = options.pool ?? (env.DATABASE_URL ? new Pool({ connectionString: env.DATABASE_URL }) : undefined);
-  if (pool && options.runMigrations !== false) {
+  // hardened 部署（RUN_MIGRATIONS_ON_BOOT=false）跳过启动迁移：受限业务角色无 DDL
+  // 权限，迁移由部署工序以高权限身份显式执行；版本对齐由健康检查 expectedMigration 把关。
+  const migrateOnBoot = env.RUN_MIGRATIONS_ON_BOOT !== 'false';
+  if (pool && options.runMigrations !== false && migrateOnBoot) {
     await runMigrations(pool, MIGRATIONS_DIR);
   }
   const latestMigration = (await listMigrationFiles(MIGRATIONS_DIR).catch(() => [] as string[])).at(-1);
-  const repository = options.repository ?? (pool ? new PostgresRepository(pool, latestMigration) : new MemoryRepository());
+  // 平台运维池：DATABASE_SERVICE_URL 显式配置时独立成池（firefly_service/BYPASSRLS），
+  // 否则回退业务主池（dev/未整改环境语义不变——platform* 方法行为与整改前完全一致）。
+  const servicePool = env.DATABASE_SERVICE_URL ? new Pool({ connectionString: env.DATABASE_SERVICE_URL }) : undefined;
+  const repository = options.repository ?? (pool ? new PostgresRepository(pool, latestMigration, servicePool) : new MemoryRepository());
   const harnessStore = options.harnessStore ?? (pool ? new PostgresHarnessStore(pool) : new MemoryHarnessStore());
   // 数据源健康存取单一实例：探测记录与自检聚合共用（内存模式拆两会分裂事实）。
   const dataSourceHealth = pool ? createPostgresDataSourceHealthStore(pool) : createMemoryDataSourceHealthStore();
