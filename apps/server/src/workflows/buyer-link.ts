@@ -99,7 +99,15 @@ export function linkBuyer(c: SupplyCandidate, country: string, now = Date.now(),
           : check === 'VALID'
             ? 'CHECKED'
             : 'DOMAIN';
-    people.push({ name: a.name, role: a.role, sourceUrl: f.sourceUrl, email: mail === 'RISK' ? undefined : email, mail });
+    people.push({
+      name: a.name,
+      role: a.role,
+      checkedAt: a.checkedAt,
+      job: a.job === 'CORROBORATED' ? 'CORROBORATED' : 'LISTED',
+      sourceUrl: f.sourceUrl,
+      email: mail === 'RISK' ? undefined : email,
+      mail,
+    });
   }
   const team: NonNullable<Link['team']> = [];
   for (const f of c.findings) {

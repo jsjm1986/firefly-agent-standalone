@@ -77,6 +77,8 @@ describe('采购方公开交易', () => {
     expect(result.rows).toEqual([
       {
         kind: 'CONTRACT',
+        buyerId: buyer.cnpj,
+        supplierId: contract.niFornecedor,
         ref: contract.numeroControlePNCP,
         date: '2026-12-01',
         buyer: input.company,
@@ -90,6 +92,27 @@ describe('采购方公开交易', () => {
         url: 'https://pncp.gov.br/app/contratos/83551549000100/2026/175',
       },
     ]);
+  });
+  it('按真实采购编号追查合同，不串用另一供货方的授标', async () => {
+    const award = {
+      country: 'BR',
+      kind: 'AWARD',
+      origin: 'PUBLIC',
+      buyerId: buyer.cnpj,
+      buyer: input.company,
+      supplierId: contract.niFornecedor,
+      supplier: contract.nomeRazaoSocialFornecedor,
+      date: '2026-10-10',
+      ref: buyer.cnpj + '-1-000027/2026 #2',
+      url: 'https://dadosabertos.compras.gov.br/modulo-contratacoes/3.1',
+    } as const;
+    const lookup = (r: object) =>
+      inspectBuyerTransactions({ ...input, awards: [r as never] }, async (u) =>
+        String(u).endsWith('/contratos/contratacao/2026/27') ? Response.json([contract]) : new Response(null, { status: 503 }),
+      );
+    expect((await lookup(award)).rows).toHaveLength(1);
+    expect((await lookup({ ...award, supplierId: '12345678901234' })).rows).toEqual([]);
+    expect((await lookup({ ...award, origin: 'DOCUMENT' })).rows).toEqual([]);
   });
   it('拒绝买卖倒置、同集团异主体、其他文书、自然人、收入、无效日期及不符标的', async () => {
     const invalid = [

@@ -1,3 +1,5 @@
+import { promisesAttachment } from '@firefly/domain';
+import { loadLibraryAttachments } from '../mail/attachments.js';
 /**
  * 邮件中心（Mail Center）系统性 B2B 外贸邮件收发、翻译、AI 辅助写作与附件直发 API。
  *
@@ -9,6 +11,7 @@
  * - POST /api/v1/companies/:companyId/mail-center/sequences/:customerId/toggle 暂停或恢复该客户的托管多步发信序列
  * - POST /api/v1/companies/:companyId/mail-center/claim-sender                一键认领未归属发件邮箱（绑定已有客户或新建客户档案）
  */
+import { assertNotStopped, outboundSimulation } from '../mail/outbound-guard.js';
 import { dispatchOnce } from '../mail/dispatch-once.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -36,6 +39,7 @@ import { assertQuoteSendable, businessDate, businessZone } from './trade-orders.
 import type { UploadStorage } from './sources.js';
 import {
   retireFollowups,
+  startPostQuoteFollowUpSequence,
   getAutopilotPolicy,
   listApprovalItems,
   listSequences,
@@ -91,11 +95,13 @@ const mailSendBodySchema = z.object({
   expectedFrom: z.string().trim().email().optional(),
   draftId: z.string().uuid().optional(),
   draftKind: z.enum(['reply', 'outreach']).optional(),
+  simulateOnly: z.boolean().optional().default(false),
   saveDraftOnly: z.boolean().optional().default(false),
 });
 
 const toggleSequenceBodySchema = z.object({
   action: z.enum(['PAUSE', 'RESUME']),
+  sequenceKey: z.string().min(1).max(160).optional(),
 });
 
 const claimSenderBodySchema = z.object({
@@ -222,36 +228,6 @@ export async function translateForeignMailToChinese(chatProvider: ChatProvider |
   return `【待翻译】${snippet}`;
 }
 
-async function loadLibraryAttachments(
-  repo: Repository,
-  p: Principal,
-  companyId: string,
-  storage: UploadStorage | undefined,
-  sourceIds?: string[],
-): Promise<MailAttachment[]> {
-  if (!sourceIds?.length) return [];
-  if (!storage) throw new AppError(409, 'ATTACHMENT_UNAVAILABLE', '附件存储不可用，邮件未发出。');
-  const sources = await repo.listSources(p, companyId);
-  const out: MailAttachment[] = [];
-  for (const sid of sourceIds.slice(0, 3)) {
-    const src = sources.find((s) => s.id === sid && s.storageKey && s.status === 'READY');
-    if (!src?.storageKey) throw new AppError(409, 'ATTACHMENT_UNAVAILABLE', '所选资料不存在或尚未就绪，邮件未发出。');
-    try {
-      const content = await storage.get(src.storageKey);
-      if (!content.byteLength || content.byteLength > 10 * 1024 * 1024) throw new Error();
-      const safeName = src.title.includes('.') ? src.title : `${src.title}.pdf`;
-      out.push({
-        filename: safeName,
-        contentType: src.mimeType || 'application/octet-stream',
-        content,
-      });
-    } catch {
-      throw new AppError(409, 'ATTACHMENT_UNAVAILABLE', '附件不可读、为空或超过 10 MB，邮件未发出。');
-    }
-  }
-  return out;
-}
-
 function deriveCompanyNameFromEmail(email: string): string {
   const domain = email.split('@')[1]?.toLowerCase() ?? '';
   const root = domain.split('.')[0] ?? '';
@@ -311,7 +287,7 @@ export async function registerMailCenterRoutes(app: FastifyInstance, context: Ma
       ]);
 
     const zohoConnected = zoho?.status === 'CONNECTED';
-    const smtpConnected = Boolean(smtp?.enabled && smtp.status !== 'DISABLED');
+    const smtpConnected = Boolean(smtp?.enabled && smtp.status === 'READY');
     const provider: 'ZOHO' | 'SMTP' | 'NONE' = zohoConnected ? 'ZOHO' : smtpConnected ? 'SMTP' : 'NONE';
     const effectiveCap = effectiveDailySendCap(policy, today);
 
@@ -427,6 +403,7 @@ export async function registerMailCenterRoutes(app: FastifyInstance, context: Ma
 
     return {
       mailbox: {
+        simulation: outboundSimulation(),
         senders:
           provider === 'SMTP'
             ? (await listSmtpSenderPool(repository, request.user, companyId))
@@ -750,6 +727,9 @@ export async function registerMailCenterRoutes(app: FastifyInstance, context: Ma
     const { companyId } = companyParams.parse(request.params);
     await requireCompany(request.user, companyId);
     const body = mailSendBodySchema.parse(request.body ?? {});
+    const simulation = outboundSimulation();
+    if (!body.saveDraftOnly && body.simulateOnly !== simulation)
+      throw new AppError(409, 'OUTBOUND_MODE_CHANGED', '外发模式已变化，本次没有发送，请刷新页面重新核对。');
 
     const customer = await repository.getCustomer(request.user, body.customerId);
     if (!customer || customer.companyId !== companyId) throw notFound('客户');
@@ -802,7 +782,10 @@ export async function registerMailCenterRoutes(app: FastifyInstance, context: Ma
     )
       throw new AppError(409, 'DRAFT_OUTDATED', '会话已变化，请重新拟稿。');
     const chineseText =
-      body.chineseText?.trim() || (await translateForeignMailToChinese(chatProvider, `Subject: ${body.subject}\n\n${body.localizedText}`));
+      body.chineseText?.trim() ||
+      (simulation && !body.saveDraftOnly
+        ? ''
+        : await translateForeignMailToChinese(chatProvider, `Subject: ${body.subject}\n\n${body.localizedText}`));
 
     // 选项 A：仅存为待复核草稿
     const makeDraft = async () => {
@@ -856,7 +839,8 @@ export async function registerMailCenterRoutes(app: FastifyInstance, context: Ma
     };
     if (body.saveDraftOnly) return makeDraft();
 
-    // 选项 B：真实发信 —— 禁止对演练客户外发，严格执行 assertContact 停联守卫
+    // 模拟发送也要核对联系人、停联与附件，且不能进入真实通道或留下送达记录。
+    if (simulation) await assertNotStopped(repository, request.user);
     if (customer.profile?.['sourceType'] === 'EXERCISE' || customer.domain?.endsWith('.invalid')) {
       throw new AppError(409, 'EXERCISE_CHANNEL', '演练客户不支持真实外发邮件，可点击「存为草稿」预览效果');
     }
@@ -872,12 +856,12 @@ export async function registerMailCenterRoutes(app: FastifyInstance, context: Ma
       loadStoredSmtpMailbox(repository, request.user, companyId).catch(() => null),
     ]);
     const useZoho = Boolean(zoho?.status === 'CONNECTED');
-    const useSmtp = !useZoho && Boolean(smtp?.enabled && smtp.status !== 'DISABLED');
-    if (!useSmtp && !useZoho) {
+    const useSmtp = !useZoho && Boolean(smtp?.enabled && smtp.status === 'READY');
+    if (!simulation && !useSmtp && !useZoho) {
       throw new AppError(409, 'EMAIL_NOT_CONNECTED', '尚未绑定可用企业邮箱，请先在「托管设置 → 发信邮箱」完成配置，或先「存为草稿」');
     }
 
-    const sender = body.expectedFrom ?? (useZoho ? zoho!.primarySender : smtp!.senderEmail);
+    const sender = body.expectedFrom ?? (useZoho ? zoho!.primarySender : smtp?.senderEmail);
     if (
       sender !== (useZoho ? zoho?.primarySender : smtp?.senderEmail) &&
       (!useSmtp ||
@@ -927,7 +911,11 @@ export async function registerMailCenterRoutes(app: FastifyInstance, context: Ma
       attachedQuoteVersionId = version.id;
     }
 
+    if (!attachments.length && promisesAttachment(body.localizedText))
+      throw new AppError(409, 'MISSING_ATTACHMENT', '正文提及附件，请添加附件或修改正文。');
     const attachedFiles = attachments.map((a) => a.filename);
+    if (simulation) return { simulated: true, sent: false, toEmail: emailChannel.address, attachedFiles };
+    if (!sender) throw new AppError(409, 'EMAIL_NOT_CONNECTED', '发件地址不可用，请检查邮箱设置。');
     const attachmentNoteZh = attachedFiles.length ? `\n\n【已附文件】${attachedFiles.join('、')}` : '';
 
     return dispatchOnce(
@@ -975,8 +963,17 @@ export async function registerMailCenterRoutes(app: FastifyInstance, context: Ma
         const message = (await repository.listConversationMessages(request.user, conversation.id)).find(
           (m) => m.externalReference === messageId,
         );
-        if (attachedQuoteVersionId)
-          await markCustomerRfqHandledByQuotation(repository, request.user, companyId, customer.id).catch(() => 0);
+        if (attachedQuoteVersionId) {
+          await markCustomerRfqHandledByQuotation(repository, request.user, companyId, customer.id, emailChannel.id);
+          if ((await getAutopilotPolicy(repository, request.user, companyId)).autoFollowUpPostQuote)
+            await startPostQuoteFollowUpSequence(repository, request.user, companyId, {
+              customerId: customer.id,
+              customerName: customer.legalName,
+              countryCode: customer.countryCode,
+              channelId: emailChannel.id,
+              quoteVersionId: attachedQuoteVersionId,
+            });
+        }
         if (customer.status === 'READY_FOR_OUTREACH')
           await repository.updateCustomer(request.user, customer.id, { status: 'ACTIVE' }).catch(() => null);
         await repository.appendAudit(request.user, {
@@ -1014,11 +1011,15 @@ export async function registerMailCenterRoutes(app: FastifyInstance, context: Ma
   app.post('/api/v1/companies/:companyId/mail-center/sequences/:customerId/toggle', { preHandler: write }, async (request) => {
     const { companyId, customerId } = sequenceParams.parse(request.params);
     await requireCompany(request.user, companyId);
-    const { action } = toggleSequenceBodySchema.parse(request.body ?? {});
+    const { action, sequenceKey } = toggleSequenceBodySchema.parse(request.body ?? {});
 
     return repository.atomic(request.user, 'delivery:' + customerId, async () => {
       const rows = await repository.listWorkspaceRecords(request.user, companyId, 'OUTREACH_SEQUENCE', customerId);
-      const row = rows.find((r) => r.recordKey === customerId);
+      const all = rows.filter((r) => r.data.customerId === customerId && (!sequenceKey || r.recordKey === sequenceKey));
+      const open = all.filter((r) => ['ACTIVE', 'PAUSED'].includes(String(r.data.status)));
+      const matches = open.length ? open : all;
+      if (matches.length > 1) throw new AppError(409, 'PROJECT_REQUIRED', '有多条跟进，请选择具体项目。');
+      const row = matches[0];
       if (!row) throw notFound('客户多步触达序列');
 
       const current = row.data as unknown as OutreachSequenceRecord;
@@ -1026,7 +1027,7 @@ export async function registerMailCenterRoutes(app: FastifyInstance, context: Ma
       if (current.pauseKind === 'CUSTOMER' && current.nextStepAt && Date.parse(current.nextStepAt) > Date.now())
         throw new AppError(409, 'CUSTOMER_WAIT', '尚未到客户约定的复查时间');
       if (action === 'RESUME' && current.status === 'ACTIVE') return { sequence: current };
-      await retireFollowups(repository, request.user, companyId, customerId);
+      await retireFollowups(repository, request.user, companyId, customerId, row.recordKey);
       const nowIso = new Date().toISOString();
       const nextStatus = action === 'PAUSE' ? 'PAUSED' : 'ACTIVE';
       const nextStepAt =
@@ -1047,7 +1048,7 @@ export async function registerMailCenterRoutes(app: FastifyInstance, context: Ma
         request.user,
         companyId,
         'OUTREACH_SEQUENCE',
-        customerId,
+        row.recordKey,
         updated as unknown as Record<string, unknown>,
       );
       await repository.appendAudit(request.user, {

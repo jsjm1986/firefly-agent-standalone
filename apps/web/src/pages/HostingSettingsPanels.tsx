@@ -70,15 +70,17 @@ export function AutopilotPolicyTab({ companyId, isAdmin }: { companyId: string; 
   const save = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!policy || busy) return;
-    if (resolveAutonomyLevel(policy) === 'L3_FULL_AUTO' && readiness && !readiness.eligibleForFullAuto) {
+    if (policy.enabled && resolveAutonomyLevel(policy) === 'L3_FULL_AUTO' && readiness && !readiness.eligibleForFullAuto) {
       message.warning(readiness.headline);
       return;
     }
+    const authorizeFullAuto = resolveAutonomyLevel(policy) === 'L3_FULL_AUTO' && !policy.fullAutoAuthorizedAt;
+    if (authorizeFullAuto && !window.confirm('授权全自动后，启用巡检时常规开发信与跟进可免批发送。确认授权？')) return;
     setBusy(true);
     try {
       const res = await apiRequest<{ policy: AutopilotPolicy }>(`/companies/${encodeURIComponent(companyId)}/autopilot/policy`, {
         method: 'PUT',
-        body: policy,
+        body: { ...policy, authorizeFullAuto },
       });
       setPolicy(res.policy);
       message.success(res.policy.enabled ? '托管策略已保存并启用自动巡检' : '托管策略已保存');
@@ -145,7 +147,7 @@ export function AutopilotPolicyTab({ companyId, isAdmin }: { companyId: string; 
               level: 'L0_ADVISORY' as AutonomyLevel,
               title: 'L0 仅建议',
               tag: '最保守',
-              desc: '巡检照跑找买家、收信与情报分析，但不产出任何草稿与审批项——只在主对话汇报建议，全部由你手工执行。适合先观察 AI 研判质量的新手期。',
+              desc: '收信并分析已有线索，不自动入池、拟稿或补发。旧待发邮件需重新确认。',
             },
             {
               level: 'L1_DRAFT_REVIEW' as AutonomyLevel,
@@ -765,7 +767,8 @@ export function QuickProfileConfirmTab({ companyId, canReview }: { companyId: st
               .map((v) => ({ claimId: asString(v.claimId), text: asString(v.text), status: asString(v.status) })),
           })),
       );
-      setSelectedIds(new Set(list.filter((c) => ['DRAFT', 'PENDING'].includes(c.status) && c.excerpt).map((c) => c.id)));
+      const eligible = new Set(asArray(pick(ws, 'batchReviewIds')).map((id) => asString(id)));
+      setSelectedIds(new Set(list.filter((c) => eligible.has(c.id)).map((c) => c.id)));
     } catch {
       setClaims([]);
     } finally {
@@ -822,7 +825,7 @@ export function QuickProfileConfirmTab({ companyId, canReview }: { companyId: st
             <h2>企业资料一键确认单</h2>
             <p>
               已核准 {approved.length} 条，待确认 {pending.length}{' '}
-              条。勾选准确无误的条目即可一次性确认，也可以直接回首页对话说「帮我一键确认企业资料」。
+              条。已预选有原文依据且无冲突的有效公开项。请核对后确认，其他条目可稍后处理。
             </p>
           </div>
           <div className="ap-actions">
@@ -886,7 +889,7 @@ export function QuickProfileConfirmTab({ companyId, canReview }: { companyId: st
                 </tr>
               </thead>
               <tbody>
-                {claims.slice(0, 60).map((c) => {
+                {claims.map((c) => {
                   const isPending = ['DRAFT', 'PENDING'].includes(c.status);
                   return (
                     <tr key={c.id}>
@@ -913,9 +916,7 @@ export function QuickProfileConfirmTab({ companyId, canReview }: { companyId: st
                       </td>
                       <td>
                         <div>{c.claimText}</div>
-                        {c.excerpt ? (
-                          <div style={{ fontSize: 11.5, color: 'var(--muted)', marginTop: 2 }}>{c.excerpt.slice(0, 120)}</div>
-                        ) : null}
+                        {c.excerpt ? <div style={{ fontSize: 11.5, color: 'var(--muted)', marginTop: 2 }}>{c.excerpt}</div> : null}
                       </td>
                       <td>
                         <span

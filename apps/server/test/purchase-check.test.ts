@@ -93,6 +93,20 @@ it('only sends an internally matched, fresh and unrestricted decision chain for 
   const check = (patch: object = {}, checked = day, rows = [purchase]) =>
     forBuyer(rows, purchase.buyer, [{ c: { ...c, ...patch }, checked } as unknown as DatedCandidate]).status;
   expect(check()).toBe('REVIEW');
+  const projected = {
+    buyerDisclosures: undefined,
+    decisionChain: { ...c.decisionChain, audit: { ...c.decisionChain.audit, signer: c.buyerDisclosures[0] } },
+  };
+  expect(check(projected)).toBe('REVIEW');
+  expect(
+    check({
+      ...projected,
+      decisionChain: {
+        ...projected.decisionChain,
+        audit: { ...projected.decisionChain.audit, signer: { ...c.buyerDisclosures[0], email: 'other@example.org' } },
+      },
+    }),
+  ).toBe('RESEARCH');
   for (const patch of [
     { identityChecked: false },
     { buyerDisclosures: [] },

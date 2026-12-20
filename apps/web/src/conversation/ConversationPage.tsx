@@ -791,7 +791,9 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
   const hasBlockingGuide = Boolean(
     guide && !archived && (guide.choices?.length || guide.action?.kind === 'review' || guide.action?.kind === 'focus'),
   );
-  const showGuideBanner = Boolean(guide && !archived && (stream.items.length > 0 || hasBlockingGuide));
+  const showGuideBanner = Boolean(
+    guide && !archived && (!runActive || pending || activeRun) && (stream.items.length > 0 || hasBlockingGuide),
+  );
 
   const welcomeDossier: WelcomeDossierProps | undefined =
     stream.items.length === 0 && !archived && !hasBlockingGuide
@@ -843,7 +845,9 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
                   ? '发信已暂停'
                   : autopilot?.mailReady
                     ? `${AUTONOMY_LEVEL_ZH[resolveAutonomyLevel(autopilot.policy)]}运行中`
-                    : '待接入邮箱'
+                    : autopilot?.mailTransport === 'SMTP'
+                      ? '需测试邮箱连接'
+                      : '待接入邮箱'
                 : '自动收信、跟进与预热',
               status: autopilotEnabled ? 'done' : selectedMarketCount > 0 ? 'active' : 'pending',
             },

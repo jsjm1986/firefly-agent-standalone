@@ -193,7 +193,17 @@ export async function evaluateFullAutoReadiness(repo: Repository, principal: Pri
   const catalogItems = Array.isArray(catalogRecs[0]?.data?.['items']) ? (catalogRecs[0]!.data['items'] as unknown[]) : [];
   const hasReadyProduct = brief.products.some((p) => p.ready) && brief.confirmedCount >= 2;
   const bestSpecScore = specRes.specs.reduce((max, s) => Math.max(max, s.readiness.score), 0);
-  const compiledSpecCount = specRes.specs.filter((s) => s.readiness.score >= 70).length;
+  const specNeedsMarket = specRes.specs.some(
+    (s) =>
+      s.readiness.score >= 70 &&
+      brief.products.some((row) => row.ready && row.name.toLowerCase().trim() === s.productName.trim().toLowerCase()),
+  );
+  const compiledSpecCount = specRes.specs.filter(
+    (s) =>
+      s.readiness.score >= 70 &&
+      brief.markets.some((m) => m.selected && m.product.trim().toLowerCase() === s.productName.trim().toLowerCase()) &&
+      brief.products.some((row) => row.ready && row.name.toLowerCase().trim() === s.productName.trim().toLowerCase()),
+  ).length;
   const activePlaybooks = pbRes.playbooks.filter((p) => p.targetState === 'ACTIVE');
   const portfolioActive = (marketPortfolio?.entries ?? []).filter((e) => e.status === 'ACTIVE');
   const portfolioGlobalAuto = marketPortfolio?.rolloutMode === 'GLOBAL_AUTO';
@@ -208,7 +218,7 @@ export async function evaluateFullAutoReadiness(repo: Repository, principal: Pri
   const marketTargetReady =
     portfolioActive.length > 0 || portfolioGlobalAuto || activePlaybooks.length > 0 || brief.markets.some((m) => m.selected);
   const mailOk = Boolean(
-    (zoho && zoho.status === 'CONNECTED') || (smtp && smtp.enabled && smtp.status !== 'DISABLED' && !smtp.circuitOpen),
+    (zoho && zoho.status === 'CONNECTED') || (smtp && smtp.enabled && smtp.status === 'READY' && smtp.lastTestedAt && !smtp.circuitOpen),
   );
   const highConflicts = conflicts.filter((c) => c.severity === 'HIGH');
   const complianceClear = !directives?.complianceGate.enforceApprovalMode && highConflicts.length === 0;
@@ -233,10 +243,15 @@ export async function evaluateFullAutoReadiness(repo: Repository, principal: Pri
       requiredForFullAuto: true,
       summary:
         compiledSpecCount > 0
-          ? `已就绪 ${compiledSpecCount} 条产品 AI 说明书（最高就绪度 ${bestSpecScore}/100）`
-          : `当前最高就绪度 ${bestSpecScore}/100，需先编译产品 AI 说明书（≥70 分，含防偏词与红线）`,
-      fixRoute: `/library?company=${encodeURIComponent(companyId)}&tab=specs`,
-      fixLabel: '编译产品说明书',
+          ? `已就绪 ${compiledSpecCount} 条已选定市场的产品 AI 说明书（最高就绪度 ${bestSpecScore}/100）`
+          : specNeedsMarket
+            ? '已有产品说明书，请为同一产品补查或更新市场依据，再确认允许开发的国家。'
+            : `当前最高就绪度 ${bestSpecScore}/100，需先编译产品 AI 说明书（≥70 分，含防偏词与红线）`,
+      fixRoute:
+        specNeedsMarket && !compiledSpecCount
+          ? `/market?company=${encodeURIComponent(companyId)}`
+          : `/library?company=${encodeURIComponent(companyId)}&tab=specs`,
+      fixLabel: specNeedsMarket && !compiledSpecCount ? '核对产品与市场' : '编译产品说明书',
     },
     {
       key: 'target_market_ready',
@@ -292,7 +307,7 @@ export async function evaluateFullAutoReadiness(repo: Repository, principal: Pri
           : `已接通企业邮箱（${smtp?.senderEmail}），未触发熔断`
         : smtp?.circuitOpen
           ? `发信邮箱已触发退信熔断（${smtp.circuitReason ?? '请核查'}）`
-          : '尚未绑定可用企业收发邮箱，目前仅支持生成草稿',
+          : '请绑定邮箱并通过连接测试，修改配置后需重新测试',
       fixRoute: `/settings?tab=mail&company=${encodeURIComponent(companyId)}`,
       fixLabel: '配置企业邮箱',
     },

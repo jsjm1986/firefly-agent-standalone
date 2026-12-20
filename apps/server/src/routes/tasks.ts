@@ -128,7 +128,7 @@ export function registerTaskRoutes(app: FastifyInstance, context: TaskRoutesCont
     const stop = await repo.engageTenantEmergencyStop(principal, { reason: body.reason });
     // 在途任务全部停止：逐条取消活跃 run，回执如实列出——文档验收标准「在途任务全部停止且有回执」。
     const runner = context.workflowRunner;
-    const active = (await runner?.listRuns?.(principal.tenantId, { limit: 200 })) ?? [];
+    const active = (await runner?.listRuns?.(principal.tenantId, { activeOnly: true })) ?? [];
     const targets = active.filter((r) => ACTIVE.includes(r.status));
     const cancelled: Array<{ runId: string; workflow: string; label: string }> = [];
     const failedToCancel: Array<{ runId: string; workflow: string; label: string; error: string }> = [];

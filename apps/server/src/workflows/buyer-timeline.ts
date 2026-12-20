@@ -70,6 +70,8 @@ export function buyerTimeline(watch: ProcurementWatch, previous: BuyerMemory[] =
             kind,
             row.scope === 'PRODUCT' ? '产品相关' : '仅品类相关',
             row.supplier,
+            row.quantity && row.unit ? row.quantity + ' ' + row.unit : '',
+            row.kind === 'AWARD' && row.awardLine ? '授标单价 ' + row.currency + ' ' + row.awardLine.unitPrice : '',
             row.contractEnd ? '公告到期日 ' + row.contractEnd : '',
             row.amount != null && row.currency ? row.currency + ' ' + row.amount : '',
           ]
@@ -82,8 +84,19 @@ export function buyerTimeline(watch: ProcurementWatch, previous: BuyerMemory[] =
       for (const edge of c.evidence) {
         const label = edge.origin === 'PUBLIC' ? '公开项目关系' : '待核供应链线索';
         add(
-          'SOURCE',
-          [label, edge.date, edge.role === 'BIDDER' ? '投标记录，不代表成交' : '不代表该企业有采购意向'].filter(Boolean).join(' · '),
+          edge.role === 'WINNER' && edge.origin === 'PUBLIC' ? 'AWARD' : 'SOURCE',
+          [
+            label,
+            edge.noticeId,
+            edge.date,
+            edge.role === 'BIDDER'
+              ? '投标记录，不代表成交'
+              : edge.role === 'WINNER' && edge.origin === 'PUBLIC'
+                ? '中标供货，是否独立外采待核'
+                : '不代表该企业有采购意向',
+          ]
+            .filter(Boolean)
+            .join(' · '),
           edge.origin === 'PUBLIC' ? edge.url : undefined,
           edge.noticeId,
         );

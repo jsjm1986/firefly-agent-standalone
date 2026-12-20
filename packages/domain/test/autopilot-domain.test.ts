@@ -91,6 +91,7 @@ describe('全自动外贸托管领域纯逻辑（时区 / 预热 / 熔断 / 意�
     // 成本 10 / (1 - 0.20) = 12.50，1000 件 = USD 12500.00（精确 BigInt 核算）
     expect(prefill!.estimatedTotal).toBe('12500.00');
     expect(prefill!.term).toBe('EXW');
+    expect(prefill!.input.route).toMatchObject({ origin: '', loadingPort: 'Shanghai', handover: '' });
   });
 
   it('正式外贸单证 PDF 生成有效 A4 PDF 字节流', async () => {

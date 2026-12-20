@@ -1,3 +1,4 @@
+import { assertOutboundAllowed } from '../mail/outbound-guard.js';
 /**
  * 离屏主动推送与每日托管战报引擎。
  *
@@ -162,6 +163,7 @@ export async function dispatchNotification(args: {
   if (!args.fetchFn) {
     await assertPublicHttpUrl(new URL(config.webhookUrl));
   }
+  await assertOutboundAllowed(args.repo, args.principal);
   const req = buildWebhookRequest(config, args.payload, args.env.PUBLIC_APP_URL);
   const fetcher = args.fetchFn ?? fetch;
   try {

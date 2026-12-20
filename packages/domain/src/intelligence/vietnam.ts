@@ -38,7 +38,12 @@ function classify(title: string, terms: ReturnType<typeof searchTerms>, relevanc
   const line = fold(title);
   if (/\b(?:khong bao gom|ngoai tru|loai tru|khong mua|thanh ly|ban dau gia)\b/.test(line)) return null;
   if (terms.insulators) {
-    if (!/\b(?:(?:chuoi|su|bat) cach dien|cach dien (?:thuy tinh|composite|polymer))\b/.test(line)) return null;
+    if (
+      !/\b(?:(?:chuoi|su|bat) cach dien|chuoi (?:neo|do) (?:don|kep|leo) thuy tinh loai \d+kn|cach dien (?:thuy tinh|composite|polymer))\b/.test(
+        line,
+      )
+    )
+      return null;
     // 只在判定时映射材料术语，保留原始越南语作为证据。未写钢化或额定规格时不得升为精准命中。
     if (/\b(?:phu kien (?:cho )?chuoi|gia do|cap quang|vien thong)\b/.test(line)) return 'CATEGORY';
     const material = /\bcach dien (?:don |kep )?(?:bang )?thuy tinh (?:cuong luc|toi luyen)\b/.test(line)

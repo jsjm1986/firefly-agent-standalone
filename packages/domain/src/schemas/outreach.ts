@@ -8,6 +8,7 @@ export const outreachGenerationSchema = z.object({
   subject: z.string().max(200).nullable(),
   chineseText: z.string().min(1).max(5_000),
   localizedText: z.string().min(1).max(5_000),
+  evidenceClaimIds: z.array(z.string().min(1)).max(32).optional(),
   rationale: z.array(z.string().min(1).max(500)).max(8),
   warnings: z.array(z.string().min(1).max(500)).max(8),
 });
@@ -26,11 +27,12 @@ type JsonSchema = Record<string, unknown>;
 export const outreachGenerationJsonSchema: JsonSchema = {
   type: 'object',
   additionalProperties: false,
-  required: ['subject', 'chineseText', 'localizedText', 'rationale', 'warnings'],
+  required: ['subject', 'chineseText', 'localizedText', 'rationale', 'warnings', 'evidenceClaimIds'],
   properties: {
     subject: { type: ['string', 'null'], maxLength: 200 },
     chineseText: { type: 'string', minLength: 1, maxLength: 5000 },
     localizedText: { type: 'string', minLength: 1, maxLength: 5000 },
+    evidenceClaimIds: { type: 'array', maxItems: 32, items: { type: 'string', minLength: 1 } },
     rationale: { type: 'array', maxItems: 8, items: { type: 'string', minLength: 1, maxLength: 500 } },
     warnings: { type: 'array', maxItems: 8, items: { type: 'string', minLength: 1, maxLength: 500 } },
   },

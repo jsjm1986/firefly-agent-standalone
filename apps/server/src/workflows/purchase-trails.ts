@@ -1,3 +1,5 @@
+import { analyzeTenderScopeAndConditions, supplierSelectionTerms } from '@firefly/domain';
+import type { SupplyTrace, ProcurementClue } from '@firefly/shared';
 import { z } from 'zod';
 import { currentPurchasingHead, readProcurementFindings, type Principal, type PurchaseRecord } from '@firefly/shared';
 import type { LeadCompany, Repository } from '../db/types.js';
@@ -48,6 +50,7 @@ export const trailSchema = z
       .optional(),
     volumeSummary: text.optional(),
     bundledPackage: z.boolean().optional(),
+    researchOnly: z.boolean().optional(),
     capabilityNote: text.optional(),
   })
   .refine((r) => r.kind !== 'NOTICE' || (!!r.deadline && r.deadline >= r.date))
@@ -109,6 +112,89 @@ export async function saveTrails(repo: Repository, p: Principal, companyId: stri
   for (const [k, v] of rows) await repo.updateWorkspaceRecord(p, companyId, trailKind, k, { reportId, observation: v });
   return rows.size;
 }
+// Rebuild project-specific leads from this watch. A supplied award copy remains research-only.
+export function supplyTrails(t: SupplyTrace, notices: ProcurementClue[], today: string) {
+  const rows: Trail[] = [];
+  const checked = t.checkedAt.slice(0, 10);
+  if (t.stale || checked > today || checked < shift(today, -7)) return rows;
+  const push = (v: unknown) => {
+    const parsed = trailSchema.safeParse(v);
+    if (parsed.success) rows.push(parsed.data);
+  };
+  for (const c of t.candidates) {
+    if (!c.companyId || c.country !== t.country || c.priority === 'HOLD' || c.review?.fit === 'HOLD' || c.opportunity?.stage === 'HOLD')
+      continue;
+    for (const e of c.evidence ?? []) {
+      if (
+        !['PUBLIC', 'DOCUMENT'].includes(e.origin) ||
+        e.role !== 'WINNER' ||
+        e.companyId !== c.companyId ||
+        norm(e.company) !== norm(c.company) ||
+        (e.path !== 'BUYER' && e.path !== 'PROJECT') ||
+        norm(e.buyer) !== norm(t.buyer) ||
+        e.date > today ||
+        e.date < shift(today, -730)
+      )
+        continue;
+      push({
+        kind: 'AWARD',
+        country: t.country,
+        product: t.product,
+        ref: e.noticeId,
+        date: e.date,
+        buyer: e.buyer,
+        supplier: c.company,
+        supplierId: c.companyId,
+        url: e.url,
+        detail: e.title.slice(0, 340),
+        researchOnly: e.origin !== 'PUBLIC' || e.match !== 'PRODUCT',
+      });
+    }
+  }
+  if (!rows.length) return rows;
+  for (const n of notices) {
+    if (
+      n.reportId !== t.reportId ||
+      n.country !== t.country ||
+      norm(n.product) !== norm(t.product) ||
+      norm(n.buyer) !== norm(t.buyer) ||
+      !n.noticeId ||
+      !t.demands.some((d) => d.noticeId === n.noticeId && d.deadline === n.deadline && d.url === n.url) ||
+      !(n.stage === 'deadline' || n.pendingReview) ||
+      n.stage === 'closed' ||
+      n.checked > today ||
+      n.checked < shift(today, -2) ||
+      n.deadline <= today
+    )
+      continue;
+    const source = [n.title, n.excerpt].join(' ').slice(0, 3000);
+    const tender = analyzeTenderScopeAndConditions(source);
+    const base = { country: t.country, product: t.product, buyer: t.buyer, date: n.checked, url: n.url, researchOnly: !!n.pendingReview };
+    push({
+      ...base,
+      ref: n.noticeId,
+      kind: 'NOTICE',
+      deadline: n.deadline,
+      detail: n.title.slice(0, 340),
+      domestic: n.bidScope === 'DOMESTIC',
+      bundledPackage: tender.bundledPackage,
+    });
+    const terms = supplierSelectionTerms(source);
+    if (terms.reference)
+      push({
+        ...base,
+        ref: n.noticeId + '-reference',
+        kind: 'CONDITION',
+        project: n.noticeId,
+        gate: 'TECHNICAL',
+        detail: '查最终用户证明的品项范围、签发日期与答疑结论',
+      });
+    for (const hit of tender.conditions)
+      push({ ...base, ref: n.noticeId + '-' + hit.gate, kind: 'CONDITION', project: n.noticeId, gate: hit.gate, detail: hit.excerpt });
+  }
+  return rows;
+}
+
 export function observationsForTrade(product: string, rows: PurchaseRecord[]) {
   const conflicts = tradeConflicts(rows);
   return rows.flatMap((r) => {
@@ -165,7 +251,7 @@ export function purchaseAgenda(records: Trail[], today: string) {
     const open = (r: Trail) => r.date <= today && r.kind === 'NOTICE' && r.deadline! > today && r.date >= shift(today, -2);
     const byDeadline = (x: Trail, y: Trail) => x.deadline!.localeCompare(y.deadline!);
     const direct = a.rows.filter(open).sort(byDeadline)[0];
-    const related = records
+    const relatedNotices = records
       .filter(
         (r) =>
           open(r) &&
@@ -180,7 +266,8 @@ export function purchaseAgenda(records: Trail[], today: string) {
               norm(o.ref) !== norm(r.ref),
           ),
       )
-      .sort(byDeadline)[0];
+      .sort(byDeadline);
+    const related = relatedNotices[0];
     // 同国同品类的在期公开招标（未核实本期是否参标，严格与同业主 related 分开存放，绝不虚报为已参标）
     const marketNotices = records.filter((r) => open(r) && r.country === a.country && norm(r.product) === norm(a.product)).sort(byDeadline);
     const trade = a.rows.filter((r) => r.kind === 'CONTRACT' || r.kind === 'SHIPMENT');
@@ -212,6 +299,19 @@ export function purchaseAgenda(records: Trail[], today: string) {
         a.out.some(
           (o) =>
             norm(o.ref) === norm(t.project!) && norm(o.buyer) === norm(t.buyer) && (!t.buyerId || !o.buyerId || t.buyerId === o.buyerId),
+        ),
+    );
+    // 另一个项目中的历史条款不推断为本次准入条件，关联公告仅作为调查依据。
+    const windowTerms = records.filter(
+      (t) =>
+        t.kind === 'CONDITION' &&
+        t.project &&
+        t.date <= today &&
+        t.country === a.country &&
+        norm(t.product) === norm(a.product) &&
+        relatedNotices.some(
+          (n) =>
+            norm(n.ref) === norm(t.project!) && norm(n.buyer) === norm(t.buyer) && (!n.buyerId || !t.buyerId || n.buyerId === t.buyerId),
         ),
     );
     const terms = [...a.rows.filter((t) => t.kind === 'CONDITION'), ...upstreamTerms].sort(sort);
@@ -268,13 +368,15 @@ export function purchaseAgenda(records: Trail[], today: string) {
       deadline,
       direct,
       related,
+      relatedNotices,
       marketNotices,
       at,
       terms,
+      windowTerms,
       roles,
       end,
       tradeDates: new Set(exact.filter((t) => !conflicts.has(t)).map((t) => t.date)).size,
-      evidence: [...evidence, ...upstreamTerms, ...(related ? [related] : [])],
+      evidence: [...evidence, ...upstreamTerms, ...windowTerms, ...relatedNotices],
       rank: window ? 3 : cycle || end ? 4 : listing || trade.length ? 5 : 7,
       why:
         (stale && !window ? '公告需重新核对' : role) +

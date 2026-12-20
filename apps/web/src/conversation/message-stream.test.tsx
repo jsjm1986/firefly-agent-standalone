@@ -162,6 +162,42 @@ describe('Markdown 链接与排版', () => {
 });
 
 describe('MessageStream 方案 B 回合归并', () => {
+  it('旧回合报错不会重试新消息，同一错误只展示一次', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const items: StreamItem[] = [
+      { kind: 'user', key: 'a', content: '旧问题', steer: false },
+      { kind: 'error', key: 'e1', message: '历史失败', code: 'CHAT_PROVIDER_ERROR' },
+      { kind: 'user', key: 'b', content: '新问题', steer: false },
+      { kind: 'error', key: 'e2', message: '模型服务暂时不可用', code: 'CHAT_PROVIDER_ERROR' },
+      { kind: 'error', key: 'e3', message: '新问题失败', code: 'CHAT_PROVIDER_ERROR' },
+    ];
+    const render = async () =>
+      act(async () =>
+        root.render(
+          <MemoryRouter>
+            <AntdApp>
+              <MessageStream
+                items={[...items]}
+                threadId="test"
+                dispatchAction={async () => true}
+                onApprovalDecided={() => undefined}
+                onRetryLast={() => undefined}
+              />
+            </AntdApp>
+          </MemoryRouter>,
+        ),
+      );
+    await render();
+    expect(host.querySelectorAll('.stream-error-note')).toHaveLength(2);
+    expect(host.querySelectorAll('.stream-error-note button')).toHaveLength(1);
+    expect(host.querySelector('.stream-error-note button')?.closest('section')?.textContent).toContain('新问题失败');
+    items.push({ kind: 'agent', key: 'reply', messageId: 'reply', content: '已完成', streaming: false });
+    await render();
+    expect(host.querySelector('.stream-error-note button')).toBeNull();
+    await act(async () => root.unmount());
+  });
   it('右置用户消息、合并助手回合、保留时序、显示中文工具名且不截断长回复', async () => {
     const longReply = '## 核心结论\n\n' + '- **结论要点**：企业已具备出口基础，可先采用外综服模式完成首单闭环。\n'.repeat(12);
     const items: StreamItem[] = [

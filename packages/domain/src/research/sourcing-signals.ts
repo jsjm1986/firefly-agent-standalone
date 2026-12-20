@@ -1,3 +1,4 @@
+import { supplierSelectionTerms } from '../intelligence/supplier-selection.js';
 import { z } from 'zod';
 import type { SourcingSignal } from '@firefly/shared';
 import { publicSitemapPath, publicSubpage, type SafeWebsiteSourceFetcher, type WebsiteFetchResult } from '../source/website-fetcher.js';
@@ -227,7 +228,16 @@ function extract(page: WebsiteFetchResult, input: Input, report: Report, now: st
       /^(?:published(?: on)?|posted on|ngay dang|publicado em|发布日期)\s*[:：]?\s*[\d./年月日-]{8,12}[ ,|:：-]+/,
       '',
     );
-    const kind = kindOf(statement, owner, buyerPage);
+    let kind = kindOf(statement, owner, buyerPage);
+    if (
+      !kind &&
+      buyerPage &&
+      productMatch(value, input) &&
+      !/on behalf of|for our clients|our customers|代客户|thay mat|中标公告|awarded|cancelled|[?？]/.test(value)
+    ) {
+      const term = supplierSelectionTerms(excerpt);
+      if (term.status !== 'UNKNOWN' || term.lockDate || term.conditional || term.reference || term.ambiguous) kind = 'SUPPLIER_ENTRY';
+    }
     if (!kind) continue;
     const timing = dates(value, input.country, now.slice(0, 10));
     if (

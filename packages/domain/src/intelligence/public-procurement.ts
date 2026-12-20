@@ -610,6 +610,7 @@ export function createPublicProcurement(fetcher: typeof fetch = fetch, now = Dat
       return reverseUkTrader(input, input, fetcher);
     },
     async inspectHistoricalBuyers(input: {
+      previousAwards?: import('@firefly/shared').PurchaseRecord[];
       traders?: { company: string; ukTraderId: string }[];
       country: string;
       product: string;

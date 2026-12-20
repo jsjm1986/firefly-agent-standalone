@@ -68,6 +68,17 @@ export function registerSystemHealthRoutes(app: FastifyInstance, deps: SystemHea
       });
     }
 
+    const pendingOrders = (await repository.listWorkspaceRecords(request.user, companyId, 'ORDER_ACTION_SYNC')).filter(
+      (r) => r.data.status === 'PENDING',
+    );
+    if (pendingOrders.length)
+      items.push({
+        key: 'order-sync',
+        severity: 'CRITICAL',
+        title: '订单已保存，跟进状态待同步',
+        detail: pendingOrders.length + ' 家客户的订单与跟进未同步，已暂停相关自动追单。',
+        actionHint: '重新巡检或在订单中核实待办。',
+      });
     // 2. 任务队列：死信与失败
     if (deps.workflowRunner?.listRuns) {
       const runs = await deps.workflowRunner.listRuns(request.user.tenantId, { limit: 200 }).catch(() => []);

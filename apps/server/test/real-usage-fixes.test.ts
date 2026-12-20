@@ -654,9 +654,17 @@ describe('真实使用场景 6 项核心修复回归测试', () => {
       });
     expect(await repo.listQuoteVersions(principal.tenantId, company.id)).toHaveLength(before.length);
     // 对话直接用扁平结构化参数创建正式 EXW 报价（自动读取底价表 100 USD / 20% 毛利 -> 单价 125，总价 2500.00 USD）
+    await expect(
+      quoteTool.execute(ctx, {
+        customerName: 'Nordic Valve',
+        term: 'EXW',
+        goods: [{ description: 'API 608 Ball Valve DN50', quantity: 20 }],
+      }),
+    ).rejects.toMatchObject({ code: 'QUOTE_TERMS_REQUIRED', message: expect.stringContaining('工厂交货地点') });
     const qRes = await quoteTool.execute(ctx, {
       customerName: 'Nordic Valve',
       term: 'EXW',
+      loadingPort: 'Factory A, Suzhou',
       goods: [{ description: 'API 608 Ball Valve DN50', quantity: 20 }],
     });
     const version = (qRes.output as { version: { id: string; result: { computedTotal: string } } }).version;

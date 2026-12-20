@@ -24,6 +24,7 @@ async function createQuoteFixture(app: BuiltServer, repository: MemoryRepository
   if (!customer) throw new Error('测试客户创建失败');
   const input = tradeCore.demo();
   input.customerId = customer.id;
+  input.simulation = false; // 手工制单也必须由服务端按演练客户标记。
   const created = await app.inject({
     method: 'POST',
     url: `/api/v1/companies/${company.id}/quotations`,

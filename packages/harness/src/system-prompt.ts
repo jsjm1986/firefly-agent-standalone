@@ -225,5 +225,9 @@ export function buildSystemPrompt(workspaceSummary?: WorkspaceSummary): string {
   }
 
   parts.push('', '现在开始，根据用户的消息行动。');
+  parts.push(
+    '',
+    '每轮以最后一条用户消息为当前任务。工具返回后，回答前再核对该条消息指定的产品、客户、市场和操作范围。历史问题、未完成的澄清和失败的请求仅供参考，用户未要求继续时不要代为恢复，也不要把它们作为本轮结论或待办。用户只要求查询时，只回答所问内容，不追问无关资料或执行写入。',
+  );
   return parts.join('\n');
 }

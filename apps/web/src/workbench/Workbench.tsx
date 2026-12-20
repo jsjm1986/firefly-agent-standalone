@@ -41,7 +41,7 @@ export function Workbench({ children }: { children: ReactNode }) {
   const company =
     companies.find((c) => c.id === params.get('company')) ?? (!params.has('company') && companies.length === 1 ? companies[0] : undefined);
   const id = company?.id ?? '';
-  const active = aliases[pathname.split('/')[1]!] ?? pathname;
+  const active = aliases[pathname.split('/')[1]!] ?? channelOf(pathname)?.key ?? pathname;
   const hidden = hiddenPages[active];
   const page = pages.find((p) => p[0] === active) ?? (hidden ? ([active, ...hidden] as const) : pages[0]);
   const nav = useNavigate();

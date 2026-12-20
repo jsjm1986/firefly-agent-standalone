@@ -8,7 +8,7 @@ export type { IntakeRow, IntakeCustomer, MemoryEntry } from './intake/customer-i
 export * from './market/market-scope.js';
 export * from './research/research-origin.js';
 export { buyerSite } from './intelligence/notice-review.js';
-export { reviewPublicPages, differentEntity } from './research/source-check.js';
+export { reviewPublicPages, differentEntity, isDealerListing } from './research/source-check.js';
 export { sourceDate } from './research/source-date.js';
 export * from './directory/integration-directory.js';
 export type { PublicResearchEvidence } from './gateways/model-gateway.js';
@@ -149,9 +149,15 @@ export {
   BOUNCE_STOP_PCT,
   evaluateBounceCircuit,
   classifyInboundIntent,
+  requestsNoContact,
+  stripQuotedLines,
+  catalogMatches,
+  promisesAttachment,
+  quoteGap,
   prefillQuoteFromRfq,
   appendComplianceFooter,
 } from './outreach/delivery-policy.js';
 export type { InboundIntentKind, InboundIntentResult } from './outreach/delivery-policy.js';
 
 export { siteLookup, type SiteLookup } from './intelligence/buyer-sites.js';
+export { supplierSelectionTerms } from './intelligence/supplier-selection.js';

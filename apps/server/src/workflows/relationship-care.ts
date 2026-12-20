@@ -161,60 +161,9 @@ function decide(
   }
   if (last.direction !== 'OUTBOUND' || !['WAITING_CUSTOMER', 'NURTURING', 'FOLLOW_UP_DUE'].includes(conversation.state)) return null;
   if (incoming && (feedback?.action === 'wait' || explicit)) return null;
-  const signal = latestPurchase(c, traces, now);
-  if (signal && signal.at > Math.max(sent, done) && agreed <= now)
-    return review(
-      'CHECK',
-      '客户新发布了「' + signal.product + '」询价，截止 ' + signal.deadline,
-      '先查看供应链追查中的原文，核对规格、当地准入和客户约定，不自动联系',
-      signal.at,
-    );
   if (agreed > now) return null;
-  const cycles = orders.filter((o) => o.customerId === c.id).map(({ product, cycle }) => ({ product, cycle }));
-  for (const t of traces) {
-    if (t.stale || t.country !== c.countryCode || !domainKey(c.domain)) continue;
-    for (const row of t.candidates) {
-      if (
-        !row.purchases ||
-        !row.identityChecked ||
-        row.priority === 'HOLD' ||
-        row.review?.fit === 'HOLD' ||
-        row.company.trim().toLowerCase() !== c.legalName.trim().toLowerCase() ||
-        domainKey(row.website) !== domainKey(c.domain)
-      )
-        continue;
-      if (row.review?.missing.some((gap) => /目标市场|本方产品|客户类型/.test(gap))) continue;
-      const renewal = contractWindows(
-        row.purchases.rows.filter(
-          (r) =>
-            r.country === t.country &&
-            r.buyer.toLowerCase().trim() === c.legalName.toLowerCase().trim() &&
-            (!r.buyerId || !row.companyId || r.buyerId === row.companyId),
-        ),
-        isoDay(now),
-      ).find((w) => w.due && Date.parse(w.at) > Math.max(sent, done));
-      if (renewal)
-        return review(
-          'CHECK',
-          '「' + t.product.slice(0, 100) + '」原合同列明 ' + renewal.end + ' 到期',
-          '核实合同是否延期或重新采购、当前采购负责人及上一轮沟通意向。仅安排内部复核',
-          Date.parse(renewal.at),
-        );
-      if (row.purchases.cycle) cycles.push({ product: t.product, cycle: row.purchases.cycle });
-    }
-  }
-  const due = cycles
-    .filter(
-      ({ cycle }) => cycle.reviewAt <= isoDay(now) && isoDay(now) <= cycle.latest && Date.parse(cycle.reviewAt) > Math.max(sent, done),
-    )
-    .sort((a, b) => a.cycle.latest.localeCompare(b.cycle.latest))[0];
-  if (due && agreed <= now)
-    return review(
-      'CHECK',
-      '「' + due.product.slice(0, 100) + '」进入预计复购复核期，历史间隔约 ' + due.cycle.intervalDays + ' 天',
-      '预计窗口 ' + due.cycle.earliest + ' 至 ' + due.cycle.latest + '，先核实消耗、库存、预算和上次交付反馈，不能视为新询价',
-      Date.parse(due.cycle.reviewAt),
-    );
+  const priority = purchasePriority(c, now, traces, orders, sent, done);
+  if (priority) return priority;
   let consecutive = 0;
   for (let i = recent.length - 1; i >= 0 && recent[i]?.direction === 'OUTBOUND'; i--) consecutive++;
   const level = Math.min(cadence.length - 1, completed.length + consecutive - 1);
@@ -480,4 +429,71 @@ export async function reviewRelationships(
   for (const reason of reasons.values()) totals.set(reason, (totals.get(reason) ?? 0) + 1);
   const skipReasons = [...totals].map(([reason, count]) => ({ reason, count }));
   return { checked: byCustomer.size, created: options.apply ? items.length : 0, skipped: reasons.size, skipReasons, items };
+}
+
+/** Read-only priority check shared with sequence preparation and final dispatch. */
+export function purchasePriority(
+  c: Customer,
+  now: number,
+  traces: SupplyTrace[],
+  orders: ReturnType<typeof orderCycles>,
+  sent: number,
+  done: number,
+): Review | null {
+  const review = (kind: Review['kind'], why: string, next: string, at: number): Review | null =>
+    at <= now ? { kind, why, next, customerId: c.id, name: c.legalName, dueAt: new Date(at).toISOString() } : null;
+  const signal = latestPurchase(c, traces, now);
+  if (signal && signal.at > Math.max(sent, done))
+    return review(
+      'CHECK',
+      '客户新发布了「' + signal.product + '」询价，截止 ' + signal.deadline,
+      '先查看供应链追查中的原文，核对规格、当地准入和客户约定，不自动联系',
+      signal.at,
+    );
+  const cycles = orders.filter((o) => o.customerId === c.id).map(({ product, cycle }) => ({ product, cycle }));
+  for (const t of traces) {
+    if (t.stale || t.country !== c.countryCode || !domainKey(c.domain)) continue;
+    for (const row of t.candidates) {
+      if (
+        !row.purchases ||
+        !row.identityChecked ||
+        row.priority === 'HOLD' ||
+        row.review?.fit === 'HOLD' ||
+        row.company.trim().toLowerCase() !== c.legalName.trim().toLowerCase() ||
+        domainKey(row.website) !== domainKey(c.domain)
+      )
+        continue;
+      if (row.review?.missing.some((gap) => /目标市场|本方产品|客户类型/.test(gap))) continue;
+      const renewal = contractWindows(
+        row.purchases.rows.filter(
+          (r) =>
+            r.country === t.country &&
+            r.buyer.toLowerCase().trim() === c.legalName.toLowerCase().trim() &&
+            (!r.buyerId || !row.companyId || r.buyerId === row.companyId),
+        ),
+        isoDay(now),
+      ).find((w) => w.due && Date.parse(w.at) > Math.max(sent, done));
+      if (renewal)
+        return review(
+          'CHECK',
+          '「' + t.product.slice(0, 100) + '」原合同列明 ' + renewal.end + ' 到期',
+          '核实合同是否延期或重新采购、当前采购负责人及上一轮沟通意向。仅安排内部复核',
+          Date.parse(renewal.at),
+        );
+      if (row.purchases.cycle) cycles.push({ product: t.product, cycle: row.purchases.cycle });
+    }
+  }
+  const due = cycles
+    .filter(
+      ({ cycle }) => cycle.reviewAt <= isoDay(now) && isoDay(now) <= cycle.latest && Date.parse(cycle.reviewAt) > Math.max(sent, done),
+    )
+    .sort((a, b) => a.cycle.latest.localeCompare(b.cycle.latest))[0];
+  if (due)
+    return review(
+      'CHECK',
+      '「' + due.product.slice(0, 100) + '」进入预计复购复核期，历史间隔约 ' + due.cycle.intervalDays + ' 天',
+      '预计窗口 ' + due.cycle.earliest + ' 至 ' + due.cycle.latest + '，先核实消耗、库存、预算和上次交付反馈，不能视为新询价',
+      Date.parse(due.cycle.reviewAt),
+    );
+  return null;
 }

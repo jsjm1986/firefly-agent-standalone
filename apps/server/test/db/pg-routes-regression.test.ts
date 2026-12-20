@@ -20,7 +20,8 @@ import { runMigrations } from '../../src/db/migrate.js';
 import { PostgresRepository } from '../../src/db/postgres-repository.js';
 import { buildServer, type BuiltServer } from '../../src/server.js';
 import { testEnv } from '../../src/env.js';
-import type { Customer, Principal } from '../../src/db/types.js';
+import { recordDeliveryReport, deliveryReport, linkedReply, recordRecipient, recordThreadHeader } from '../../src/mail/thread-proof.js';
+import type { ConversationMessage, Customer, Principal } from '../../src/db/types.js';
 import { auth, registerUser } from '../helpers/app.js';
 
 const BASE_URL = process.env.DATABASE_URL ?? 'postgres://firefly:firefly@127.0.0.1:5433/firefly_test';
@@ -146,6 +147,49 @@ describe.skipIf(!reachable)('routes 冒烟回归 · 真实 Postgres', () => {
     await pool.end();
   }, 60000);
 
+  it('同一企业同址送达通知和原信回复均能落库，跨地址不复用', async () => {
+    const fixture = await createPgFixture();
+    const { app, repository: repo, principal: p } = fixture;
+    try {
+      const { company, customer, channel } = await seedCustomerChain(fixture, '邮件凭证');
+      const id = randomUUID() + '@sender.example',
+        cid = company.id,
+        address = channel.address;
+      const out = {
+        id: randomUUID(),
+        tenantId: p.tenantId,
+        companyId: cid,
+        customerId: customer.id,
+        channelId: channel.id,
+        conversationId: randomUUID(),
+        channelType: 'EMAIL',
+        origin: 'SMTP_API',
+        direction: 'OUTBOUND',
+        externalReference: 'smtp:' + id,
+        occurredAt: new Date(Date.now() - 1000).toISOString(),
+      } as ConversationMessage;
+      await recordRecipient(repo, p, cid, id, address);
+      const at = new Date().toISOString();
+      expect(await recordDeliveryReport(repo, p, cid, 'other@bad.example', id, at)).toBe(false);
+      expect(await recordDeliveryReport(repo, p, cid, address, id, at)).toBe(true);
+      expect(await deliveryReport(repo, p, cid, customer.id, channel.id, address, [out], Date.now())).toBe(at);
+      const msg = {
+        ...out,
+        id: randomUUID(),
+        externalReference: 'imap:ref',
+        origin: 'IMAP_SYNC',
+        direction: 'INBOUND',
+        occurredAt: at,
+        originalText: 'Please send me a quote',
+      } as ConversationMessage;
+      expect(await linkedReply(repo, p, cid, address, msg, [out], Date.now())).toBeUndefined();
+      await recordThreadHeader(repo, p, msg, address, id);
+      expect(await linkedReply(repo, p, cid, address, msg, [out], Date.now())).toMatchObject({ recipientMatched: true });
+      expect(await linkedReply(repo, p, cid, 'other@bad.example', msg, [out], Date.now())).toBeUndefined();
+    } finally {
+      await app.close();
+    }
+  });
   it('mark-executed：COPIED 触达草稿 200，消息/会话/客户状态/审计全链路落库', async () => {
     const fixture = await createPgFixture();
     const { app, repository, user, principal } = fixture;

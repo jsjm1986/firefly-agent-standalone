@@ -799,7 +799,14 @@ function ImportSuccessPanel({ success, companyId, onContinue }: { success: Uploa
       ) : null}
       <p className="lib-success-hint">资料已可作为分析依据。回到对话，让助手「生成画像」或「更新画像」即可引用。</p>
       <div className="lib-success-actions">
-        <Link to={conversationUrl(companyId)} className="rg-btn rg-btn-primary rg-btn-sm">
+        <Link
+          to={conversationUrl(companyId)}
+          state={{
+            prefill:
+              '请根据刚导入的企业资料生成或更新本企业画像。核对已有事实和来源，区分公司整体与各产品系列，缺少的信息一次问一项，允许稍后补充。不要替我确认或对外发送。',
+          }}
+          className="rg-btn rg-btn-primary rg-btn-sm"
+        >
           回到对话生成/更新画像
         </Link>
         <button type="button" className="rg-btn rg-btn-sm" onClick={onContinue}>

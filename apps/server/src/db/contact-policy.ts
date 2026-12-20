@@ -5,31 +5,8 @@ import type { Repository } from './types.js';
 const kind = 'CONTACT_PREFERENCE';
 // 同时覆盖历史导入及新来信。数据库先筛选候选，只有客户本人写的明确请求才会触发。
 export const optOutMarkers =
-  '退订|停止|联系|来信|邮件|unsubscribe|contact|remove|stop|enviar|envie|cancelar|baja|désabonn|abmeld|schreiben|descadastr|hủy đăng ký';
-export function requestsNoContact(text: string) {
-  const own = text
-    .split(
-      /^(?:>+|On .+wrote:|Em .+escreveu:|Am .+schrieb:|Le .+a écrit\s*:|From:|De:|发件人[:：]|原始邮件[:：]?|-+ *Original Message|-+ *原始邮件|---+\s*$|___+\s*$|--\s*$)/im,
-      1,
-    )[0]!
-    .split(/\r?\n/)
-    .filter((line) => !/^\s*>/.test(line))
-    .join('\n')
-    .trim();
-  return (
-    /^(?:subject:\s*)?(?:(?:please\s+)?unsubscribe(?:\s+(?:me|us))?|(?:请)?退订)\s*[,，。;；.!！]/imu.test(own) ||
-    /^(?:请)?[「"'“”«]?(?:退订|停止|unsubscribe(?: me)?|stop|cancelar|descadastrar|dar de baja|baja|abmelden|hủy đăng ký)[」"'“”».。!！\s]*$/iu.test(
-      own,
-    ) ||
-    /(?:请勿|请不要|不要|别|停止)(?:再|继续)?(?:联系(?:我|我们)?|给(?:我|我们)?发(?:送)?邮件|发送邮件|来信)|(?:请帮我|我要|请)退订/u.test(
-      own,
-    ) ||
-    /\b(?:please (?:unsubscribe me|remove (?:me|us) from (?:your|the) (?:mailing |email )?list)|(?:do not|don['’]t|never) contact (?:me|us)|stop (?:contacting|emailing) (?:me|us)|remove (?:me|us) from your (?:mailing |email )?list|não (?:me |nos )?(?:contacte|contate|envie mais)|no (?:me |nos )?contacte(?:n)?|bitte nicht mehr schreiben|merci de me désabonner)\b/iu.test(
-      own,
-    )
-  );
-}
-
+  '退订|停止|联系|来信|邮件|unsubscribe|contact|remove|stop|enviar|envie|cancelar|baja|désabonn|abmeld|schreiben|descadastr|hủy đăng ký|không|đừng|ngừng|لا |إلغاء|توقف|enví|mand|weitere|再发|订阅';
+export { requestsNoContact } from '@firefly/domain';
 export type Restriction = { action: 'pause' | 'stop'; reason: string; until: string | null };
 type Preference = {
   revision: number;

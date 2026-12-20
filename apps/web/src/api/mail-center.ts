@@ -6,6 +6,7 @@ import { apiRequest } from './client';
 import type { InboxMessage } from './inbox';
 
 export type MailCenterMailboxStatus = {
+  simulation?: boolean;
   senders?: { address: string; available: boolean; sentToday: number; limit: number }[];
   connected: boolean;
   provider: 'ZOHO' | 'SMTP' | 'NONE';
@@ -100,6 +101,7 @@ export type AiComposeResult = {
 };
 
 export type MailSendInput = {
+  simulateOnly?: boolean;
   customerId: string;
   channelId?: string;
   toEmail?: string;
@@ -119,6 +121,7 @@ export type MailSendInput = {
 };
 
 export type MailSendResult = {
+  simulated?: boolean;
   sent: boolean;
   savedAsDraft?: boolean;
   draftKind?: 'reply' | 'outreach';
@@ -317,12 +320,13 @@ export function toggleCustomerSequence(
   companyId: string,
   customerId: string,
   action: 'PAUSE' | 'RESUME',
+  sequenceKey?: string,
 ): Promise<{ sequence: OutreachSequenceRecord }> {
   return apiRequest<{ sequence: OutreachSequenceRecord }>(
     `/companies/${encodeURIComponent(companyId)}/mail-center/sequences/${encodeURIComponent(customerId)}/toggle`,
     {
       method: 'POST',
-      body: { action },
+      body: { action, sequenceKey },
     },
   );
 }

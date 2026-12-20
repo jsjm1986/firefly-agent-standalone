@@ -81,6 +81,8 @@ export function MailCenterBar({
           />
           {loadingStatus && !mailbox ? (
             <span className="mc-strip-muted">正在读取邮箱状态…</span>
+          ) : mailbox?.simulation ? (
+            <strong className="mc-strip-addr">模拟外发 · 不会联系客户</strong>
           ) : mailbox?.connected ? (
             <>
               <strong className="mc-strip-addr">{mailbox.senderEmail || '已连接企业邮箱'}</strong>

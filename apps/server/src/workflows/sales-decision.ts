@@ -19,7 +19,9 @@ import { familyOf, relatedProduct } from './commercial-entry.js';
 
 export type SalesContext = {
   blockedCountries?: string[];
-  outcomes?: Pick<Opportunity, 'customerId' | 'status' | 'title' | 'demandSummary' | 'lostReason' | 'updatedAt'>[];
+  explorationCountries?: string[];
+  outcomes?: (Partial<Pick<Opportunity, 'id'>> &
+    Pick<Opportunity, 'customerId' | 'status' | 'title' | 'demandSummary' | 'lostReason' | 'updatedAt'>)[];
   registered?: { product: string; country: string }[];
   facts: Claim[];
   targets: { product: string; country: string; reportId: string }[];
@@ -48,6 +50,7 @@ export async function salesContext(repo: Repository, p: Principal, companyId: st
   });
   return {
     blockedCountries: state.blockedCountries,
+    explorationCountries: state.globalActiveCountries,
     outcomes: outcomes.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
     registered: state.targets.map((t) => ({ country: String(t.data['countryCode'] ?? ''), product: String(t.data['product'] ?? '') })),
     facts: state.facts.filter((f) => ids.has(f.evidenceSourceId ?? '')),
@@ -196,6 +199,8 @@ export function purchaseChecks(ctx: SalesContext, customer: BuyerIdentity) {
         name: person.name,
         role: person.role,
         source: person.sourceUrl,
+        checkedAt: person.checkedAt,
+        employment: person.job === 'CORROBORATED' ? '任职有交叉依据' : person.job === 'LISTED' ? '公开列名' : '任职待复核',
         mail: {
           REPLIED: '有本人回复',
           CHECKED: '技术核验通过，收件待核',
@@ -288,6 +293,16 @@ export function decideSales(ctx: SalesContext, customer: Customer, now: Date = n
   const product = [...products][0]!;
   const targets = ctx.targets.filter((m) => norm(m.product) === product && m.country === country);
   const matches = candidates.filter(({ t }) => t.country === country && relatedProduct(t.product, product));
+  if (!targets.length && ctx.explorationCountries?.includes(country)) {
+    const eligible = ctx.eligible?.some((t) => t.country === country && norm(t.product) === product);
+    return hold(
+      country +
+        ' 已选。' +
+        (eligible ? '请确认「' + product + '」的开发范围。' : '请为「' + product + '」补查或更新该国市场依据，完成后确认开发范围。'),
+      eligible ? 'MARKET_NOT_CONFIRMED' : 'MARKET_RESEARCH_OUTDATED',
+      product,
+    );
+  }
   if ((ctx.registered?.some((m) => norm(m.product) === product && m.country === country) || candidates.length) && !targets.length) {
     if (ctx.eligible && !ctx.eligible.some((e) => e.country === country && relatedProduct(e.product, product)))
       return hold('该国家的市场研究已失效或未覆盖本产品，请先更新研究', 'MARKET_RESEARCH_OUTDATED', product);
@@ -371,9 +386,13 @@ function responsibility(title: string = '') {
   if (/总经理|总裁|ceo\b|managing director/i.test(title)) return '管理';
   return '职责待核';
 }
+export function productMention(text: string, product: string) {
+  const literal = norm(product).replace(/[.*+?^\x24{}()|[\]\\]/g, '\\$&');
+  return !!literal && new RegExp('(?<![a-z0-9_-])' + literal + '(?![a-z0-9_-])', 'iu').test(norm(text));
+}
 function latestOutcome(ctx: SalesContext, c: Customer, product: string) {
   if (!c.id || !product) return;
-  return ctx.outcomes?.find((o) => o.customerId === c.id && norm(o.title + ' ' + o.demandSummary).includes(product));
+  return ctx.outcomes?.find((o) => o.customerId === c.id && productMention(o.title + ' ' + o.demandSummary, product));
 }
 function outcomeAction(o: NonNullable<SalesContext['outcomes']>[number]) {
   if (o.status === 'WON') return '已有成交，先核对履约、验收和复购窗口';

@@ -390,7 +390,7 @@ export function Timeline({
     return (
       <div className="mc-thread-empty-note">
         <p>暂无往来记录</p>
-        <span>可在下方直接输入中文由 AI 生成首封开发信，或点击顶部「同步收件箱」拉取来信。</span>
+        <span>先核对客户当前进展。有历史邮件时，可绑定邮箱并同步收件箱。</span>
       </div>
     );
   }

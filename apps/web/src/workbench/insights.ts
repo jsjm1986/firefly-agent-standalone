@@ -2,7 +2,10 @@ import type { Buyer, Snapshot } from './state';
 import { geoDirectory } from '../utils/geography';
 import type { ProductOfferingMode } from '@firefly/shared';
 const manufacturing: [string, RegExp][] = [
-  ['厂房与核心装备', /厂房|生产线|工厂面积|设备|装备|车间|equipment|factory|machinery|facility|production line/i],
+  [
+    '厂房与核心装备',
+    /厂房|生产基地|生产线|工厂面积|(?:生产|厂内|加工|检测|试验|核心|拥有|配备)(?:设备|装备)|车间|factory|manufacturing (?:plant|facility|equipment)|production (?:line|equipment|site)|our machinery/i,
+  ],
   ['月产能与起订量', /产能|月产|起订|最低订|capacity|\bmoq\b|minimum order/i],
   ['打样与大货交期', /打样|交期|寄样|交付周期|lead time|delivery time|sample time/i],
   ['核心出口资质', /资质|认证|合规|许可证|certificate|certification|ISO\s?\d+/i],
@@ -27,6 +30,7 @@ export function profileMetrics(data: Snapshot, mode?: ProductOfferingMode, produ
       (f) =>
         f.evidenceSourceId &&
         sources.has(f.evidenceSourceId) &&
+        !(label === manufacturing[0]![0] && /理想客户|客户画像|买方|目标客户|IDEAL_CUSTOMER|BUYER|^ICP$/i.test(f.category)) &&
         (!product || !f.product || f.product === product) &&
         pattern.test(f.claimText + ' ' + f.category),
     );

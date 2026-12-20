@@ -45,12 +45,24 @@ function hasBuyerName(text: string, name: string): boolean {
   return name.length >= 3 && ` ${entityWords(text)} `.includes(` ${name} `);
 }
 
+// A reseller listing can cite the exact legal name while belonging to its manufacturer.
+export function isDealerListing(url: string) {
+  try {
+    return /(?:^|\/)(?:revendas?|revendedores?|distribuidores?|resellers?|(?:find-a-)?dealers?|dealer-locator|where-to-buy|store-locator|dai-ly|经销商|经销网点|代理商)(?:\/|$)/iu.test(
+      decodeURIComponent(new URL(url).pathname),
+    );
+  } catch {
+    return false;
+  }
+}
 export function buyerEvidence(
   item: Evidence,
   page: { text: string; title: string; canonicalUrl: string } | undefined,
   name: string,
   domain: string | null,
 ) {
+  if (page && item.evidenceType === 'ENTITY_IDENTITY' && (isDealerListing(page.canonicalUrl) || isDealerListing(item.sourceUrl)))
+    return { ...item, evidenceType: 'MARKET_CONTEXT', sourceExcerpt: null, confidence: Math.min(0.49, item.confidence) };
   const matched = matchedEvidence(item, page?.text);
   if (!matched && page && domain && normalizeDomain(page.canonicalUrl) === domain && item.evidenceType === 'SUPPLIER_PORTAL') {
     const text = page.text.replace(/\s+/g, ' ');

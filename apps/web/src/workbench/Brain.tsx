@@ -1,7 +1,7 @@
 import { Radar, Flame, CircleCheck, MessageCircle } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { AutopilotDashboard } from '@firefly/shared';
-import { useBench } from './state';
+import { buyerCount, useBench } from './state';
 import { TaskList } from './TaskList';
 
 export function Pulse({ pilot }: { pilot?: AutopilotDashboard | null }) {
@@ -17,11 +17,11 @@ export function Pulse({ pilot }: { pilot?: AutopilotDashboard | null }) {
   const metrics = [
     [
       '买方候选线索',
-      data && data.leads.length === data.leadTotal ? prospectCount : '—',
+      data && data.leads.length === data.leadTotal ? prospectCount + ' 家' : '—',
       data
         ? data.leads.length < data.leadTotal
           ? '进入获客查看全部'
-          : prospects.filter((c) => c.contacts.some((x) => x.email || x.whatsapp)).length + ' 条含邮箱或 WhatsApp'
+          : '其中 ' + buyerCount(prospects.filter((c) => c.contacts.some((x) => x.email || x.whatsapp))) + ' 家含邮箱或 WhatsApp'
         : '待载入',
       Radar,
       'var(--accent)',
@@ -46,7 +46,7 @@ export function Pulse({ pilot }: { pilot?: AutopilotDashboard | null }) {
     ],
   ] as const;
   return (
-    <div className="wb-ui grid grid-cols-2 lg:grid-cols-4 gap-3 shrink-0">
+    <div className="wb-ui wb-pulse grid grid-cols-2 lg:grid-cols-4 gap-3 shrink-0">
       {metrics.map(([title, n, hint, Icon, color, path]) => (
         <button
           key={title}
@@ -55,11 +55,8 @@ export function Pulse({ pilot }: { pilot?: AutopilotDashboard | null }) {
         >
           <div className="min-w-0">
             <div className="text-[11.5px] text-slate-500">{title}</div>
-            <div className="text-[20px] font-bold num text-slate-900 mt-0.5 truncate">
-              {n}{' '}
-              <span className="text-[11.5px] font-normal" style={{ color }}>
-                {hint}
-              </span>
+            <div className="wb-metric text-[20px] font-bold num text-slate-900 mt-0.5">
+              {n} <span className="text-[12px] font-normal text-slate-600">{hint}</span>
             </div>
           </div>
           <Icon className="hidden sm:block w-5 h-5 shrink-0" color={color} />
@@ -77,8 +74,8 @@ export function LoopGaps() {
   const sent = loop.outcomes.reduce((n, o) => n + o.sent, 0);
   const replied = loop.outcomes.reduce((n, o) => n + o.replied, 0);
   return (
-    <details className="panel p-3 shrink-0">
-      <summary className="text-[12.5px] font-medium text-slate-900 truncate cursor-pointer">
+    <details className="wb-gaps panel p-3 shrink-0">
+      <summary className="text-[12.5px] font-medium text-slate-900 cursor-pointer">
         {'闭环卡点 ' + loop.unlocks.length + ' 项'}
         {top ? ' · 最大：' + top.action + '（影响 ' + top.count + ' 家）' : ''}
         {sent > 0 ? ' · 近180天首联 ' + sent + ' 封，回复 ' + replied : ''}
@@ -87,8 +84,8 @@ export function LoopGaps() {
         {loop.unlocks.slice(0, 6).map((u) => (
           <div key={u.block + u.action} className="flex items-center justify-between gap-2 min-w-0">
             <div className="min-w-0">
-              <div className="text-[12.5px] font-medium text-slate-900 truncate">{u.action}</div>
-              <div className="text-[11.5px] text-slate-500 truncate">
+              <div className="text-[12.5px] font-medium text-slate-900">{u.action}</div>
+              <div className="text-[12px] text-slate-500">
                 影响 {u.count} 家 · 客户 {u.customers} · 研究候选 {u.candidates}
                 {u.sample.length ? ' · ' + u.sample.join('、') : ''}
               </div>

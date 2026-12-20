@@ -1,3 +1,4 @@
+import { assertOutboundAllowed } from '../mail/outbound-guard.js';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { renderWhatsAppTemplateBody, whatsAppTemplateParamViolation, AppError, type Principal } from '@firefly/shared';
@@ -550,6 +551,7 @@ export function registerWhatsApp(app: FastifyInstance, repo: Repository, env: Se
       if (current.latest?.id !== latest.id || current.to !== to) throw changed();
       if (Date.parse(latest.occurredAt) + 86400000 <= Date.now())
         throw new AppError(409, 'WA_WINDOW_CLOSED', '已超过 24 小时回复窗口，请核对可用模板。');
+      await assertOutboundAllowed(repo, p);
       let mid: string;
       try {
         const response = await requestGraph('https://graph.facebook.com/' + cfg.version + '/' + route.phoneNumberId + '/messages', {
@@ -708,6 +710,7 @@ export function registerWhatsApp(app: FastifyInstance, repo: Repository, env: Se
           throw new AppError(429, 'WA_RATE_LIMITED', '该业务号发送频率达系统上限（防垃圾信息硬约束），请稍后再试');
         if (customerRecent > 0)
           throw new AppError(409, 'WA_CUSTOMER_COOLDOWN', '20 小时内已向该客户发送过 WhatsApp 消息——会话活跃期无需模板触达');
+        await assertOutboundAllowed(repo, p);
         let mid: string;
         try {
           const response = await requestGraph('https://graph.facebook.com/' + cfg.version + '/' + route.phoneNumberId + '/messages', {

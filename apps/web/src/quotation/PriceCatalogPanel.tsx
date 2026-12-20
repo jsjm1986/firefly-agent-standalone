@@ -110,8 +110,8 @@ export function PriceCatalogPanel({ companyId, canWrite }: { companyId: string; 
         <div>
           <h2>产品出厂底价与包装表</h2>
           <p>
-            收到买家询盘时，系统按此表自动精确试算工厂出厂价供您核准；您也可以直接在首页对话里说「帮我录入底价：产品名 出厂价 12
-            美元，起订量 500 件」。
+            收到询盘后，系统按表中底价试算，供你核准。海关编码可选填。
+            {showPackaging ? '向右滚动查看箱规与付款条款。' : '也可以在对话中录入底价。'}
           </p>
         </div>
         <div className="ap-actions">
@@ -143,16 +143,16 @@ export function PriceCatalogPanel({ companyId, canWrite }: { companyId: string; 
       ) : items.length === 0 ? (
         <p className="settings-note">尚未维护基础价目表。点击右上角「新增产品行」录入标准出厂成本、毛利率和箱规。</p>
       ) : (
-        <div style={{ overflowX: 'auto' }}>
-          <table className="hs-table">
+        <div className="quote-catalog-scroll" tabIndex={0} role="region" aria-label="产品价格与包装参数">
+          <table className={'hs-table quote-catalog' + (showPackaging ? ' with-packing' : '')}>
             <thead>
               <tr>
                 <th>产品名称</th>
-                <th>海关编码（选填）</th>
+                <th>海关编码</th>
                 <th>币种</th>
                 <th className="hs-num">工厂出厂价</th>
                 <th className="hs-num">建议毛利 %</th>
-                <th className="hs-num">最少起订量</th>
+                <th className="hs-num">起订量</th>
                 <th>单位</th>
                 <th>发货港口</th>
                 <th>生产交期</th>
@@ -165,7 +165,7 @@ export function PriceCatalogPanel({ companyId, canWrite }: { companyId: string; 
                     <th>默认付款条款</th>
                   </>
                 ) : null}
-                {canWrite ? <th /> : null}
+                {canWrite ? <th className="catalog-operation">操作</th> : null}
               </tr>
             </thead>
             <tbody>
@@ -174,7 +174,7 @@ export function PriceCatalogPanel({ companyId, canWrite }: { companyId: string; 
                   <td>
                     <input
                       className="hs-inline-input"
-                      style={{ minWidth: 150 }}
+                      aria-label={`第${idx + 1}行产品名称`}
                       value={row.productName}
                       disabled={!canWrite}
                       placeholder="例如：玻璃绝缘子 U120B"
@@ -184,7 +184,7 @@ export function PriceCatalogPanel({ companyId, canWrite }: { companyId: string; 
                   <td>
                     <input
                       className="hs-inline-input"
-                      style={{ width: 92 }}
+                      aria-label={`第${idx + 1}行海关编码`}
                       value={row.hsCode}
                       disabled={!canWrite}
                       placeholder="854610"
@@ -194,7 +194,7 @@ export function PriceCatalogPanel({ companyId, canWrite }: { companyId: string; 
                   <td>
                     <select
                       className="hs-inline-input"
-                      style={{ width: 78 }}
+                      aria-label={`第${idx + 1}行币种`}
                       value={row.currency}
                       disabled={!canWrite}
                       onChange={(e) => updateRow(idx, { currency: e.target.value as PriceCatalogItem['currency'] })}
@@ -209,7 +209,7 @@ export function PriceCatalogPanel({ companyId, canWrite }: { companyId: string; 
                   <td className="hs-num">
                     <input
                       className="hs-inline-input hs-num"
-                      style={{ width: 88 }}
+                      aria-label={`第${idx + 1}行工厂出厂价`}
                       value={row.exwUnitPrice}
                       disabled={!canWrite}
                       onChange={(e) => updateRow(idx, { exwUnitPrice: e.target.value })}
@@ -218,7 +218,7 @@ export function PriceCatalogPanel({ companyId, canWrite }: { companyId: string; 
                   <td className="hs-num">
                     <input
                       className="hs-inline-input hs-num"
-                      style={{ width: 68 }}
+                      aria-label={`第${idx + 1}行建议毛利百分比`}
                       value={row.defaultMarginPct}
                       disabled={!canWrite}
                       onChange={(e) => updateRow(idx, { defaultMarginPct: e.target.value })}
@@ -228,7 +228,7 @@ export function PriceCatalogPanel({ companyId, canWrite }: { companyId: string; 
                     <input
                       type="number"
                       className="hs-inline-input hs-num"
-                      style={{ width: 76 }}
+                      aria-label={`第${idx + 1}行起订量`}
                       value={row.moq}
                       disabled={!canWrite}
                       onChange={(e) => updateRow(idx, { moq: Number(e.target.value) || 1 })}
@@ -237,7 +237,7 @@ export function PriceCatalogPanel({ companyId, canWrite }: { companyId: string; 
                   <td>
                     <input
                       className="hs-inline-input"
-                      style={{ width: 64 }}
+                      aria-label={`第${idx + 1}行单位`}
                       value={row.unit}
                       disabled={!canWrite}
                       onChange={(e) => updateRow(idx, { unit: e.target.value })}
@@ -246,7 +246,7 @@ export function PriceCatalogPanel({ companyId, canWrite }: { companyId: string; 
                   <td>
                     <input
                       className="hs-inline-input"
-                      style={{ width: 100 }}
+                      aria-label={`第${idx + 1}行发货港口`}
                       value={row.loadingPort}
                       disabled={!canWrite}
                       onChange={(e) => updateRow(idx, { loadingPort: e.target.value })}
@@ -255,7 +255,7 @@ export function PriceCatalogPanel({ companyId, canWrite }: { companyId: string; 
                   <td>
                     <input
                       className="hs-inline-input"
-                      style={{ minWidth: 140 }}
+                      aria-label={`第${idx + 1}行生产交期`}
                       value={row.leadTime}
                       disabled={!canWrite}
                       onChange={(e) => updateRow(idx, { leadTime: e.target.value })}
@@ -268,7 +268,7 @@ export function PriceCatalogPanel({ companyId, canWrite }: { companyId: string; 
                           type="number"
                           min={1}
                           className="hs-inline-input hs-num"
-                          style={{ width: 68 }}
+                          aria-label={`第${idx + 1}行每件数量`}
                           value={row.unitsPerPackage}
                           disabled={!canWrite}
                           onChange={(e) => updateRow(idx, { unitsPerPackage: Math.max(1, Number(e.target.value) || 1) })}
@@ -277,7 +277,7 @@ export function PriceCatalogPanel({ companyId, canWrite }: { companyId: string; 
                       <td className="hs-num">
                         <input
                           className="hs-inline-input hs-num"
-                          style={{ width: 68 }}
+                          aria-label={`第${idx + 1}行毛重 kg`}
                           value={row.packageGrossKg}
                           disabled={!canWrite}
                           onChange={(e) => updateRow(idx, { packageGrossKg: e.target.value })}
@@ -286,7 +286,7 @@ export function PriceCatalogPanel({ companyId, canWrite }: { companyId: string; 
                       <td className="hs-num">
                         <input
                           className="hs-inline-input hs-num"
-                          style={{ width: 68 }}
+                          aria-label={`第${idx + 1}行净重 kg`}
                           value={row.packageNetKg}
                           disabled={!canWrite}
                           onChange={(e) => updateRow(idx, { packageNetKg: e.target.value })}
@@ -295,7 +295,7 @@ export function PriceCatalogPanel({ companyId, canWrite }: { companyId: string; 
                       <td className="hs-num">
                         <input
                           className="hs-inline-input hs-num"
-                          style={{ width: 72 }}
+                          aria-label={`第${idx + 1}行体积 CBM`}
                           value={row.packageCbm}
                           disabled={!canWrite}
                           onChange={(e) => updateRow(idx, { packageCbm: e.target.value })}
@@ -304,7 +304,7 @@ export function PriceCatalogPanel({ companyId, canWrite }: { companyId: string; 
                       <td>
                         <input
                           className="hs-inline-input"
-                          style={{ minWidth: 170 }}
+                          aria-label={`第${idx + 1}行默认付款条款`}
                           value={row.paymentTerms}
                           disabled={!canWrite}
                           onChange={(e) => updateRow(idx, { paymentTerms: e.target.value })}
@@ -313,11 +313,12 @@ export function PriceCatalogPanel({ companyId, canWrite }: { companyId: string; 
                     </>
                   ) : null}
                   {canWrite ? (
-                    <td>
+                    <td className="catalog-operation">
                       <button
                         type="button"
                         className="rg-btn rg-btn-sm"
-                        aria-label="删除产品行"
+                        title="删除产品行"
+                        aria-label={`删除第${idx + 1}行产品`}
                         onClick={() => setItems((prev) => prev.filter((_, i) => i !== idx))}
                       >
                         <DeleteOutlined />

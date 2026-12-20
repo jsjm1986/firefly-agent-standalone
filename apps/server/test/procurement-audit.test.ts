@@ -1,6 +1,8 @@
 import { it, expect, vi } from 'vitest';
 import type { Principal, PurchaseRecord, SupplyCandidate, BuyerDisclosure } from '@firefly/shared';
-import { disclosure, inspectDisclosures, reviewProof } from '../src/workflows/procurement-audit.js';
+import { isDealerListing } from '@firefly/domain';
+import { parseRawImapMessage } from '../src/mail/smtp-imap.js';
+import { discoverDisclosures, disclosure, inspectDisclosures, reviewProof } from '../src/workflows/procurement-audit.js';
 import { buyerSiteInput } from '../src/workflows/historical-buyers.js';
 import { historyOf } from '../src/workflows/purchase-history.js';
 import { candidatePurchases } from '../src/workflows/supplier-opportunity.js';
@@ -107,6 +109,82 @@ it('matches only a complete dated delegation and independent exact contract, not
     contract.replace('River Inc', buyer),
   ])
     expect(parse(changed)).toBeUndefined();
+});
+it('只沿官网采购目录查授权，核对项目和签批人邮箱', async () => {
+  const c = make([]),
+    today = new Date().toISOString().slice(0, 10);
+  const body = [
+    'Autorização de compra',
+    'Comprador: ' + buyer,
+    'Serviço: ' + product,
+    'Aprovador final da compra: Alice Lane',
+    'E-mail do aprovador: ' + email,
+    'Referência da cotação: Q-293',
+    'Válido a partir de: 2026-01-01',
+    'Válido até: 2036-12-31',
+    'Limite de aprovação: GBP 7000',
+  ].join('\n');
+  const fetch = vi.fn(async (u: string) => ({
+    title: 'OK',
+    canonicalUrl: u,
+    warnings: [],
+    text: u === url ? body : '',
+    links:
+      u === website
+        ? [
+            { label: 'Procurement', url: website + 'supply' },
+            { label: 'Procurement', url: 'https://other.invalid/' },
+          ]
+        : [{ label: 'Autorização de compra', url }],
+  }));
+  await discoverDisclosures(c, product, { fetch }, []);
+  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(c.buyerDisclosures?.[0]).toMatchObject({ kind: 'SIGNER', project: 'Q-293', email, checkedAt: expect.stringContaining(today) });
+  c.buyerDisclosures = [parse(body)!];
+  reviewProof(c, product, now);
+  expect(c.decisionChain?.audit?.signer).toMatchObject({ project: 'Q-293', email });
+  c.buyerDisclosures = [parse(body.replace(email, 'bob@atlas-group.com'))!];
+  reviewProof(c, product, now);
+  expect(c.decisionChain?.audit?.matched).toBe(false);
+  expect(parse(body + '\nRevogado')).toBeUndefined();
+});
+it('回执区分送达、延迟、退信和机器代答', () => {
+  const id = '59b64aab-42b7-411f-b051-76008dd24ab0@seller.com';
+  const raw = [
+    'From: postmaster@atlas-group.com',
+    'Content-Type: multipart/report; boundary=abc',
+    'In-Reply-To: <' + id + '>',
+    '',
+    '--abc',
+    'Content-Type: message/delivery-status',
+    '',
+    'Final-Recipient: rfc822; ' + email,
+    'Action: delivered',
+    'Status: 2.0.0',
+    '',
+    '--abc--',
+  ].join('\r\n');
+  const ok = parseRawImapMessage(1, raw);
+  expect(ok?.deliveryReport).toEqual({ recipient: email, reference: id, action: 'delivered' });
+  expect(ok?.isBounce).toBeUndefined();
+  expect(parseRawImapMessage(1, raw.replace('delivered', 'delayed').replace('2.0.0', '4.0.0'))?.deliveryReport?.action).toBe('delayed');
+  expect(parseRawImapMessage(1, raw.replace('delivered', 'failed').replace('2.0.0', '5.1.1'))?.isBounce).toBe(true);
+  const auto = parseRawImapMessage(
+    2,
+    'From: ' + email + '\nIn-Reply-To: <' + id + '>\nAuto-Submitted: auto-replied\n\nPlease send a quote.',
+  );
+  expect(auto?.automated).toBe(true);
+  expect(auto?.inReplyTo).toBeUndefined();
+});
+it('经销商黄页不能充当采购方官网，另一项目回信不能证明本次授权', () => {
+  expect(isDealerListing('https://manufacturer.biz/pt-pt/revenda/atlas')).toBe(true);
+  expect(isDealerListing('https://atlas-group.com/procurement')).toBe(false);
+  for (const originalText of ['RFQ number: Q-994', 'Tôi không có quyền phê duyệt.', 'Não tenho autoridade para aprovar.']) {
+    const c = make();
+    reviewProof(c, product, now, { address: email, product, message: { id: 'in', originalText, occurredAt: at } as ConversationMessage });
+    expect(c.decisionChain?.audit?.matched).toBe(false);
+    expect(c.decisionChain?.audit?.signer).toBeUndefined();
+  }
 });
 it('keeps new buyers eligible for review, fails closed for stale, disputed, unmatched and unlinked proof', () => {
   const assess = (c: SupplyCandidate) => {

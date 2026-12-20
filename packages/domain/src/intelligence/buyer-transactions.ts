@@ -9,6 +9,7 @@ type BuyerQuery = {
   companyId?: string;
   product: string;
   keyword: string;
+  awards?: PurchaseRecord[];
   historyEnd?: string;
   signal: AbortSignal;
 };
@@ -86,6 +87,50 @@ async function brazil(input: BuyerQuery, fetcher: typeof fetch): Promise<History
     windows.push(input.historyEnd);
   const gaps: string[] = [];
   const records: unknown[] = [];
+  // Only public procurement IDs are sent to PNCP. Never query imported or manually entered references.
+  const refs = new Map<string, PurchaseRecord[]>();
+  for (const a of input.awards ?? []) {
+    const m = /^(\d{14})-1-(\d{1,9})\/(\d{4}) #\d+$/.exec(a.ref);
+    if (
+      !m ||
+      m[1] !== id ||
+      !Number(m[2]) ||
+      a.buyerId !== id ||
+      key(a.buyer) !== company ||
+      a.country !== 'BR' ||
+      a.kind !== 'AWARD' ||
+      a.origin !== 'PUBLIC' ||
+      !a.url.startsWith('https://dadosabertos.compras.gov.br/modulo-contratacoes/') ||
+      !cnpj.safeParse(a.supplierId).success
+    )
+      continue;
+    const path = m[3] + '/' + Number(m[2]);
+    refs.set(path, [...(refs.get(path) ?? []), a]);
+  }
+  const exact = Promise.all(
+    [...refs].slice(0, 4).map(async ([path, awards]) => {
+      try {
+        const result = await json(pncp + 'pncp/v1/orgaos/' + id + '/contratos/contratacao/' + path, signal, fetcher);
+        if (result === null) return [];
+        if (!Array.isArray(result)) throw new Error();
+        return result
+          .slice(0, 100)
+          .filter((x) =>
+            awards.some(
+              (a) =>
+                x?.niFornecedor === a.supplierId &&
+                key(String(x.nomeRazaoSocialFornecedor)) === key(a.supplier) &&
+                x.dataAssinatura >= a.date &&
+                (!x.numeroControlePNCPCompra || x.numeroControlePNCPCompra === a.ref.split(' #')[0]),
+            ),
+          );
+      } catch {
+        gaps.push('按采购编号 ' + path + ' 追查签约文件失败，保留授标依据。');
+        return [];
+      }
+    }),
+  );
+
   for (const end of windows) {
     const from = new Date(Date.parse(end) - 13 * 86400000).toISOString().slice(0, 10);
     const params = new URLSearchParams({
@@ -105,6 +150,7 @@ async function brazil(input: BuyerQuery, fetcher: typeof fetch): Promise<History
       break;
     }
   }
+  records.push(...(await exact).flat());
   const rejected = new Set<string>();
   const rows = new Map<string, PurchaseRecord>();
   for (const record of records) {
@@ -130,7 +176,8 @@ async function brazil(input: BuyerQuery, fetcher: typeof fetch): Promise<History
     const contractEnd = v.dataVigenciaFim && v.dataVigenciaFim >= v.dataAssinatura ? v.dataVigenciaFim : undefined;
     if (
       existing &&
-      (existing.date !== v.dataAssinatura ||
+      (existing.supplierId !== v.niFornecedor ||
+        existing.date !== v.dataAssinatura ||
         existing.amount !== v.valorGlobal ||
         existing.supplier !== clean(v.nomeRazaoSocialFornecedor) ||
         existing.contractEnd !== contractEnd ||
@@ -144,6 +191,8 @@ async function brazil(input: BuyerQuery, fetcher: typeof fetch): Promise<History
     rows.set(ref, {
       ...(contractEnd ? { contractEnd } : {}),
       kind: 'CONTRACT',
+      buyerId: id,
+      supplierId: v.niFornecedor,
       ref,
       date: v.dataAssinatura,
       buyer: clean(v.orgaoEntidade.razaoSocial),

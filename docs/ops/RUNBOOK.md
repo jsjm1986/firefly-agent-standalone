@@ -93,3 +93,7 @@ SMTP/社媒令牌加密密钥（EMAIL_TOKEN_ENCRYPTION_KEY 等）**不可轮换�
 | 健康 200 但登录 401 全灭 | JWT_SECRET 是否被改/时区漂移 |
 | 审批/后台任务全停 | durable 引擎：`grep durable logs/server.err` 尾部 |
 | 上传资料报错 | PG 容器：`docker ps \| grep postgres` |
+
+## 试用部署的外发限制 · 2026-12-20
+
+生产 .env 保留 FIREFLY_OUTBOUND_MODE=simulate。重启后确认本次启动日志 outboundMode 为 simulate，沟通中心显示「模拟外发」。此项适用于全部租户，不能用前端开关替代。若回退至缺少该保护的历史版本，先隔离所有发信、发布和通知通道，不能直接启用旧服务。生产真实外发须另行授权，先核查待发送队列及定时任务。不要将演练数据库、开发环境密钥或测试收件箱复制到生产。

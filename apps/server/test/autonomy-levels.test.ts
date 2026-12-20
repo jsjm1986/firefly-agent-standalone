@@ -54,7 +54,7 @@ describe('自治分级词汇与映射', () => {
 });
 
 describe('L3 授权门禁与策略审计', () => {
-  it('未授权直切 L3 被 409 拒绝；显式授权后切换成功并落时间戳；旧 mode 输入自动映射', async () => {
+  it('未授权直切 L3 被 409 拒绝；未就绪或仅回填时间戳仍被拒绝；旧 mode 输入自动映射', async () => {
     const repository = new MemoryRepository();
     const app = await buildServer({ env: testEnv(), repository, seedAnboDemo: false });
     const user = await registerUser(app, 'l3-owner@anbo.test');
@@ -67,12 +67,12 @@ describe('L3 授权门禁与策略审计', () => {
       code: 'FULL_AUTO_REQUIRES_AUTHORIZATION',
     });
 
-    // 显式授权 → 成功并落时间戳
-    const saved = await saveAutopilotPolicy(repository, p, company.id, { autonomyLevel: 'L3_FULL_AUTO', authorizeFullAuto: true });
-    expect(saved.autonomyLevel).toBe('L3_FULL_AUTO');
-    expect(saved.fullAutoAuthorizedAt).toBeTruthy();
-    expect((saved as Record<string, unknown>)['mode']).toBeUndefined();
-
+    await expect(
+      saveAutopilotPolicy(repository, p, company.id, { autonomyLevel: 'L3_FULL_AUTO', authorizeFullAuto: true }),
+    ).rejects.toMatchObject({ code: 'FULL_AUTO_NOT_READY' });
+    await expect(
+      saveAutopilotPolicy(repository, p, company.id, { autonomyLevel: 'L3_FULL_AUTO', fullAutoAuthorizedAt: new Date().toISOString() }),
+    ).rejects.toMatchObject({ code: 'FULL_AUTO_REQUIRES_AUTHORIZATION' });
     // 旧 mode 输入映射为四级（读取兼容）
     const mapped = await saveAutopilotPolicy(repository, p, company.id, { mode: 'SUPERVISED_BATCH' });
     expect(mapped.autonomyLevel).toBe('L1_DRAFT_REVIEW');

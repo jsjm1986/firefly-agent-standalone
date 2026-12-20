@@ -122,7 +122,7 @@ export async function sendQuoteEmailWithPdf(
   const zoho = await repo.getEmailConnection(principal, companyId).catch(() => null);
   // 与托管引擎 resolveMailTransport / email-connections.ts 保持一致：已连接的 Zoho 优先，否则走已启用的通用 SMTP
   const useZoho = Boolean(zoho?.status === 'CONNECTED' && context.sendZohoEmail);
-  const useSmtp = !useZoho && Boolean(smtp?.enabled && smtp.status !== 'DISABLED');
+  const useSmtp = !useZoho && Boolean(smtp?.enabled && smtp.status === 'READY');
   if (!useSmtp && !useZoho) {
     throw new AppError(409, 'EMAIL_NOT_CONNECTED', '尚未绑定可用企业邮箱，请先在「设置 → 发信邮箱」完成配置');
   }
@@ -253,7 +253,7 @@ export async function sendQuoteEmailWithPdf(
           occurredAt: new Date().toISOString(),
         });
         await scheduleOutboundFollowUp(repo, principal, conversation, msg, version.id);
-        await markCustomerRfqHandledByQuotation(repo, principal, companyId, customerId);
+        await markCustomerRfqHandledByQuotation(repo, principal, companyId, customerId, emailChannel.id);
         let postQuoteSequence = false;
         if (policy.autoFollowUpPostQuote) {
           await startPostQuoteFollowUpSequence(repo, principal, companyId, {
@@ -324,7 +324,7 @@ export async function sendQuoteEmailWithPdf(
         body: emailBody,
       });
       const extRef = String(zohoRes.draft.externalReference ?? 'zoho');
-      await markCustomerRfqHandledByQuotation(repo, principal, companyId, customerId);
+      await markCustomerRfqHandledByQuotation(repo, principal, companyId, customerId, emailChannel.id);
       let postQuoteSequence = false;
       if (policy.autoFollowUpPostQuote) {
         await startPostQuoteFollowUpSequence(repo, principal, companyId, {
@@ -424,7 +424,7 @@ export async function registerAutopilotRoutes(app: FastifyInstance, context: Aut
       .parse(request.body ?? {});
     const targetLevel = body.autonomyLevel ?? (body.mode === 'FULL_AUTOPILOT' ? 'L3_FULL_AUTO' : 'L1_DRAFT_REVIEW');
     const autonomyReadiness = await evaluateFullAutoReadiness(repo, request.user, companyId);
-    if (targetLevel === 'L3_FULL_AUTO' && !autonomyReadiness.eligibleForFullAuto) {
+    if (targetLevel === 'L3_FULL_AUTO' && body.enabled !== false && !autonomyReadiness.eligibleForFullAuto) {
       throw new AppError(409, 'FULL_AUTO_NOT_READY', autonomyReadiness.headline, { autonomyReadiness });
     }
     const policy = await saveAutopilotPolicy(repo, request.user, companyId, {
@@ -450,7 +450,14 @@ export async function registerAutopilotRoutes(app: FastifyInstance, context: Aut
           : targetLevel === 'L0_ADVISORY'
             ? '已切换为「L0 仅建议」：托管照常巡检分析但不产出草稿与审批项，只在主对话汇报建议。'
             : '已切换为「L1 草稿待审」：AI 后台自动找买家、收信分诊并拟好草稿，汇总到今日批示包等你一键确认后发出。';
-    return { ok: true, policy, dashboard, autonomyReadiness, workflowRunId, message };
+    return {
+      ok: true,
+      policy,
+      dashboard,
+      autonomyReadiness,
+      workflowRunId,
+      message: !policy.enabled ? '已保存托管级别，定时巡检未启用。' : message,
+    };
   });
 
   app.get('/api/v1/companies/:companyId/autopilot/approvals/:approvalId', { preHandler: authenticate }, async (request) => {
@@ -500,7 +507,10 @@ export async function registerAutopilotRoutes(app: FastifyInstance, context: Aut
     let rejected = 0;
     let termsSaved = 0;
 
+    if (body.approveClaimIds.some((id) => body.rejectClaimIds.includes(id)))
+      throw new AppError(409, 'CLAIM_CONFLICT', '同一条资料同时选中了确认和驳回，请重新核对。');
     for (const id of [...new Set(body.approveClaimIds)]) {
+      if (body.rejectClaimIds.includes(id)) continue;
       const claim = byId.get(id);
       if (!claim || claim.status === 'APPROVED' || claim.status === 'SUPERSEDED') continue;
       await repo.decideClaim(request.user, id, 'APPROVED', '通过企业托管档案确认单批量核准');
@@ -517,7 +527,7 @@ export async function registerAutopilotRoutes(app: FastifyInstance, context: Aut
     const refreshedMap = new Map(refreshed.map((c) => [c.id, c]));
     for (const entry of body.publicSearchTerms) {
       const claim = refreshedMap.get(entry.claimId);
-      if (!claim || claim.status !== 'APPROVED') continue;
+      if (!claim || claim.sensitive || claim.status !== 'APPROVED') continue;
       const key = factsFingerprint([claim]);
       await repo.updateWorkspaceRecord(request.user, companyId, 'PROFILE_PUBLIC_SEARCH_TERM', key, {
         claimId: claim.id,

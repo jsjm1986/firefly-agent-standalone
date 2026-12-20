@@ -130,12 +130,21 @@ it('手动暂停作废待发草稿，过期也不恢复；已停止序列不可�
     });
     const plan = await scheduleOutboundFollowUp(r, p, beforeReply, sent, rfq!.draftId);
     expect(plan?.dueAt).toBe(beforeReply.followUpAt);
+    const quoteId = crypto.randomUUID();
+    await r.createQuoteVersion({
+      tenantId: p.tenantId,
+      actorId: p.userId,
+      companyId: id,
+      idempotencyKey: quoteId,
+      requestHash: quoteId,
+      candidate: { id: quoteId, createdAt: new Date().toISOString(), input: { customerId: c } },
+    });
     const post = await startPostQuoteFollowUpSequence(r, p, id, {
       customerId: c,
       customerName: 'Alpha Ltd',
       countryCode: 'GB',
       channelId: addr.id,
-      quoteVersionId: 'test',
+      quoteVersionId: quoteId,
     });
     expect(post).toMatchObject({ status: 'PAUSED', pauseKind: 'CUSTOMER', nextStepAt: beforeReply.followUpAt });
     await r.createConversationMessage(p, {

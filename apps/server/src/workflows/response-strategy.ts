@@ -11,7 +11,7 @@ function ownText(text: string) {
 }
 
 export const quoteRequest =
-  /询价|请.{0,16}(?:报价|报个价|价格)|报价单|多少钱|\b(?:rfq|request for (?:a )?(?:quote|quotation)|please (?:quote|price)|(?:send|provide|share|need|request|offer|give|receive|get).{0,38}\b(?:quote|quotation|prices?|pricing)|what (?:is|are).{0,16}prices?|cotización|cotação|devis|preisanfrage|preventivo)\b/iu;
+  /báo\s*giá|عرض\s*(?:ال)?سعر|عرض أسعار|طلب تسعير|询价|请.{0,16}(?:报价|报个价|价格)|报价单|多少钱|\b(?:rfq|request for (?:a )?(?:quote|quotation)|please (?:quote|price)|(?:send|provide|share|need|request|offer|give|receive|get).{0,38}\b(?:quote|quotation|prices?|pricing)|what (?:is|are).{0,16}prices?|cotización|cotação|devis|preisanfrage|preventivo)\b/iu;
 const locked =
   /已有(?:长期|稳定|固定)?供应商|现有供应商|合同尚未到期|\b(?:existing supplier|current supplier|under contract|happy with our supplier|locked into)\b/i;
 const evaluating = /正在(?:试用|测试|评估|比选)|(?:evaluating|testing|trialling) (?:another|other|a different|a competing)/i;
@@ -24,7 +24,7 @@ const wrong =
 const decline =
   /不(?:需要|感兴趣|采购|考虑|要报价)|无需报价|not (?:currently )?interested|no (?:need|interest|longer)|(?:do not|don['’]t) (?:need|want|quote)|no estamos interesados|sem interesse|pas intéressé|kein Interesse/iu;
 const machine =
-  /auto(?:matic)?[ -]?(?:reply|response)|out of (?:the )?office|delivery (?:status|failed)|undeliverable|mail delivery|address not found|自动回复|不在办公室|退信|投递失败|réponse automatique|resposta automática|respuesta automática|abwesenheitsnotiz/iu;
+  /auto(?:matic)?[ -]?(?:reply|response)|out of (?:the )?office|delivery (?:status|failed)|undeliverable|mail delivery|address not found|自动回复|不在办公室|退信|投递失败|réponse automatique|resposta automática|respuesta automática|abwesenheitsnotiz|trả lời tự động|thư trả lời tự động|phản hồi tự động|رد تلقائي|الرد التلقائي|auto submitted|vacation responder|\(空正文邮件\)/iu;
 
 export function inboundText(text: string) {
   const own = ownText(text);

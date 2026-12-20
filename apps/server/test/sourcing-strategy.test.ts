@@ -89,3 +89,39 @@ it('downgrades on exclusive restrictions', () => {
   expect(r.priorityTier).toBe('C');
   expect(r.opportunityStage).not.toBe('ACTIONABLE_OUTREACH');
 });
+
+it('separates other buyers, stale notices and unconfirmed listings from a customer window', () => {
+  const mail = entry({ contactEmail: 'compras@integrador.mx', mxStatus: 'FOUND' });
+  const listing = entry({ kind: 'PREVIEW' });
+  const c = check([notice, mail, listing], 'Integrador SA');
+  expect(c.demandSummary).toBeUndefined();
+  expect(c.opportunityStage).not.toBe('ACTIONABLE_OUTREACH');
+  expect(c.priorityScore).toBeLessThan(30);
+  const c2 = check([notice, mail, pastAward, { ...notice, ref: 'T-3', buyer: 'Other', volumeSummary: '900万件' }], 'Integrador SA');
+  expect(c2.demandSummary?.linkedMarketNoticeRefs).toEqual(['T-2']);
+  const stale = check([{ ...notice, date: '2026-10-10' }], 'Utility SA');
+  expect(stale.demandSummary).toBeUndefined();
+});
+
+it('retains registry, third-party and legacy contacts as research even if MX exists', () => {
+  for (const patch of [
+    { contactEmail: 'sales@yahoo.com', channelScope: 'NAMED_EMAIL' as const },
+    { contactEmail: 'buyer@other.example' },
+    { contactEmail: 'buyer@integrador.mx', date: '2025-11-11' },
+    { contactEmail: 'buyer@integrador.mx', mxStatus: 'MISSING' as const },
+    { detail: 'Contact procurement@integrador.mx or +52 1234567890' },
+    { contactEmail: 'a@integrador.mx', kind: 'PROJECT_ROLE' as const, channelScope: 'DEPARTMENT_EMAIL' as const },
+  ]) {
+    const c = check([notice, pastAward, entry({ mxStatus: 'FOUND', ...patch })], 'Integrador SA');
+    expect(c.verifiedChannels?.length).toBeGreaterThan(0);
+    expect(c.verifiedChannels?.some((ch) => ch.permittedForOutreach)).toBe(false);
+    expect(c.outreachStrategy?.firstTouchOutline).toContain('暂不发信');
+    expect(c.opportunityStage).toBe('ACTIVE_INVESTIGATION');
+  }
+});
+it('does not convert a past award or a procurement-only channel into a current invitation', () => {
+  const contact = entry({ contactEmail: 'sales@integrador.mx', mxStatus: 'FOUND' });
+  expect(check([pastAward, contact], 'Integrador SA').opportunityStage).not.toBe('ACTIONABLE_OUTREACH');
+  const c = check([pastAward, notice, contact, { ...contact, kind: 'PROJECT_ROLE', ref: 'P1' }], 'Integrador SA');
+  expect(c.verifiedChannels?.every((v) => !v.permittedForOutreach)).toBe(true);
+});

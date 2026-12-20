@@ -1,3 +1,4 @@
+import { assertOutboundAllowed } from '../mail/outbound-guard.js';
 /**
  * 社媒发布链确定性状态机——BE-08 核心。
  *
@@ -85,6 +86,7 @@ export async function executeSocialPost(
   }
   // CAS 认领咽喉：读状态→置 PUBLISHING 必须原子——并发扫描（扫描互斥外的残余竞态/
   // 手动立即发布与扫描相遇）下至多一个执行者胜出，败者 SKIPPED 不构成失败也不计数。
+  await assertOutboundAllowed(repository, principal);
   const claimed = await repository.updateSocialPostIfStatus(principal, postId, ['SCHEDULED'], { status: 'PUBLISHING' });
   if (!claimed) return { outcome: 'SKIPPED', error: '帖子已被并发执行者认领' };
   let token: string;
@@ -98,6 +100,12 @@ export async function executeSocialPost(
       publishAttempts: post.publishAttempts + 1,
     });
     return { outcome: 'FAILED', error: message };
+  }
+  try {
+    await assertOutboundAllowed(repository, principal);
+  } catch (e) {
+    await repository.updateSocialPostIfStatus(principal, postId, ['PUBLISHING'], { status: 'SCHEDULED' });
+    throw e;
   }
   const result = await publishToAccount(fetcher, account, token, { body: post.body, linkUrl: post.linkUrl });
   if (result.ok) {

@@ -17,7 +17,17 @@ import { MemoryWorkflowRunner } from '../src/workflows/runner.js';
 
 describe('全链路业务利用闭环与半自动/全自动自治门控', () => {
   it('跨档案冲突检测、全自动 409/200 门控、驳回反哺飞轮与评估产能限速', async () => {
-    const fixture = await createTestApp();
+    const fixture = await createTestApp(
+      {},
+      {
+        smtpTransport: {
+          verify: async () => {},
+          send: async () => {
+            throw new Error('test only');
+          },
+        },
+      },
+    );
     const user = await registerUser(fixture.app);
     const principal = {
       tenantId: user.principal.tenantId,
@@ -270,6 +280,13 @@ describe('全链路业务利用闭环与半自动/全自动自治门控', () => 
       },
     });
     expect(mailPut.statusCode).toBe(200);
+    const tested = await fixture.app.inject({
+      method: 'POST',
+      url: '/api/v1/companies/' + company.id + '/smtp-mailbox/test',
+      headers: auth(user.token),
+      payload: {},
+    });
+    expect(tested.statusCode).toBe(200);
 
     await fixture.app.inject({
       method: 'PATCH',

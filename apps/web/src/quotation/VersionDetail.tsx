@@ -196,11 +196,13 @@ function DocumentPanel({
 export function VersionDetail({
   companyId,
   versionId,
+  customers,
   canWrite,
   onCopy,
 }: {
   companyId: string;
   versionId: string;
+  customers: readonly { id: string; exercise: boolean }[];
   canWrite: boolean;
   onCopy: () => void;
 }) {
@@ -300,6 +302,9 @@ export function VersionDetail({
   const { input, result } = version;
   const meta = TERM_META[input.term];
   const customerName = version.customer?.name ?? '';
+  const exercise = input.simulation || customers.some((c) => c.id === input.customerId && c.exercise);
+  const displayVersion = exercise && !input.simulation ? { ...version, input: { ...input, simulation: true } } : version;
+  const canTransact = !exercise && Boolean(input.customerId);
   const warnings = result?.warnings ?? [];
   const activeLines = (result?.lines ?? []).filter((line) => line.active);
   const inactiveLines = (result?.lines ?? []).filter((line) => !line.active);
@@ -364,7 +369,7 @@ export function VersionDetail({
           <div className="quote-head-meta">
             <span className="rg-tag">{input.term}</span>
             <span className="rg-tag rg-tag-soft">{input.currency}</span>
-            {input.simulation ? <span className="rg-tag quote-sim-tag">演练</span> : null}
+            {exercise ? <span className="rg-tag quote-sim-tag">演练 · 不可外发或登记实际订单</span> : null}
             <span>保存于 {formatFullTime(version.createdAt)}</span>
             {meta ? (
               <span>
@@ -378,7 +383,7 @@ export function VersionDetail({
           <strong className="quote-head-total">
             {input.currency} {result?.computedTotal ?? '—'}
           </strong>
-          {canWrite && !input.simulation && input.customerId ? (
+          {canWrite && canTransact ? (
             <Button size="small" type="primary" onClick={openSendModal}>
               预览并发送报价邮件
             </Button>
@@ -400,7 +405,7 @@ export function VersionDetail({
         confirmLoading={sendingEmail}
       >
         <p style={{ marginBottom: 10, fontSize: 12.5, color: 'var(--muted)' }}>
-          发给 <strong>{customerName || '目标买家'}</strong> 已核验邮箱，并自动记入统一会话、安排 3
+          发送前将检查 <strong>{customerName || '目标买家'}</strong> 的邮箱和发送权限。成功后记入统一会话，安排 3
           天后跟进。发送前可自由修改主题与正文语种：
         </p>
         <div style={{ display: 'grid', gap: 10 }}>
@@ -575,7 +580,7 @@ export function VersionDetail({
         {input.notes ? <p className="quote-exclusions">内部备注：{input.notes}</p> : null}
       </section>
 
-      <TradeOrdersPanel companyId={companyId} quoteId={versionId} canWrite={canWrite} canCreate={!input.simulation} state={orders} />
+      <TradeOrdersPanel companyId={companyId} quoteId={versionId} canWrite={canWrite} canCreate={canTransact} state={orders} />
       <section className="quote-section">
         <h3>贸易单证</h3>
         <p className="quote-section-note">按这份报价填写单证信息。分批交付时请选择对应批次，生成后可预览或下载。</p>
@@ -586,7 +591,7 @@ export function VersionDetail({
             orders={orders.items.filter((order) => order.quoteId === versionId)}
             onGenerated={(doc) => {
               setDocsKey((value) => value + 1);
-              setPreview({ title: `${DOC_TYPE_ZH[doc.type] ?? doc.type} 预览`, html: buildDocumentHtml(doc, version) });
+              setPreview({ title: `${DOC_TYPE_ZH[doc.type] ?? doc.type} 预览`, html: buildDocumentHtml(doc, displayVersion) });
             }}
           />
         ) : null}
@@ -621,7 +626,7 @@ export function VersionDetail({
                       {formatFullTime(doc.createdAt)}
                       {doc.shipmentRef && ' · ' + doc.shipmentRef}
                       {doc.shipmentTotal && ' · ' + input.currency + ' ' + doc.shipmentTotal}
-                      {doc.simulation ? ' · 演练' : ''} · {doc.id.slice(0, 8)}
+                      {exercise || doc.simulation ? ' · 演练' : ''} · {doc.id.slice(0, 8)}
                     </small>
                   </div>
                   <span className="quote-doc-actions">
@@ -629,7 +634,7 @@ export function VersionDetail({
                       type="button"
                       className="rg-btn rg-btn-sm"
                       onClick={() =>
-                        setPreview({ title: `${DOC_TYPE_ZH[doc.type] ?? doc.type} 预览`, html: buildDocumentHtml(doc, version) })
+                        setPreview({ title: `${DOC_TYPE_ZH[doc.type] ?? doc.type} 预览`, html: buildDocumentHtml(doc, displayVersion) })
                       }
                     >
                       预览
@@ -663,7 +668,7 @@ export function VersionDetail({
                     <button
                       type="button"
                       className="rg-btn rg-btn-sm"
-                      onClick={() => downloadDocumentHtml(doc, version, DOC_TYPE_ZH[doc.type] ?? doc.type)}
+                      onClick={() => downloadDocumentHtml(doc, displayVersion, DOC_TYPE_ZH[doc.type] ?? doc.type)}
                     >
                       下载 HTML
                     </button>

@@ -152,7 +152,10 @@ export const inspectBrazilAwards: AwardReader = async (input, fetcher = fetch) =
 
   const notice = str(input.noticeId);
   const cnpj = control.exec(notice)?.[1];
-  const sources = (cnpj ? [cnpj, ''] : ['']).flatMap((orgaoEntidadeCnpj) =>
+  const registrationId = str(input.buyerRegistration);
+  if (registrationId && (!validCnpj(registrationId) || !key(input.buyer) || (cnpj && cnpj !== registrationId)))
+    return { links: [], partial: true, gap: '请复核采购主体和登记编号' };
+  const sources = (registrationId ? [registrationId] : cnpj ? [cnpj, ''] : ['']).flatMap((orgaoEntidadeCnpj) =>
     ['5', '6'].map((codigoModalidade) =>
       url(search, {
         pagina: '1',
@@ -182,6 +185,7 @@ export const inspectBrazilAwards: AwardReader = async (input, fetcher = fetch) =
         buyerEmails.add(addr);
       if (
         !parts ||
+        (registrationId && (registrationId !== parts[1] || key(buyer) !== key(input.buyer))) ||
         !/^\d{12,22}$/.test(id) ||
         str(entry.orgaoEntidadeCnpj) !== parts[1] ||
         Number(parts[2]) !== Number(entry.sequencialCompraPncp) ||

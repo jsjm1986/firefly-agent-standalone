@@ -126,6 +126,10 @@ describe('越南历史开标和中标证据', () => {
     expect(response.links).toMatchObject([{ role: 'WINNER', companyId: '0101111111', date: '2026-12-10', url: result }]);
     expect(parseVietnamAwardPage(query, result, approved.replace('Có nhà thầu trúng thầu', 'Không có nhà thầu trúng thầu'))).toEqual([]);
   });
+  it('综合标包从获奖清单核对具体品类', () => {
+    const page = approved.replace(title, 'Gói 1 tập trung') + '\nBảng giá dự thầu của hàng hóa:\n1 | Chuỗi đỡ đơn thủy tinh loại 70kN | 3';
+    expect(parseVietnamAwardPage(query, result, page)).toMatchObject([{ role: 'WINNER', companyId: '0101111111', match: 'CATEGORY' }]);
+  });
   it('保留明确的开标参与关系，支持其他行业', () => {
     const page = [
       'Mã TBMT',
@@ -280,4 +284,19 @@ describe('世行授标与原招标双重核对', () => {
       links: [{ role: 'WINNER', buyer: q.buyer }],
     });
   });
+});
+
+it('keeps matched item quantities and split origin only for a sole unambiguous winner', () => {
+  const single = approved
+    .split('\n')
+    .filter((l) => !/^\d+ \| vn040/.test(l))
+    .join('\n')
+    .replace(title, 'Mua sắm giấy in');
+  const q = { ...query, product: 'printing paper', keyword: 'giấy in' };
+  const table =
+    '\nBảng giá dự thầu của hàng hóa:\nSTT | Danh mục hàng hóa | Khối lượng | Đơn vị tính | Xuất xứ | Giá/Đơn giá\n1 | Giấy in A4 | 1.500 | Hộp | Giấy: Pháp + Hộp: Việt Nam | 15.000 |\n2 | Bút bi | 20 | Bộ | Trung Quốc | 2.000 |';
+  const items = parseVietnamAwardPage(q, result, single + table)[0]?.itemOrigins;
+  expect(items).toEqual([{ item: 1, description: 'Giấy in A4', quantity: '1.500', unit: 'Hộp', origin: 'Giấy: Pháp + Hộp: Việt Nam' }]);
+  expect(parseVietnamAwardPage(q, result, single + table.replace('Xuất xứ', 'Nhãn hiệu'))[0]?.itemOrigins).toBeUndefined();
+  expect(parseVietnamAwardPage(q, result, approved.replace(title, 'Mua sắm giấy in') + table)[0]?.itemOrigins).toBeUndefined();
 });

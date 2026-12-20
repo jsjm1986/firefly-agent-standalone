@@ -120,7 +120,7 @@ export function autonomyAllowsAutoSend(
   const skuWhitelist = (policy.whitelistSkus ?? []).map((x) => x.trim().toLowerCase()).filter(Boolean);
   if (skuWhitelist.length > 0) {
     const products = (ctx.linkedProducts ?? []).map((x) => x.trim().toLowerCase()).filter(Boolean);
-    const hit = products.some((prod) => skuWhitelist.some((sku) => prod.includes(sku) || sku.includes(prod)));
+    const hit = products.length === 1 && skuWhitelist.includes(products[0]!);
     if (!hit) return false;
   }
   if (level === 'L3_FULL_AUTO') return true;
@@ -152,12 +152,15 @@ export type AutopilotApprovalItem = {
   draftKind: 'outreach' | 'reply';
   subject: string;
   previewText: string;
+  basis?: string[];
   chineseSummary: string;
+  sequenceKey?: string;
   sequenceStep?: number;
   salesBasis?: string;
   sequenceRevision?: number;
   inboundMessageId?: string;
   attachmentSourceIds?: string[];
+  attachmentManifest?: { id: string; title: string; version: number; sha256: string }[];
   /** RFQ 命中基础价目表时附带的预填报价计算预览（不落不可变版本，供老板一键开报价确认）。 */
   prefillQuote?: {
     product: string;
@@ -181,6 +184,9 @@ export type AutopilotApprovalItem = {
 };
 
 export type OutreachSequenceRecord = {
+  sequenceKey?: string;
+  opportunityId?: string;
+  projectLabel?: string;
   customerId: string;
   customerName: string;
   countryCode: string;
@@ -371,6 +377,7 @@ export type AutopilotCycleSummary = {
 };
 
 export type AutopilotDashboard = {
+  enrichmentUsage?: { companies: number; lookups: number; results: number; remaining: number; failed: number };
   companyId: string;
   policy: AutopilotPolicy;
   mailReady: boolean;

@@ -37,7 +37,7 @@ export type Buyer = {
     reason: string;
     source?: string;
     demand: string;
-    people: { name: string; area?: string; role: string; source?: string; mail: string }[];
+    people: { name: string; area?: string; role: string; source?: string; checkedAt?: string; employment?: string; mail: string }[];
   }[];
   procurement?: ProcurementFinding[];
   status: string;
@@ -54,6 +54,7 @@ export type Buyer = {
   frontierKey?: string;
   product?: string;
   modelMode?: string;
+  identityPending?: boolean;
   score?: number;
   /** FE-09④：锚定链保证的需求研判与逐字证据摘录，缺失即无证据（获客页留空）。 */
   aiDemandReason?: string;

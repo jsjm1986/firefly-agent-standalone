@@ -139,7 +139,9 @@ export function createQuotationService({ repository, quotes, clock = () => new D
 
     const customer = await repository.getCustomer(principal, q.customerId);
     if (!customer || customer.companyId !== companyId) throw fail(404, 'QUOTE_CUSTOMER', '客户不属于当前企业');
-    if (q.simulation && !(allowSimulation || customer.profile?.sourceType === 'EXERCISE' || customer.domain?.endsWith('.invalid'))) {
+    const exercise = customer.profile?.sourceType === 'EXERCISE' || customer.domain?.endsWith('.invalid');
+    if (exercise) q.simulation = true;
+    if (q.simulation && !allowSimulation && !exercise) {
       throw fail(422, 'SIMULATION_NOT_ALLOWED', '请为真实客户填写实际交易参数');
     }
     const now = clock().toISOString();

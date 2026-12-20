@@ -108,6 +108,13 @@ async function requireQuote(
   if (!company) throw new AppError(404, 'COMPANY_NOT_FOUND', '未找到可访问的企业');
   const quote = (await repository.listQuoteVersions(principal.tenantId, companyId)).find((item) => item.id === quoteId);
   if (!quote) throw quoteNotFound();
+  // 历史手填演练报价可能未标记，导出时补齐展示标识，不改写不可变快照。
+  const input = quote['input'] as Record<string, unknown> | undefined;
+  if (typeof input?.['customerId'] === 'string' && !input['simulation']) {
+    const customer = await repository.getCustomer(principal, input['customerId']);
+    if (customer?.companyId === companyId && (customer.profile?.['sourceType'] === 'EXERCISE' || customer.domain?.endsWith('.invalid')))
+      return { ...quote, input: { ...input, simulation: true } };
+  }
   return quote;
 }
 

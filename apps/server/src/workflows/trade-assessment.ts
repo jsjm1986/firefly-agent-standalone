@@ -464,7 +464,7 @@ export async function runTradeCapabilityAssessment(
   const priceCatalogHasHsCode = priceCatalog.some((item) => Boolean(item.hsCode && item.hsCode.trim().length >= 4));
   const priceCatalogCurrencies = [...new Set(priceCatalog.map((item) => item.currency))];
   const priceCatalogMinMoq = priceCatalog.length ? Math.min(...priceCatalog.map((item) => item.moq)) : null;
-  const mailReady = Boolean((smtp?.enabled && smtp.status !== 'DISABLED' && !smtp.circuitOpen) || zoho?.status === 'CONNECTED');
+  const mailReady = Boolean((smtp?.enabled && smtp.status === 'READY' && !smtp.circuitOpen) || zoho?.status === 'CONNECTED');
 
   const context: AssessmentContextInput = {
     company: {

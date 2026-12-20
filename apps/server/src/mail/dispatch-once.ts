@@ -1,3 +1,4 @@
+import { assertOutboundAllowed } from '../mail/outbound-guard.js';
 import { createHash } from 'node:crypto';
 import { AppError, type Principal } from '@firefly/shared';
 import type { Repository } from '../db/types.js';
@@ -11,6 +12,7 @@ export async function dispatchOnce<T extends { messageId: string }>(
   intent: unknown[],
   send: () => Promise<T>,
 ): Promise<T> {
+  await assertOutboundAllowed(repo, principal);
   const key =
     'mail:' +
     createHash('sha256')

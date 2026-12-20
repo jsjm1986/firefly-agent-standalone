@@ -5,6 +5,7 @@
  */
 import { PaperClipOutlined, StopOutlined } from '@ant-design/icons';
 import { App } from 'antd';
+import { cleanApprovalDescription } from '../components/ApprovalCardView';
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import { apiUpload } from '../api/client';
 import type { AgentRunStatus } from '../contracts/types';
@@ -195,7 +196,7 @@ export function Composer({
           <div className="composer-approval-copy">
             <span className="composer-approval-tag">待确认</span>
             <span className="composer-approval-desc" title={pendingApproval.description}>
-              {pendingApproval.description}
+              {cleanApprovalDescription(pendingApproval.description)}
             </span>
           </div>
           <div className="composer-approval-actions">

@@ -12,7 +12,7 @@ import { quotationUrl, useWorkspace } from '../WorkspaceScope';
  * 路由说明：/quotation 为构建器（含版本列表），/quotation/:id 为版本详情 + 单证。
  * 深链参数：?customerId= 预选客户；?from=<versionId> 复制既有版本为新报价；?company= 指定企业。
  */
-import { Alert, Button, Drawer, Select } from 'antd';
+import { Alert, App, Button, Drawer, Select } from 'antd';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import type { AutopilotApprovalItem, PriceCatalogItem } from '@firefly/shared';
@@ -220,7 +220,6 @@ function BuilderView({
       pricing: { mode: 'margin', rate: item.defaultMarginPct, scope: 'goods' },
       route: {
         ...quote.route,
-        origin: item.loadingPort,
         loadingPort: item.loadingPort,
       },
       goods: [
@@ -238,7 +237,7 @@ function BuilderView({
       ],
       cargo: {
         ...quote.cargo,
-        packages: String(pkgCount),
+        packages: item.packagingConfirmed ? String(pkgCount) : '',
         grossKg,
         chargeableKg: grossKg,
         cbm,
@@ -337,9 +336,9 @@ function BuilderView({
   };
 
   /* ---- 新建报价（放弃当前编辑） ---- */
+  const { modal } = App.useApp();
   const resetQuote = (): void => {
     if (!template) return;
-    if (edited && !window.confirm('放弃当前未保存的编辑内容？')) return;
     const nextParams = new URLSearchParams(searchParams);
     for (const key of ['from', 'customerId', 'opportunityId', 'approvalId']) nextParams.delete(key);
     if (nextParams.toString() !== searchParams.toString()) setSearchParams(nextParams, { replace: true });
@@ -414,6 +413,7 @@ function BuilderView({
   }
 
   const latestVersion = versions[0];
+  const exerciseVersion = (v: QuoteVersionSummary) => v.simulation || customers.some((c) => c.id === v.customer?.id && c.exercise);
 
   return (
     <div className="quote-builder">
@@ -424,8 +424,9 @@ function BuilderView({
           <strong>已保存报价（{versions.length}）</strong>
           {latestVersion ? (
             <span>
-              最新 V{latestVersion.revision} · {latestVersion.customer?.name || '未命名客户'} · {latestVersion.term}{' '}
-              {latestVersion.currency} {latestVersion.total ?? '—'}（{formatFullTime(latestVersion.createdAt)}）
+              最新 V{latestVersion.revision} · {latestVersion.customer?.name || '未命名客户'}
+              {exerciseVersion(latestVersion) ? '（演练）' : ''} · {latestVersion.term} {latestVersion.currency}{' '}
+              {latestVersion.total ?? '—'}（{formatFullTime(latestVersion.createdAt)}）
             </span>
           ) : (
             <span>
@@ -479,7 +480,7 @@ function BuilderView({
               placeholder="从底价表一键填入"
               aria-label="从底价表一键填入"
               style={{ minWidth: 180 }}
-              value={undefined as string | undefined}
+              value={null}
               options={catalog.map((c) => ({
                 value: c.id,
                 label: `${c.productName}（${c.currency} ${c.exwUnitPrice}/${c.unit}）`,
@@ -500,7 +501,20 @@ function BuilderView({
               载入演练算例
             </Button>
           ) : null}
-          <Button size="small" onClick={resetQuote}>
+          <Button
+            size="small"
+            disabled={saving || aiPrefilling || exampleBusy}
+            onClick={() => {
+              if (!edited) return resetQuote();
+              modal.confirm({
+                title: '新建空白报价？',
+                content: '当前未保存的编辑内容将丢失，已保存的报价版本不受影响。',
+                okText: '放弃编辑并新建',
+                cancelText: '继续编辑',
+                onOk: resetQuote,
+              });
+            }}
+          >
             新建空白报价
           </Button>
         </div>
@@ -563,7 +577,7 @@ function BuilderView({
                   <p>{item.customer?.name || '未命名客户'}</p>
                   <small>
                     {item.term} · {formatFullTime(item.createdAt)}
-                    {item.simulation ? ' · 演练' : ''}
+                    {exerciseVersion(item) ? ' · 演练' : ''}
                   </small>
                 </div>
                 <b className="quote-version-total">
@@ -705,6 +719,7 @@ export function QuotationPage() {
           <VersionDetail
             companyId={workspace.companyId}
             versionId={id}
+            customers={workspace.customers}
             canWrite={canWrite}
             onCopy={() => navigate(quotationUrl(workspace.companyId, '', { from: id }))}
           />

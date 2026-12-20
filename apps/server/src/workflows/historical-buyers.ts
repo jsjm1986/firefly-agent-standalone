@@ -1,5 +1,5 @@
 import { researchStaff } from './procurement-directory.js';
-import { inspectDisclosures } from './procurement-audit.js';
+import { inspectDisclosures, discoverDisclosures } from './procurement-audit.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import {
@@ -185,6 +185,13 @@ export async function readBuyerHistory(
         try {
           const result = await trade.inspectHistoricalBuyers({
             ...scope,
+            ...(country === 'BR' && old
+              ? {
+                  previousAwards: old.candidates
+                    .flatMap((c) => c.purchases?.rows ?? [])
+                    .filter((r) => r.kind === 'AWARD' && r.origin === 'PUBLIC' && r.country === country),
+                }
+              : {}),
             ...(traders.length ? { traders } : {}),
             signal: AbortSignal.timeout(26000),
           });
@@ -199,6 +206,7 @@ export async function readBuyerHistory(
               buyers.slice(0, 4).map(async (buyer) => {
                 const result = await trade.inspectBuyerTransactions!({
                   ...scope,
+                  awards: rows.filter((r) => r.buyerId === buyer.buyerId && r.kind === 'AWARD' && r.origin === 'PUBLIC' && recent(r)),
                   company: buyer.buyer,
                   companyId: buyer.buyerId,
                   signal: AbortSignal.timeout(18000),
@@ -1310,22 +1318,7 @@ export async function supplierPages(
   if (!publicSubpage(home.canonicalUrl, root)) return [];
   const proof =
     research && trace && c.identityChecked && c.priority !== 'HOLD' && domainKey(root.href) === domainKey(c.website)
-      ? inspectDisclosures(
-          c,
-          trace.product,
-          reader,
-          (home.links ?? []).flatMap((link) => {
-            const hint = (link.label + ' ' + link.url).replace(/[-_]/g, ' ');
-            const url = publicSubpage(link.url, root);
-            return url &&
-              /shipment confirmations?|出运确认书|signed contracts?|executed contracts?|procurement authori[sz]ation|delegation of authority|合同签订公告|已签署合同|采购授权书|审批授权书/iu.test(
-                hint,
-              )
-              ? [url.href]
-              : [];
-          }),
-          trace.gaps,
-        ).catch(() => undefined)
+      ? discoverDisclosures(c, trace.product, reader, trace.gaps, home).catch(() => undefined)
       : undefined;
   const extra =
     research && !fromNotice && c.identityChecked && c.priority !== 'HOLD'

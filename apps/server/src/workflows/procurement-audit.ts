@@ -52,26 +52,28 @@ export function tradeConflicts(rows: PurchaseRecord[]) {
 }
 
 const labels = {
-  buyer: /^(?:contracting authority|buyer|采购人|采购方|买方)$/,
-  product: /^(?:product|service|subject matter|采购标的|产品|服务)$/,
-  ref: /^(?:contract (?:reference|number|id|no\.?)|合同编号)$/,
-  date: /^(?:date signed|signature date|签订日期|签署日期)$/,
-  supplier: /^(?:supplier|contractor|供应商|卖方|乙方)$/,
-  amount: /^(?:contract value|contract amount|合同金额)$/,
+  buyer: /^(?:contracting authority|buyer|comprador|entidade adjudicante|bên mua|đơn vị mua|المشتري|采购人|采购方|买方)$/,
+  product: /^(?:product|service|subject matter|produto|serviço|objeto|sản phẩm|dịch vụ|المنتج|الخدمة|采购标的|产品|服务)$/,
+  ref: /^(?:contract (?:reference|number|id|no\.?)|número do contrato|số hợp đồng|رقم العقد|合同编号)$/,
+  date: /^(?:date signed|signature date|data de assinatura|ngày ký|تاريخ التوقيع|签订日期|签署日期)$/,
+  supplier: /^(?:supplier|contractor|fornecedor|nhà cung cấp|المورد|供应商|卖方|乙方)$/,
+  amount: /^(?:contract value|contract amount|valor do contrato|giá trị hợp đồng|قيمة العقد|合同金额)$/,
   shipping: /^(?:bill of lading|shipment reference|提单号|运单号)$/,
   shipped: /^(?:shipment date|date shipped|出运日期|发货日期)$/,
   shipper: /^(?:shipper|发货人)$/,
   quantity: /^(?:quantity shipped|出运数量|发货数量)$/,
-  person: /^(?:final (?:purchase |purchasing )?approver|最终签批人|采购最终审批人)$/,
-  project: /^(?:rfq (?:reference|number|id)|询价编号)$/,
-  from: /^(?:valid from|生效日期)$/,
-  until: /^(?:valid until|有效期至)$/,
-  limit: /^(?:approval limit|审批额度|审批上限)$/,
+  person:
+    /^(?:final (?:purchase |purchasing )?approver|aprovador final da compra|người phê duyệt cuối cùng|صاحب صلاحية الاعتماد النهائي|最终签批人|采购最终审批人)$/,
+  email: /^(?:approver email|e-mail do aprovador|email người phê duyệt|签批人邮箱)$/,
+  project: /^(?:rfq (?:reference|number|id)|referência da cotação|mã yêu cầu báo giá|رقم طلب عرض السعر|询价编号)$/,
+  from: /^(?:valid from|válido a partir de|hiệu lực từ|ساري من|生效日期)$/,
+  until: /^(?:valid until|válido até|hiệu lực đến|ساري حتى|有效期至)$/,
+  limit: /^(?:approval limit|limite de aprovação|hạn mức phê duyệt|حد الموافقة|审批额度|审批上限)$/,
 };
 const money = /^([A-Z]{3}) ([1-9]\d{0,12}(?:\.\d{1,4})?|0\.\d{1,4})$/;
 const exactRef = /^[\p{L}\d][\p{L}\d/._-]{2,99}$/u;
 const disqualify =
-  /\b(?:draft|example|sample|training|template|revoked|expired|terminated|cancelled|canceled|conditional|proposed|superseded|delegated|subject to|not|unless|pending|amended|joint|former)\b|草案|示例|样例|范本|拟签|撤销|暂停|作废|变更|终止|过期|待批|无权|仅供|另需|会签|共同审批|须经|不得|不负责|已失效/iu;
+  /\b(?:draft|example|sample|training|template|revoked|expired|terminated|cancelled|canceled|conditional|proposed|superseded|delegated|subject to|not|unless|pending|amended|joint|former)\b|revogad[oa]|cancelad[oa]|rascunho|minuta|conjunt[oa]|não |condicional|thu hồi|hết hiệu lực|đồng phê duyệt|dự thảo|không |bị hủy|ملغى|مسودة|مشترك|草案|示例|样例|范本|拟签|撤销|暂停|作废|变更|终止|过期|待批|无权|仅供|另需|会签|共同审批|须经|不得|不负责|已失效/iu;
 // Only one labelled, unambiguous record per first-party page. Never synthesize
 // one from fragments across pages or promote the agent's description.
 export function disclosure(text: string, url: string, buyer: string, product: string, now: number): BuyerDisclosure | undefined {
@@ -95,10 +97,17 @@ export function disclosure(text: string, url: string, buyer: string, product: st
     today = checkedAt.slice(0, 10);
   const base = { buyer, product, url, checkedAt };
   const { person, project, from, until, limit, ref, supplier, amount } = fields;
-  const contract = lines.some((l) => /^(?:signed contract|executed contract|已签署合同|合同签订公告)$/iu.test(l));
-  const grant = lines.some((l) => /^(?:delegation of authority|procurement authorization|采购授权书|审批授权书)$/iu.test(l));
+  const contract = lines.some((l) =>
+    /^(?:signed contract|executed contract|contrato assinado|hợp đồng đã ký|عقد موقع|已签署合同|合同签订公告)$/iu.test(l),
+  );
+  const grant = lines.some((l) =>
+    /^(?:delegation of authority|procurement authorization|autorização de compra|ủy quyền mua hàng|تفويض الشراء|采购授权书|审批授权书)$/iu.test(
+      l,
+    ),
+  );
   const shipment = lines.some((l) => /^(?:shipment confirmation|出运确认书)$/iu.test(l));
   if (Number(contract) + Number(grant) + Number(shipment) !== 1) return;
+  if (fields.email && (!grant || !z.email().safeParse(fields.email).success)) return;
   if (shipment) {
     const { shipping, shipped, shipper, quantity } = fields;
     const parsed = /^([1-9]\d{0,12}(?:\.\d{1,4})?|0\.\d{1,4}) ([\p{L}][\p{L}\d ./·²³-]{0,29})$/u.exec(quantity ?? '');
@@ -139,7 +148,7 @@ export function disclosure(text: string, url: string, buyer: string, product: st
     money.test(limit) &&
     Number(limit.slice(4)) > 0
   )
-    return { ...base, kind: 'SIGNER', person, project, from, until, limit };
+    return { ...base, kind: 'SIGNER', ...(fields.email ? { email: fields.email.toLowerCase() } : {}), person, project, from, until, limit };
   if (
     contract &&
     ref &&
@@ -158,6 +167,49 @@ export function disclosure(text: string, url: string, buyer: string, product: st
   ) {
     return { ...base, kind: 'CONTRACT', ref, supplier, date: fields.date, amount: Number(amount.slice(4)), currency: amount.slice(0, 3) };
   }
+}
+
+// Use a small, same-site, two-level search. A navigation link is never itself evidence of authority.
+export async function discoverDisclosures(
+  c: SupplyCandidate,
+  product: string,
+  reader: Pick<SafeWebsiteSourceFetcher, 'fetch'>,
+  gaps: string[],
+  homepage?: Awaited<ReturnType<SafeWebsiteSourceFetcher['fetch']>>,
+) {
+  const root = URL.parse(c.website ?? '');
+  if (!root || !c.identityChecked || c.priority === 'HOLD' || !publicSubpage(root.href, root)) return;
+  const signal = AbortSignal.timeout(9000);
+  const home = homepage ?? (await reader.fetch(root.origin + '/', signal, { allowPdf: true }).catch(() => undefined));
+  if (!home || !publicSubpage(home.canonicalUrl, root) || home.warnings?.length) return;
+  const direct = new Set<string>(),
+    hubs = new Set<string>();
+  const collect = (links: typeof home.links, first: boolean) => {
+    for (const link of links ?? []) {
+      const url = publicSubpage(link.url, root);
+      if (!url || url.hash || url.pathname === '/') continue;
+      const hint = (link.label + ' ' + url.pathname).normalize('NFKC').replace(/[-_]/gu, ' ');
+      if (
+        /shipment confirmations?|出运确认书|signed contracts?|executed contracts?|procurement authori[sz]ation|delegation of authority|contrato[s]? assinado[s]?|autorizaç[ãõ](?:o|es) de compra|ủy quyền mua hàng|hợp đồng đã ký|تفويض الشراء|عقد موقع|合同签订公告|已签署合同|采购授权书|审批授权书/iu.test(
+          hint,
+        )
+      )
+        direct.add(url.href);
+      else if (
+        first &&
+        /supplier portal|procurement|purchasing|licitac|licitaç|fornecedores|mua hàng|đấu thầu|المشتريات|采购|供应商/iu.test(hint)
+      )
+        hubs.add(url.href);
+    }
+  };
+  collect(home.links, true);
+  if (direct.size < 3) {
+    const pages = await Promise.all(
+      [...hubs].slice(0, 2).map((u) => reader.fetch(u, signal, { publicParent: root.href, directoryLinks: true }).catch(() => undefined)),
+    );
+    for (const page of pages) if (page && !page.warnings?.length && publicSubpage(page.canonicalUrl, root)) collect(page.links, false);
+  }
+  if (direct.size) await inspectDisclosures(c, product, reader, [...direct], gaps);
 }
 
 export async function inspectDisclosures(
@@ -195,9 +247,9 @@ function mentionsProject(text: string, project: string) {
   const key = id(project);
   const ids = [
     ...fold(text).matchAll(
-      /(?:^|[\s;，。])(?:rfq (?:reference|number|id)|询价编号)\s*:\s*([\p{L}\d][\p{L}\d/._-]{2,99})(?=\s|[,;，。]|$)/gu,
+      /(?:^|[\s;，。])(?:rfq (?:reference|number|id)|referência da cotação|mã yêu cầu báo giá|رقم طلب عرض السعر|询价编号)\s*:\s*([\p{L}\d][\p{L}\d/._-]{2,99})(?=\s|[,;，。]|$)/gu,
     ),
-  ].map((m) => m[1]);
+  ].map((m) => id(m[1]!));
   return ids.length > 0 && ids.every((v) => v === key);
 }
 export function reviewProof(c: SupplyCandidate, product: string, now: number, reply?: import('./buyer-proof.js').BuyerReply) {
@@ -234,7 +286,7 @@ export function reviewProof(c: SupplyCandidate, product: string, now: number, re
     if (g.kind !== 'SIGNER' || chain.authority?.scope === 'DENIED') return false;
     const matches = people.filter((p) => fold(p.name) === fold(g.person) && p.mail !== 'RISK');
     const sameProject = signers.filter((x) => x.kind === 'SIGNER' && id(x.project) === id(g.project));
-    if (matches.length !== 1 || sameProject.length !== 1) return false;
+    if (matches.length !== 1 || sameProject.length !== 1 || (g.email && matches[0]?.email?.toLowerCase() !== g.email)) return false;
     return (
       privateRequest(g) ||
       (c.buyerLink?.evidence === 'RFQ' &&
@@ -275,10 +327,34 @@ export function reviewProof(c: SupplyCandidate, product: string, now: number, re
             contracts.filter((x) => x.kind === d.kind && id(x.ref) === id(d.ref)).length === 1,
         ),
     ) ?? false;
+  delete chain.disclosures;
   if (docs.length) chain.disclosures = docs;
   const approval = grants.length === 1;
-  const recipient = !!chain.replyLink?.recipientMatched && people.filter((p) => p.mail === 'REPLIED' && p.email).length === 1;
+  const replyTime = Date.parse(chain.replyLink?.at ?? '');
+  const recipient =
+    !!chain.replyLink?.recipientMatched &&
+    replyTime <= now &&
+    replyTime >= now - 90 * day &&
+    (!reply ||
+      (reply.message.id === chain.replyLink.inbound &&
+        reply.message.occurredAt === chain.replyLink.at &&
+        reply.product === product &&
+        people.some((p) => p.mail === 'REPLIED' && p.email === reply.address))) &&
+    people.filter((p) => p.mail === 'REPLIED' && p.email).length === 1;
+  const own = reply ? inboundText(reply.message.originalText.replace(/^\[[^\n]*\]\r?\n/, '').replace(/^subject:[^\n]*(?:\n|$)/i, '')) : '';
+  const denial =
+    !!reply &&
+    /não tenho (?:autoridade|poder) para aprovar|não sou (?:o |a )?aprovador(?:a)? final|tôi không có (?:quyền|thẩm quyền) phê duyệt|لا أملك صلاحية الموافقة|no authority to approve|i cannot approve|not the final approver|我无权审批|我不负责最终审批/iu.test(
+      own,
+    );
+  const differentProject =
+    grants[0]?.kind === 'SIGNER' &&
+    !!own &&
+    /(?:rfq (?:reference|number|id)|referência da cotação|mã yêu cầu báo giá|رقم طلب عرض السعر|询价编号)\s*[:：]/iu.test(own) &&
+    !mentionsProject(own, grants[0].project);
   const same =
+    !denial &&
+    !differentProject &&
     approval &&
     recipient &&
     grants[0]?.kind === 'SIGNER' &&
@@ -290,11 +366,22 @@ export function reviewProof(c: SupplyCandidate, product: string, now: number, re
   const gaps: string[] = [];
   if (!demand) gaps.push('缺有效的本品类询价');
 
+  if (denial) gaps.push('最新回复否认签批权，转人工核实');
+  if (differentProject) gaps.push('来信中的项目编号与授权不一致');
   if (!approval) gaps.push('缺在任负责人对应本次询价的有效签批授权');
   if (!recipient) gaps.push('缺原收件地址直接回复的记录');
-  if (approval && recipient && !same) gaps.push('回复人与获授权人不一致');
+  if (approval && recipient && !same && !differentProject && !denial) gaps.push('回复人与获授权人不一致');
   if (!c.buyerLink?.contactable && demand && same) gaps.push('客户适配或联络状态待复查');
+  const verifiedGrant = approval && !differentProject && !denial;
   const matched = !gaps.length;
   if (!transaction) gaps.push('历史交易缺少逐笔旁证，首次采购可单独评估');
-  chain.audit = { matched, transaction, approval, recipient, demand, gaps };
+  chain.audit = {
+    ...(verifiedGrant && grants[0]?.kind === 'SIGNER' ? { signer: grants[0] } : {}),
+    matched,
+    transaction,
+    approval: verifiedGrant,
+    recipient,
+    demand,
+    gaps,
+  };
 }

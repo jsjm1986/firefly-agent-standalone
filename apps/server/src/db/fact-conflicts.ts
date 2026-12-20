@@ -76,3 +76,24 @@ export function detectFactConflicts(
   }
   return conflicts.sort((a, b) => Number(b.kind === 'APPROVED_DIVERGED') - Number(a.kind === 'APPROVED_DIVERGED'));
 }
+
+export function conflictingClaimIds(claims: Claim[]) {
+  const slot = (row: { product?: string; factKey?: string }) =>
+    JSON.stringify([normalizedFactText(row.product ?? ''), normalizedFactText(row.factKey ?? '')]);
+  const conflicts = new Set(detectFactConflicts(claims).map(slot));
+  return new Set(claims.filter((c) => conflicts.has(slot(c))).map((c) => c.id));
+}
+export function batchReviewIds(claims: Claim[], day = new Date().toISOString().slice(0, 10)) {
+  const conflicts = conflictingClaimIds(claims);
+  return claims
+    .filter(
+      (c) =>
+        ['DRAFT', 'PENDING'].includes(c.status) &&
+        !c.sensitive &&
+        !conflicts.has(c.id) &&
+        (!c.expiresOn || c.expiresOn >= day) &&
+        c.evidenceSourceId &&
+        c.evidenceExcerpt?.trim(),
+    )
+    .map((c) => c.id);
+}

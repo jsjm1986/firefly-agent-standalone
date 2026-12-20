@@ -14,6 +14,10 @@ type Script = 'drop-after-data-content' | 'reject-rcpt' | 'drop-before-data' | '
 async function withFakeSmtp(script: Script, run: (port: number) => Promise<void>) {
   let dataPhase = false;
   const server = net.createServer((sock) => {
+    sock.on('error', (err: NodeJS.ErrnoException) => {
+      // A deliberately disconnected client can close before the fixture finishes writing.
+      if (err.code !== 'EPIPE' && err.code !== 'ECONNRESET') throw err;
+    });
     let buffer = '';
     sock.write('220 fixture.example ESMTP ready\r\n');
     sock.on('data', (chunk) => {

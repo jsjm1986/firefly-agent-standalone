@@ -203,7 +203,17 @@ export function AutopilotBar({
   };
 
   const dotClass = data.circuitOpen ? 'ap-dot ap-dot-err' : data.policy.enabled ? 'ap-dot ap-dot-on' : 'ap-dot';
-  const statusText = data.circuitOpen ? '发信保护暂停' : data.policy.enabled ? '托管运行中' : '未开启巡检';
+  const statusText = data.circuitOpen
+    ? '发信保护暂停'
+    : !data.policy.enabled
+      ? '未开启巡检'
+      : currentLevel === 'L0_ADVISORY'
+        ? '仅建议'
+        : currentLevel === 'L3_FULL_AUTO' && (!readiness?.eligibleForFullAuto || !data.policy.fullAutoAuthorizedAt)
+          ? '全自动暂停，待复核'
+          : !data.mailReady
+            ? '巡检中，邮箱待核验'
+            : '托管运行中';
   const capHint =
     data.assessmentDailyCap && data.assessmentDailyCap < data.policy.dailySendCap
       ? `外贸评估产能护栏已限速至 ${data.assessmentDailyCap} 封/天（原设 ${data.policy.dailySendCap} 封）`
@@ -266,6 +276,23 @@ export function AutopilotBar({
             </button>
           ) : null}
           <div className="ap-metrics">
+            {data.enrichmentUsage && data.enrichmentUsage.lookups > 0 ? (
+              <span
+                title={
+                  '已查 ' +
+                  data.enrichmentUsage.companies +
+                  ' 家，提交 ' +
+                  data.enrichmentUsage.lookups +
+                  ' 次查询，返回 ' +
+                  data.enrichmentUsage.results +
+                  ' 条联系人，失败 ' +
+                  data.enrichmentUsage.failed +
+                  ' 次。公开来源另计。'
+                }
+              >
+                商业查询剩余 <strong>{data.enrichmentUsage.remaining}</strong>
+              </span>
+            ) : null}
             <span title={capHint}>
               今日发信{' '}
               <strong>
@@ -496,6 +523,14 @@ export function AutopilotBar({
                     <p className="ap-batch-summary">
                       主题：{item.subject} · {item.chineseSummary}
                     </p>
+                    {item.basis?.length ? (
+                      <details className="ap-batch-fulltext">
+                        <summary>核对引用依据（{item.basis.length}）</summary>
+                        {item.basis.map((text, i) => (
+                          <p key={i}>{text}</p>
+                        ))}
+                      </details>
+                    ) : null}
                     {item.chineseFullText ? (
                       <details className="ap-batch-fulltext">
                         <summary>阅读中文全文</summary>

@@ -522,12 +522,11 @@ function ErrorCard({ item, onRetry }: { item: Extract<StreamItem, { kind: 'error
   return (
     <section className="stream-error-note" aria-label="执行出现问题">
       <div className="stream-error-note-head">
-        <strong>执行出现问题</strong>
-        {item.code ? <code>{item.code}</code> : null}
+        <strong title={item.code}>{onRetry ? '执行出现问题' : '此处执行未完成'}</strong>
       </div>
       <p>{item.message || '模型服务暂时不可用，任务没有继续执行。'}</p>
       <div className="stream-error-note-foot">
-        <small>可点击一键重试，或在下方换个说法继续。</small>
+        <small>{onRetry ? '可重试这次请求，或在下方换个说法继续。' : '请结合后续消息确认处理进度。'}</small>
         {onRetry ? (
           <button type="button" className="rg-btn rg-btn-sm" onClick={onRetry}>
             重试上一条
@@ -822,10 +821,18 @@ export function MessageStream({
     );
   }
 
-  const hasDetailedError = items.some((item) => item.kind === 'error' && item.message && !item.message.includes('模型服务暂时不可用'));
-  const dedupedItems = hasDetailedError
-    ? items.filter((item) => item.kind !== 'error' || (item.message && !item.message.includes('模型服务暂时不可用')))
-    : items;
+  // 仅合并同一处连续报错，旧回合不可重发最新请求。
+  const dedupedItems: StreamItem[] = [];
+  for (const item of items) {
+    const prev = dedupedItems.at(-1);
+    if (item.kind === 'error' && prev?.kind === 'error') {
+      if (!item.message || item.message.includes('模型服务暂时不可用') || item.message === prev.message) continue;
+      if (!prev.message || prev.message.includes('模型服务暂时不可用')) dedupedItems.pop();
+    }
+    dedupedItems.push(item);
+  }
+  const lastResult = [...dedupedItems].reverse().find((item) => item.kind === 'error' || item.kind === 'user' || item.kind === 'agent');
+  const retryKey = lastResult?.kind === 'error' && dedupedItems.some((item) => item.kind === 'user') ? lastResult.key : undefined;
 
   const turns = groupIntoTurns(dedupedItems);
   let lastManualCheckpointIndex = -1;
@@ -906,7 +913,7 @@ export function MessageStream({
           </div>
         );
       case 'error':
-        return <ErrorCard item={entry} onRetry={onRetryLast} />;
+        return <ErrorCard item={entry} onRetry={entry.key === retryKey ? onRetryLast : undefined} />;
       default:
         return null;
     }

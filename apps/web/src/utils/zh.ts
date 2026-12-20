@@ -48,6 +48,7 @@ export const RUN_STATUS_ZH: Record<string, string> = {
 /** 工作流名中文（契约第 6 节 v1 工作流清单）。 */
 export const WORKFLOW_ZH: Record<string, string> = {
   profile_analysis: '企业画像分析',
+  frontier_explore_round: '公开渠道勘探',
   market_research: '市场研究',
   buyer_discovery: '精准获客',
   buyer_development: '市场研究与获客',

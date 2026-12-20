@@ -537,6 +537,53 @@ export function procurementFindings(
     const host = site(i.sourceUrl);
     const countryCode = buyer?.countryCode || i.countryCode;
     if (!page || !countryCode || host !== site(page.canonicalUrl)) continue;
+    // A named tender officer on a numbered notice is strictly a project contact.
+    if (
+      !buyer &&
+      i.evidenceType === 'PROCUREMENT_ROLE' &&
+      i.sourceName &&
+      i.sourceRole &&
+      /^(?:pregoeir[oa](?: responsável)?|contracting officer|project contact|responsable de contratación|đầu mối liên hệ|项目联系人|招标联系人|جهة الاتصال)$/iu.test(
+        clean(i.sourceRole),
+      ) &&
+      plausibleName(clean(i.sourceName)) &&
+      /(?:\b(?:PE|RFQ|RFP|IFB|IB|edital|licitação)\s*(?:n[º°o.]*)?|招标编号|询价编号|mã tbmt|رقم المناقصة)\s*[:#./-]?\s*[\p{L}\d._-]*\d{2,}/iu.test(
+        page.title + ' ' + page.text.slice(0, 2000),
+      )
+    ) {
+      const name = clean(i.sourceName),
+        role = clean(i.sourceRole);
+      const line = role + ': ' + name;
+      const lines = page.text.split(/\r?\n/).map(clean).filter(Boolean);
+      const hits = lines.filter((x) => x.startsWith(role + ':'));
+      if (hits.length !== 1 || hits[0] !== line || !clean(i.sourceExcerpt!).includes(line)) continue;
+      const base = {
+        sourceUrl: i.sourceUrl,
+        countryCode,
+        anchorUrl: i.sourceUrl,
+        checkedAt: i.verifiedAt!,
+        sourceExcerpt: line,
+        role,
+        name,
+        ...gradeRole(role, line, false, true),
+      };
+      put({ ...base, kind: 'PERSON' });
+      const idx = lines.indexOf(line);
+      const phone = /^(?:telefone de contato|phone|tel\.?|电话|điện thoại)\s*:/iu.test(lines[idx + 1] ?? '');
+      const contact = lines[idx + (phone ? 2 : 1)] ?? '';
+      const email = /^(?:e-?mail(?: de contato)?|邮箱|البريد الإلكتروني)\s*:\s*([^\s,;]+)$/iu.exec(contact)?.[1]?.toLowerCase();
+      if (email && z.email().safeParse(email).success && site(email.split('@')[1]!) === host && !unrelated.test(contact))
+        put({
+          ...base,
+          kind: 'PERSON_EMAIL',
+          email,
+          sourceExcerpt: lines
+            .slice(idx, idx + (phone ? 3 : 2))
+            .join(' ')
+            .slice(0, 700),
+        });
+      continue;
+    }
     const anchors = checked.filter(
       (a) =>
         (buyer || a.countryCode === countryCode) &&

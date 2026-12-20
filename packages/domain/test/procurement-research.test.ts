@@ -61,6 +61,25 @@ describe('独立采购原文复查', () => {
       expect(check(value).some((f) => f.kind === 'PERSON_EMAIL')).toBe(false);
     expect(check(text, 'https://company.example/news/2024/so-do-trach-nhiem/').some((f) => f.tenure === 'CURRENT_DIRECTORY')).toBe(false);
   });
+  it('在编号采购页保留明确经办人，不跨域借用邮箱、推广或当成签批人', () => {
+    const line = 'Pregoeira responsável: Maria de Souza';
+    const item = {
+      ...main,
+      evidenceType: 'PROCUREMENT_ROLE',
+      sourceName: 'Maria de Souza',
+      sourceRole: 'Pregoeira responsável',
+      sourceExcerpt: line,
+    };
+    const run = (text: string) => procurementFindings([item], () => makePage(origin, text));
+    const text = 'PE 024-2026\n' + line + '\nTelefone de contato: 123\nE-mail de contato: maria@operator.com.br';
+    expect(run(text)).toMatchObject([
+      { kind: 'PERSON', purpose: 'PROJECT_ONLY', authority: 'PROJECT_CONTACT' },
+      { kind: 'PERSON_EMAIL', purpose: 'PROJECT_ONLY', email: 'maria@operator.com.br' },
+    ]);
+    expect(run(text.replace('operator.com.br', 'other.com.br'))).toHaveLength(1);
+    expect(run(text + '\n' + line)).toHaveLength(0);
+    expect(run(text.replace('PE 024-2026', 'Contacts'))).toHaveLength(0);
+  });
   it('从同一采购记录提取截止日与经办人，排除支付平台联系人和跨域资料', async () => {
     const page = makePage(
       origin,

@@ -82,6 +82,45 @@ async function run(
   return { ...(await reverseBrazil(query, fetcher)), fetcher };
 }
 describe('巴西按产品核实历史授标', () => {
+  it('按上轮公开编号恢复逐项金额并区分流标，防止把预算或冲突单价写入结果', async () => {
+    const existing = (await run()).rows;
+    const previous = { ...item, dataAtualizacaoPncp: '2026-01-01', situacaoCompraItem: 1 };
+    const priced = {
+      ...item,
+      unidadeMedida: 'Unidade',
+      quantidadeResultado: 3100,
+      valorUnitarioResultado: 101.05,
+      valorTotalResultado: 313255,
+      dataAtualizacaoPncp: '2026-02-01',
+    };
+    const lost = {
+      ...item,
+      idCompraItem: id + '00002',
+      numeroItemPncp: 2,
+      quantidade: 400,
+      unidadeMedida: 'Unidade',
+      temResultado: false,
+      codFornecedor: null,
+      situacaoCompraItem: 5,
+      situacaoCompraItemNome: 'Fracassado',
+    };
+    const check = (price: number) =>
+      reverseBrazil({ ...input, previousAwards: existing }, async (u) => {
+        const url = String(u),
+          resultado = url.includes('/1.1_')
+            ? [sale]
+            : url.includes('/2.1_')
+              ? [priced, previous, lost]
+              : url.includes('/3.1_')
+                ? [{ ...award, valorUnitarioHomologado: price }]
+                : [];
+        return Response.json({ resultado });
+      });
+    const result = await check(101.05);
+    expect(result.rows).toMatchObject([{ quantity: 3100, unit: 'Unidade', awardLine: { unitPrice: 101.05 } }]);
+    expect(result.gaps.join('')).toContain('400 Unidade');
+    expect((await check(130)).rows[0]?.awardLine).toBeUndefined();
+  });
   it('不需要在招公告或已知买家，单一材质招标保留采购原文与品项、金额、供需双方登记号', async () => {
     const out = await run();
     expect(out.rows).toMatchObject([

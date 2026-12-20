@@ -666,6 +666,7 @@ async function scan(
     awards,
     reader,
     gateway,
+    state.deepSearch && awards && state.countries.includes('BR') ? (await pendingHistory).flatMap((b) => b.rows) : [],
   );
   const registrations = new Map(
     publicData.procurementNotices.flatMap((n) =>

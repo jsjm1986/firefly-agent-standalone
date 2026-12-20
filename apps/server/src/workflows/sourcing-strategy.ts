@@ -58,6 +58,7 @@ function collectDecisionMakers(a: Agenda, current: DatedCandidate[], today: stri
   }
 
   for (const r of a.rows) {
+    if (r.date < shiftDay(today, -30)) continue;
     if (r.contactName) {
       const tier = r.contactTier ?? (r.kind === 'PROJECT_ROLE' ? 'TECHNICAL' : r.kind === 'DIRECTORY' ? 'EXECUTIVE' : 'DEPARTMENT');
       const authorityStatus =
@@ -83,7 +84,7 @@ function collectDecisionMakers(a: Agenda, current: DatedCandidate[], today: stri
       add({
         name: name || r.department,
         role: role || '公开目录岗位',
-        tier: 'PROCUREMENT',
+        tier: 'DEPARTMENT',
         authorityStatus: '官网目录列名，本项目采购权限待核',
         sourceUrl: r.url,
       });
@@ -93,7 +94,13 @@ function collectDecisionMakers(a: Agenda, current: DatedCandidate[], today: stri
   return items.slice(0, 8);
 }
 
-function collectVerifiedChannels(a: Agenda, risky: boolean, conflict: boolean): VerifiedContactChannel[] {
+function collectVerifiedChannels(
+  a: Agenda,
+  current: DatedCandidate[],
+  risky: boolean,
+  conflict: boolean,
+  today: string,
+): VerifiedContactChannel[] {
   const channels: VerifiedContactChannel[] = [];
   const seen = new Set<string>();
   const add = (ch: VerifiedContactChannel) => {
@@ -106,23 +113,27 @@ function collectVerifiedChannels(a: Agenda, risky: boolean, conflict: boolean): 
   for (const r of a.rows) {
     if (!['ENTRY', 'DIRECTORY', 'PROJECT_ROLE'].includes(r.kind)) continue;
     const isRestrictedRow = r.kind === 'PROJECT_ROLE' || r.channelScope === 'PROJECT_RESTRICTED';
+    const fresh = r.date >= shiftDay(today, r.kind === 'ENTRY' ? -7 : -30);
+    const usable = fresh && !risky && !conflict && !isRestrictedRow && r.channelScope !== 'PORTAL';
 
     if (r.contactEmail) {
       const email = r.contactEmail.toLowerCase();
       const domain = email.split('@')[1] ?? '';
       const isWebmail = /^(?:gmail|yahoo|hotmail|outlook|live|163|126|qq)\./i.test(domain);
-      const kind: VerifiedContactChannel['kind'] =
-        r.channelScope ??
-        (isRestrictedRow
-          ? 'PROJECT_RESTRICTED'
-          : isWebmail
-            ? 'WEBMAIL_PUBLIC'
-            : /^(?:info|contact|office|admin|hello|enquir)/i.test(email)
+      const kind: VerifiedContactChannel['kind'] = isRestrictedRow
+        ? 'PROJECT_RESTRICTED'
+        : isWebmail
+          ? 'WEBMAIL_PUBLIC'
+          : (r.channelScope ??
+            (/^(?:info|contact|office|admin|hello|enquir)/i.test(email)
               ? 'CORPORATE_EMAIL'
               : /^(?:sales|pkd|phc|kinhdoanh|pro\.ma|project|procurement|purchasing|supply|tmdt|export|import|biz)/i.test(email)
                 ? 'DEPARTMENT_EMAIL'
-                : 'NAMED_EMAIL');
-      const permitted = !risky && !conflict && kind !== 'PROJECT_RESTRICTED' && kind !== 'PORTAL';
+                : 'NAMED_EMAIL'));
+      const host = new URL(r.url).hostname.toLowerCase();
+      const aligned = domain.includes('.') && (host === domain || host.endsWith('.' + domain));
+      const permitted =
+        usable && aligned && r.mxStatus === 'FOUND' && ['NAMED_EMAIL', 'DEPARTMENT_EMAIL', 'CORPORATE_EMAIL'].includes(kind);
       add({
         kind,
         value: email,
@@ -131,13 +142,15 @@ function collectVerifiedChannels(a: Agenda, risky: boolean, conflict: boolean): 
         note:
           kind === 'PROJECT_RESTRICTED'
             ? '项目程序/异议专用邮箱，禁止营销开发'
-            : kind === 'NAMED_EMAIL'
-              ? '官网公开具名/业务工作邮箱，待审批首联核实权限'
-              : kind === 'DEPARTMENT_EMAIL'
-                ? '官网公开部门邮箱，可审批发信请转接核心部件采购负责人'
-                : kind === 'CORPORATE_EMAIL'
-                  ? '企业官网同域总邮，可审批发信建联并请求转交采购/项目部'
-                  : '官网公示公共邮箱（非企业域），建议配合电话复核收件主体',
+            : !permitted
+              ? '仅作联络线索，需复核时效、企业域名、用途和收件状态'
+              : kind === 'NAMED_EMAIL'
+                ? '官网公开具名/业务工作邮箱，待审批首联核实权限'
+                : kind === 'DEPARTMENT_EMAIL'
+                  ? '官网公开部门邮箱，可审批发信请转接核心部件采购负责人'
+                  : kind === 'CORPORATE_EMAIL'
+                    ? '企业官网同域总邮，可审批发信建联并请求转交采购/项目部'
+                    : '官网公示公共邮箱（非企业域），建议配合电话复核收件主体',
         sourceUrl: r.url,
       });
     }
@@ -146,8 +159,12 @@ function collectVerifiedChannels(a: Agenda, risky: boolean, conflict: boolean): 
       add({
         kind: isRestrictedRow ? 'PROJECT_RESTRICTED' : 'PHONE',
         value: r.contactPhone,
-        permittedForOutreach: !risky && !conflict && !isRestrictedRow,
-        note: isRestrictedRow ? '项目程序电话，仅限公告约定事项' : '官网公开直线/业务热线，可用于电话/WhatsApp/Zalo 转接采购决策人',
+        permittedForOutreach: usable,
+        note: isRestrictedRow
+          ? '项目程序电话，仅限公告约定事项'
+          : usable
+            ? '先复核号码和电话联系许可，再请求转接采购'
+            : '暂不联系，先核对来源、时效及使用限制',
         sourceUrl: r.url,
       });
     }
@@ -178,7 +195,7 @@ function collectVerifiedChannels(a: Agenda, risky: boolean, conflict: boolean): 
           kind,
           value: email,
           mx: r.mxStatus ?? 'UNKNOWN',
-          permittedForOutreach: !risky && !conflict && kind !== 'PROJECT_RESTRICTED',
+          permittedForOutreach: false,
           note: isRestrictedRow ? '项目专用渠道，不可转为营销联系' : '公开页面留存邮箱，发信前核对域名与收件主体',
           sourceUrl: r.url,
         });
@@ -188,32 +205,69 @@ function collectVerifiedChannels(a: Agenda, risky: boolean, conflict: boolean): 
         add({
           kind: isRestrictedRow ? 'PROJECT_RESTRICTED' : 'PHONE',
           value: phone,
-          permittedForOutreach: !risky && !conflict && !isRestrictedRow,
-          note: isRestrictedRow ? '项目程序电话' : '公开联系电话，可用于转接采购负责人',
+          permittedForOutreach: false,
+          note: isRestrictedRow ? '项目程序电话' : '文本提及号码，需核对归属和用途',
           sourceUrl: r.url,
         });
       }
     }
   }
 
+  // 采购目录与供应商登记可用于核对，但不自行授予建联许可。
+  for (const { c } of current) {
+    if (c.priority === 'HOLD') continue;
+    for (const f of c.findings) {
+      if (
+        !f.email ||
+        f.purpose ||
+        f.countryCode !== a.country ||
+        f.checkedAt.slice(0, 10) < shiftDay(today, -7) ||
+        f.checkedAt.slice(0, 10) > today
+      )
+        continue;
+      const registry =
+        f.kind === 'PUBLIC_INBOX' &&
+        (c.evidence ?? []).some(
+          (e) =>
+            e.origin === 'PUBLIC' &&
+            e.companyId &&
+            e.companyId === c.companyId &&
+            e.registry?.url === f.sourceUrl &&
+            e.registry.email === f.email,
+        );
+      const head = c.identityChecked && f.kind === 'PERSON_EMAIL' && currentPurchasingHead(f, today);
+      if (!registry && !head) continue;
+      add({
+        kind: registry ? 'WEBMAIL_PUBLIC' : 'NAMED_EMAIL',
+        value: f.email,
+        mx: f.mx === 'FOUND' ? 'FOUND' : f.mx === 'NONE' ? 'MISSING' : 'UNKNOWN',
+        sourceUrl: f.sourceUrl,
+        permittedForOutreach: false,
+        note: registry ? '同登记号公开联系地址，采购用途、收件人及送达待核' : '采购目录列名，具体项目权限、联系许可及送达待核',
+      });
+    }
+  }
+  // 同一电话或邮箱同时出现在程序专用栏时，限制优先，顺序不影响结果。
+  const key = (v: string) => (v.includes('@') ? v.toLowerCase() : v.replace(/\D/g, ''));
+  const blocked = new Set(channels.filter((c) => c.kind === 'PROJECT_RESTRICTED').map((c) => key(c.value)));
+  for (const c of channels)
+    if (blocked.has(key(c.value))) {
+      c.permittedForOutreach = false;
+      c.note = '该渠道涉及项目专用用途，暂停营销联系';
+    }
   return channels.slice(0, 10);
 }
 
 function buildDemandSummary(a: Agenda, archetype: BuyerArchetype): DemandSnapshot | undefined {
-  const notices: Trail[] =
-    archetype === 'TENDER_OWNER'
-      ? a.rows.filter((r) => r.kind === 'NOTICE')
-      : a.related
-        ? [a.related, ...a.marketNotices.filter((m) => m.ref !== a.related!.ref)]
-        : a.marketNotices;
-
+  const notices = archetype === 'TENDER_OWNER' ? a.marketNotices.filter((r) => a.rows.includes(r)) : a.relatedNotices;
   const uniqueNotices = [...new Map(notices.map((n) => [n.ref, n])).values()];
-  const conditionVolumes = [...a.terms, ...uniqueNotices].map((t) => t.volumeSummary).filter((v): v is string => Boolean(v));
+  const linkedTerms = a.terms.filter((t) => t.project && uniqueNotices.some((n) => n.ref === t.project && n.buyer === t.buyer));
+  const conditionVolumes = [...linkedTerms, ...uniqueNotices].map((t) => t.volumeSummary).filter((v): v is string => Boolean(v));
   const bundled =
     uniqueNotices.some((n) => n.bundledPackage) ||
-    a.terms.some((t) => t.bundledPackage) ||
+    linkedTerms.some((t) => t.bundledPackage) ||
     uniqueNotices.some((n) => /含金具|配套|成套|kèm phụ kiện|turnkey|epc/iu.test(n.detail));
-  const domestic = uniqueNotices.some((n) => n.domestic);
+  const domestic = uniqueNotices.every((n) => n.domestic);
 
   if (!uniqueNotices.length && !conditionVolumes.length) return undefined;
   const deadlines = uniqueNotices
@@ -239,7 +293,7 @@ function buildFollowUpMilestones(
   const milestones: FollowUpMilestone[] = [];
   if (deadline && deadline > today) {
     const preBid = shiftDay(deadline, -7) > today ? shiftDay(deadline, -7) : today;
-    const preLock = shiftDay(deadline, -3) > today ? shiftDay(deadline, -3) : shiftDay(today, 1);
+    const preLock = shiftDay(deadline, -3) > today ? shiftDay(deadline, -3) : today;
     const postOpen = shiftDay(deadline, 3);
     const postAward = shiftDay(deadline, 21);
 
@@ -253,12 +307,12 @@ function buildFollowUpMilestones(
       milestones.push(
         {
           when: preBid,
-          stage: '截止前首联确认',
+          stage: '截止前核查参标与供方提名',
           objective: '通过合规邮箱+电话确认是否参与本期项目、核心部件是否外采以及品牌锁定截止日',
         },
         {
           when: preLock,
-          stage: '技术资料与选型跟进',
+          stage: '复查选型与技术补遗',
           objective: '根据对方回复补充对应型号参数、型式试验/合规文件清单与最快交期（不承诺未核实资质）',
         },
         {
@@ -286,7 +340,7 @@ function buildFollowUpMilestones(
   } else {
     milestones.push(
       { when: today, stage: '首轮资格与需求摸底', objective: '通过企业合规渠道确认核心品类采购负责部门、现有货源与准入要求' },
-      { when: shiftDay(today, 14), stage: '二轮技术与第二货源跟进', objective: '发送精简版企业能力与核心型号清单，争取进入备选供应商名录' },
+      { when: shiftDay(today, 14), stage: '二轮技术与第二货源跟进', objective: '复核对方反馈及准入材料，核准后再决定是否联系' },
       { when: shiftDay(today, 30), stage: '月度窗口复盘', objective: '复查对方新中标项目、进口动态及新招标窗口' },
     );
   }
@@ -313,7 +367,7 @@ function buildStrategy(
     permitted[0];
 
   const backupPhone = permitted.find((c) => c.kind === 'PHONE' && c.value !== primaryChannel?.value);
-  const leadPerson = decisionMakers.find((d) => d.tier === 'SIGNER' || d.tier === 'PROCUREMENT' || d.tier === 'EXECUTIVE');
+  const leadPerson = decisionMakers.find((d) => d.tier === 'PROCUREMENT');
 
   const recommendedChannel = primaryChannel
     ? `${primaryChannel.value}（${primaryChannel.note}）` +
@@ -382,15 +436,36 @@ function buildStrategy(
   const firstTouchOutline =
     archetype === 'TENDER_OWNER'
       ? `【合规预审/非营销】仅通过官方门户核对境外制造商注册与技术规范要求，不向程序邮箱发送推销信。`
-      : `【审批后首联提纲｜收件方向：${targetTitle}】1) 简明说明我方为「${a.product}」源头制造商（仅引用已核准企业事实，绝不承诺未核实认证或底价）；2) ${projectHint}，说明我方可仅供应核心部件并配合本地配套/集成，或作为高性价比第二货源；3) 只提 2 个轻量问题：① 贵司近期相关项目是否开放新供应商/备选品牌报价？② 负责该品类选型与询价的对接同事及所需技术/试验文件清单是什么？`;
+      : `【审批后首联提纲｜收件方向：${targetTitle}】1) 简明说明与「${a.product}」相关的已核准能力（仅引用已核准企业事实，绝不承诺未核实认证或底价）；2) ${projectHint}，询问是否接受分项供应、联合交付或备选供应商；3) 只提 2 个轻量问题：① 贵司近期相关项目是否开放新供应商/备选品牌报价？② 负责该品类选型与询价的对接同事及所需技术/试验文件清单是什么？`;
 
+  const followUpMilestones = buildFollowUpMilestones(today, demand?.nearestDeadline ?? a.deadline, a.end, archetype);
+  if (a.cycle)
+    followUpMilestones.push({
+      when: a.cycle.reviewAt < today ? today : a.cycle.reviewAt,
+      stage: '复查同品采购周期',
+      objective: a.cycle.why + '。核对新订单和库存，勿假定已启动补货。',
+    });
+  if (!primaryChannel || hasRestriction)
+    for (const m of followUpMilestones) {
+      m.stage = '内部核查 · ' + m.stage;
+      m.objective =
+        (m.stage.includes('采购周期')
+          ? m.objective
+          : m.stage.includes('参标')
+            ? '查参标名单、供应商提名截止日及项目分工。'
+            : m.stage.includes('选型')
+              ? '核对最新补遗、试验和交付要求。'
+              : m.stage.includes('授标')
+                ? '核对中标公告、锁定的品牌与变更条款。'
+                : '') + '仅内部复核，暂停对外联系。';
+    }
   return {
     entryAngle,
     verifyFirst: verifyFirst.slice(0, 4),
     recommendedChannel,
     avoidChannels,
-    firstTouchOutline,
-    followUpMilestones: buildFollowUpMilestones(today, demand?.nearestDeadline ?? a.deadline, a.end, archetype),
+    firstTouchOutline: !primaryChannel && archetype !== 'TENDER_OWNER' ? '先确认采购主体、准入和联系授权，暂不发信。' : firstTouchOutline,
+    followUpMilestones: followUpMilestones.sort((x, y) => x.when.localeCompare(y.when)),
   };
 }
 
@@ -418,7 +493,7 @@ export function evaluateSourcingStrategy(
 ): SourcingEvaluation {
   const buyerArchetype = detectArchetype(a);
   const decisionMakers = collectDecisionMakers(a, current, today);
-  const verifiedChannels = collectVerifiedChannels(a, flags.risky, flags.conflict);
+  const verifiedChannels = collectVerifiedChannels(a, current, flags.risky, flags.restricted || buyerArchetype === 'TENDER_OWNER', today);
   const demandSummary = buildDemandSummary(a, buyerArchetype);
 
   const permittedChannels = verifiedChannels.filter((c) => c.permittedForOutreach);
@@ -428,9 +503,10 @@ export function evaluateSourcingStrategy(
   const hasAnyPermittedChannel = permittedChannels.length > 0;
   const hasNamedLeader = decisionMakers.some((d) => d.tier === 'SIGNER' || d.tier === 'PROCUREMENT' || d.tier === 'EXECUTIVE');
   const hasSameOwnerOpen = Boolean(a.related || a.direct);
-  const hasMarketOpen = Boolean(demandSummary?.openTenderCount && buyerArchetype !== 'TENDER_OWNER');
-  const hasHistoricalWinOrTrade = a.out.length > 0 || a.rows.some((r) => r.kind === 'CONTRACT' || r.kind === 'SHIPMENT');
-  const hasBidOrImport = a.rows.some((r) => r.kind === 'BID' || r.kind === 'PREVIEW');
+  const hasMarketOpen = !hasSameOwnerOpen && a.marketNotices.length > 0;
+  const hasHistoricalWinOrTrade =
+    a.out.some((r) => !r.researchOnly && (r.kind === 'AWARD' || r.kind === 'CONTRACT' || r.kind === 'SHIPMENT')) || a.tradeDates > 0;
+  const hasBidOrImport = a.rows.some((r) => r.kind === 'BID');
 
   let score = 0;
   const reasons: string[] = [];
@@ -439,19 +515,19 @@ export function evaluateSourcingStrategy(
     score += 30;
     reasons.push(`同业主存在在期招标窗口（截止 ${a.deadline}）`);
   } else if (hasMarketOpen) {
-    score += 22;
-    reasons.push(`同国同品类存在 ${demandSummary!.openTenderCount} 个在期招标窗口（本期参标待核）`);
+    reasons.push(`同国同品类另有 ${a.marketNotices.length} 条公告，未关联本企业，不计分`);
   } else if (a.direct) {
     score += 18;
     reasons.push(`自有在期公开招标（截止 ${a.deadline}）`);
   }
 
+  if (a.out.some((r) => r.researchOnly)) reasons.push('补充或品类级供货记录，原件与本期参与情况待核');
   if (hasHistoricalWinOrTrade) {
     score += 24;
-    reasons.push('有公开历史中标或真实合同/出运记录');
+    reasons.push('有历史供货或授标依据，尚需核对上游采购');
   } else if (hasBidOrImport) {
     score += 18;
-    reasons.push('有公开同类项目投标或进口记录');
+    reasons.push('有同类项目投标记录，未证明中标或下单');
   }
 
   if (buyerArchetype === 'LOCAL_INTEGRATOR' || (demandSummary?.bundledPackage && buyerArchetype === 'TIER1_BIDDER_WINNER')) {
@@ -469,7 +545,7 @@ export function evaluateSourcingStrategy(
 
   if (hasVerifiedMxEmail) {
     score += 18;
-    reasons.push('已核验同域企业/部门邮箱且域名 MX 正常');
+    reasons.push('企业域有收信服务，具体邮箱可达性待核');
   } else if (hasAnyPermittedChannel) {
     score += 12;
     reasons.push('已核实公开业务邮箱或直线电话（可人工审批建联）');
@@ -501,10 +577,11 @@ export function evaluateSourcingStrategy(
     !flags.risky &&
     hasAnyPermittedChannel &&
     buyerArchetype !== 'TENDER_OWNER' &&
-    (hasSameOwnerOpen || hasMarketOpen || hasHistoricalWinOrTrade || hasBidOrImport)
+    !flags.restricted &&
+    (hasSameOwnerOpen || a.tradeDates > 0)
   ) {
     opportunityStage = 'ACTIONABLE_OUTREACH';
-  } else if (!flags.conflict && (hasSameOwnerOpen || hasMarketOpen || hasHistoricalWinOrTrade || hasBidOrImport || hasNamedLeader)) {
+  } else if (!flags.conflict && (hasSameOwnerOpen || hasHistoricalWinOrTrade || hasBidOrImport || hasNamedLeader)) {
     opportunityStage = 'ACTIVE_INVESTIGATION';
   } else {
     opportunityStage = 'WATCH_ONLY';
@@ -515,7 +592,7 @@ export function evaluateSourcingStrategy(
     !flags.conflict &&
     !flags.risky &&
     (opportunityStage === 'QUALIFIED_REVIEW' ||
-      (opportunityStage === 'ACTIONABLE_OUTREACH' && priorityScore >= 65 && (hasSameOwnerOpen || hasMarketOpen || hasHistoricalWinOrTrade)))
+      (opportunityStage === 'ACTIONABLE_OUTREACH' && priorityScore >= 65 && (hasSameOwnerOpen || hasHistoricalWinOrTrade)))
   ) {
     priorityTier = 'A';
   } else if (!flags.conflict && !flags.risky && priorityScore >= 40) {

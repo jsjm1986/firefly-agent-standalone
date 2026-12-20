@@ -38,7 +38,7 @@ export interface DiscoveredLead extends Record<string, unknown> {
   buyerType: string;
   dedupeKey?: string;
 }
-export type DiscoveryResult = { leads: DiscoveredLead[] } & ModelProvenance;
+export type DiscoveryResult = { leads: DiscoveredLead[]; sourceWarning?: string } & ModelProvenance;
 
 export type OutreachResult = OutreachGeneration & ModelProvenance;
 export type LocalizedOutreach = OutreachLocalization & ModelProvenance;
@@ -258,7 +258,15 @@ export interface ChatResult {
 
 export type SupplySearchInput = {
   product: string;
-  projects: { country: string; buyer: string; noticeId: string; title: string; companies: string[] }[];
+  projects: {
+    country: string;
+    buyer: string;
+    noticeId: string;
+    title: string;
+    companies: string[];
+    previousNotices?: string[];
+    previousTitles?: string[];
+  }[];
 };
 /** 询盘意向评估输入：会话级派生事实，模型只读不写。 */
 export interface InquiryInput {
@@ -271,7 +279,9 @@ export interface InquiryInput {
 }
 
 export interface ModelGateway {
-  searchSupply?(input: SupplySearchInput): Promise<{ outputText: string; sourceUrls: Set<string> }>;
+  searchSupply?(
+    input: SupplySearchInput,
+  ): Promise<{ outputText: string; sourceUrls: Set<string>; awardPages?: { url: string; text: string }[] }>;
   generateEnterpriseProfile(input: EnterpriseProfileInput): Promise<ProfileResult>;
   generateMarketAnalysis(input: MarketAnalysisInput): Promise<MarketResult>;
   translateProcurementTerms?(input: {

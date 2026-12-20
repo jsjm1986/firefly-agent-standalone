@@ -101,7 +101,7 @@ it('501 条线索的总数和末页在检索上限之外仍可见', async () => 
       fitScore: 80,
       intentScore: 0,
       reachabilityScore: 0,
-      profile: {},
+      profile: { sourceQuality: { identity: 'TO_CONFIRM' } },
       contacts: [],
       evidence: [],
     }));
@@ -120,6 +120,8 @@ it('501 条线索的总数和末页在检索上限之外仍可见', async () => 
     expect(first.leads.length).toBe(100);
     expect(last.leadTotal).toBe(501);
     expect(last.leads.length).toBe(1);
+    expect(first.leads[0].identityPending).toBe(true);
+    expect(last.leads[0].identityPending).toBe(true);
     expect(first.leads.some((l: { id: string }) => l.id === last.leads[0].id)).toBe(false);
   } finally {
     await app.close();

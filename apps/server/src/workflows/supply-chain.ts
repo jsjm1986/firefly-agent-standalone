@@ -1,7 +1,8 @@
 import { assessImports, assessBuyer } from './buyer-assessment.js';
 import { filterTrade, projectSuppliers } from './upstream.js';
-import { reviewProof } from './procurement-audit.js';
-import { linkedReply } from '../mail/thread-proof.js';
+import { isDealerListing } from '@firefly/domain';
+import { reviewProof, discoverDisclosures } from './procurement-audit.js';
+import { linkedReply, deliveryReport } from '../mail/thread-proof.js';
 import { linkBuyer } from './buyer-link.js';
 import { supplierOpportunity } from './supplier-opportunity.js';
 import { historyOf } from './purchase-history.js';
@@ -21,6 +22,7 @@ import {
   type AwardLink,
   type Principal,
   type ProcurementClue,
+  type PurchaseRecord,
   type ProcurementFinding,
   type ProcurementWatch,
   type SupplyCandidate,
@@ -36,7 +38,7 @@ import { decisionChain } from './buyer-decision-chain.js';
 import { productInquiry, sourcingReview } from './sourcing-review.js';
 import { isMailboxBounce, isSyncedMail, responseStrategy } from './response-strategy.js';
 import { loadBusinessClaims, normalizedFactText as norm } from '../db/profile-facts.js';
-import { commercialEntry, familyOf, sellerScope } from './commercial-entry.js';
+import { commercialEntry, familyOf, sellerScope, relatedProduct } from './commercial-entry.js';
 import { matchingTarget } from './market-selection.js';
 import { assessContactMail, inspectContactAssurance } from './contact-assurance.js';
 import { verifiedInbound } from './procurement-qualification.js';
@@ -142,10 +144,19 @@ export function routeSuppliers(group: Base, rows: InputLink[], now: number): Sup
   }
   const candidates: SupplyCandidate[] = [];
   for (const list of buckets.values()) {
-    list.sort((a, b) => Number(a.origin !== 'PUBLIC') - Number(b.origin !== 'PUBLIC') || b.date.localeCompare(a.date));
+    list.sort(
+      (a, b) =>
+        Number(b.role === 'WINNER' && b.origin === 'PUBLIC') - Number(a.role === 'WINNER' && a.origin === 'PUBLIC') ||
+        Number(a.origin !== 'PUBLIC') - Number(b.origin !== 'PUBLIC') ||
+        b.date.localeCompare(a.date),
+    );
     const first = list[0]!;
     const strong = list.filter((l) => l.origin === 'PUBLIC' && age(l.date, now) <= 730);
+    const names = list.map((l) => name(l).replace(/ limited$/, ' ltd'));
+    const suffix = / (?:ltd|inc|llc|ltda|gmbh|plc)$/;
     const conflict =
+      new Set(names.map((n) => n.replace(suffix, ''))).size > 1 ||
+      new Set(names.filter((n) => suffix.test(n))).size > 1 ||
       list.some((l) => (ids.get(name(l))?.size ?? 0) > 1) ||
       new Set(list.flatMap((l) => (l.website ? [domainKey(l.website)] : []))).size > 1;
     const close = strong.some((l) => l.match === 'PRODUCT' && l.path !== 'RELATED');
@@ -158,30 +169,57 @@ export function routeSuppliers(group: Base, rows: InputLink[], now: number): Sup
           .filter((l) => l.companyId && l.path === 'BUYER' && age(l.date, now) <= 365 && (l.role === 'WINNER' || l.role === 'BIDDER'))
           .map((l) => l.noticeId),
       ).size >= 2;
+    const won = strong.filter((l) => l.role === 'WINNER' && l.companyId && l.path !== 'RELATED');
     const priority = conflict ? 'HOLD' : close || repeat || repeatedBid ? 'CHECK_FIRST' : 'CHECK';
     const reason = conflict
       ? '同名主体或官网存在冲突'
-      : repeatedBid
-        ? '近一年多次参与同一买方的项目，核对本次参与情况'
-        : !strong.length
-          ? '补充或较早的项目资料，关系待核实'
-          : repeat
-            ? '多次中标相关产品，需查外采范围'
-            : close
-              ? '有直接项目或供货关系依据'
-              : related
-                ? '其他项目的相关企业，未证实参与本次采购'
-                : '有同一买方的相关记录，仍需核对规格';
+      : won.length
+        ? new Set(won.map((l) => l.noticeId)).size > 1
+          ? '多次中标，核对下一次选厂时间、品类和外采分工'
+          : '已查到中标结果，核对外采范围和备选供应商准入'
+        : repeatedBid
+          ? '近一年多次参与同一买方的项目，核对本次参与情况'
+          : !strong.length
+            ? '补充或较早的项目资料，关系待核实'
+            : repeat
+              ? '多次中标相关产品，需查外采范围'
+              : close
+                ? '有直接项目或供货关系依据'
+                : related
+                  ? '其他项目的相关企业，未证实参与本次采购'
+                  : '有同一买方的相关记录，仍需核对规格';
+    const originLink =
+      !conflict &&
+      list.find(
+        (l) => l.role === 'WINNER' && l.path !== 'RELATED' && (l.origin === 'PUBLIC' || l.origin === 'DOCUMENT') && l.itemOrigins?.length,
+      );
+    const originItem = originLink
+      ? (originLink.itemOrigins?.find((x) => x.origin.includes('+')) ?? originLink.itemOrigins?.[0])
+      : undefined;
     candidates.push({
       company: first.company,
       companyId: list.find((l) => l.companyId)?.companyId,
       country: list.find((l) => l.companyCountry)?.companyCountry,
       priority,
-      reason,
+      reason:
+        originLink && originItem
+          ? reason +
+            '。' +
+            (originLink.origin === 'DOCUMENT' ? '补充材料' : '公开清单') +
+            '第' +
+            originItem.item +
+            '项列明产地 ' +
+            originItem.origin +
+            '，上游下单主体待核'
+          : reason,
       identityChecked: false,
       evidence: list.slice(0, 10),
       findings: [],
-      next: conflict ? '核对登记号与法人，暂停开发' : '核对企业官网、供货范围及是否对外采购',
+      next: conflict
+        ? '核对登记号与法人，暂停开发'
+        : originItem
+          ? '按品项核对原厂、当地配套分工、换厂审批、样品验证和选厂截止日'
+          : '核对企业官网、供货范围及是否对外采购',
     });
   }
   return candidates.sort(
@@ -195,30 +233,76 @@ export function routeSuppliers(group: Base, rows: InputLink[], now: number): Sup
 
 // Search only provides research leads. Require both parties in a contiguous passage on a returned page.
 // Even when matched it cannot upgrade to a structured award or prove the supplier's procurement intent.
-async function webLinks(batch: Batch[], gateway: ModelGateway, reader: WebsiteSourceFetcherLike) {
+async function webLinks(batch: Batch[], gateway: ModelGateway, reader: WebsiteSourceFetcherLike, keywords: Record<string, string>) {
   if (!gateway.searchSupply) throw new Error('缺少联网研究服务');
   const raw = await gateway.searchSupply({
     product: batch[0]!.group.product,
-    projects: batch.flatMap(({ group, links }) =>
+    projects: batch.flatMap(({ group, links, closed }) =>
       group.demands.slice(0, 3).map((d) => ({
         country: group.country,
         buyer: group.buyer,
         title: d.title,
         noticeId: d.noticeId,
         companies: [...new Set(links.map((l) => l.company))].slice(0, 8),
+        previousNotices: closed?.map((c) => c.noticeId).slice(0, 5),
+        previousTitles: closed?.slice(0, 5).map((c) => c.title),
       })),
     ),
   });
-  const data = z.object({ links: z.array(z.record(z.string(), z.string())).max(20) }).parse(JSON.parse(raw.outputText));
+
   const sources = new Set([...raw.sourceUrls].map(websiteKey));
   const cited = (s?: string): s is string => !!s && https.safeParse(s).success && sources.has(websiteKey(s));
+  for (const b of batch) {
+    if (b.group.country !== 'VN' || !b.closed?.length) continue;
+    const history = b.closed;
+    const docs = (raw.awardPages ?? []).filter((page) => cited(page.url)).slice(0, 6);
+    for (const url of [...raw.sourceUrls]
+      .filter((u) => /^https:\/\/dauthau\.asia\/ketqua\/luachon-nhathau\//.test(u) && cited(u) && !docs.some((d) => d.url === u))
+      .slice(0, 3)) {
+      const page = await reader.fetch(url, AbortSignal.timeout(4500)).catch(() => null);
+      if (page && websiteKey(page.canonicalUrl) === websiteKey(url)) docs.push({ url, text: page.text });
+    }
+    const result = parseVietnamAwardPages(
+      {
+        country: b.group.country,
+        product: b.group.product,
+        keyword: keywords[b.group.country] ?? '',
+        buyer: b.group.buyer,
+        signal: AbortSignal.timeout(3000),
+      },
+      docs,
+    );
+    for (const r of result.links) {
+      if (r.role !== 'WINNER' || !history.some((c) => c.noticeId.split('-')[0] === r.noticeId.split('-')[0] && same(c.title, r.title)))
+        continue;
+      if (!b.links.some((l) => l.url === r.url && l.companyId === r.companyId && l.role === r.role))
+        b.links.push({ ...r, origin: 'PUBLIC' });
+      if (!b.sources.some((s) => s.url === r.url)) b.sources.push({ url: r.url, title: '核对授标原文 · ' + r.noticeId });
+    }
+    const covered = history.filter((n) =>
+      b.links.some(
+        (r) =>
+          r.origin === 'PUBLIC' && r.role === 'WINNER' && r.noticeId.split('-')[0] === n.noticeId.split('-')[0] && same(r.title, n.title),
+      ),
+    );
+    if (covered.length < history.length)
+      b.gaps.push(history.length - covered.length + ' 个近期截标项目的授标原文未能核实，请留待下轮复查。');
+  }
+  const data = z.object({ links: z.array(z.unknown()).max(20) }).parse(JSON.parse(raw.outputText));
   const pages = new Map<string, Promise<string>>();
-  for (const r of data.links.slice(0, 12)) {
+  for (const value of data.links.slice(0, 12)) {
+    const r = z.record(z.string(), z.string()).safeParse(value).data;
+    if (!r) continue;
     const b = batch.find(({ group: g }) => g.country === r['country'] && g.demands.some((d) => d.noticeId === r['project']));
     if (!b || !r['company']) continue;
     const site = cited(r['website']) ? r['website'] : undefined;
-    if (site) for (const l of b.links) if (same(l.company, r['company']) && !l.website) l.website = site;
-    const link = award.safeParse({ ...r, website: site, match: 'CATEGORY' });
+    // 搜索建议只参与本轮官网核对。不要改写公开授标/上传原件的来源。
+    if (site) {
+      const hints = (b.suggestedSites ??= new Map<string, Set<string>>());
+      const key = nameKey(r['company']);
+      hints.set(key, (hints.get(key) ?? new Set<string>()).add(site));
+    }
+    const link = award.safeParse({ ...r, website: undefined, match: 'CATEGORY' });
     if (!link.success || !cited(link.data.url)) continue;
     const { url, excerpt, buyer, company } = link.data;
     const quote = ' ' + nameKey(excerpt) + ' ';
@@ -237,6 +321,36 @@ async function webLinks(batch: Batch[], gateway: ModelGateway, reader: WebsiteSo
   }
 }
 
+// Re-read public URLs only. No person, mailbox, job title, approval or verification is inherited.
+export function priorCompanySites(watch: ProcurementWatch, group: Base, c: SupplyCandidate) {
+  if (!c.companyId) return [];
+  const candidates = [...(watch.supply ?? []), ...(watch.history ?? [])]
+    .filter((t) => t.country === group.country && relatedProduct(t.product, group.product))
+    .flatMap((t) => t.candidates)
+    .filter(
+      (old) =>
+        old.identityChecked &&
+        old.website &&
+        old.companyId === c.companyId &&
+        same(old.company, c.company) &&
+        (old.country ?? group.country) === (c.country ?? group.country),
+    );
+  const urls = new Set<string>();
+  for (const old of candidates) {
+    if (!old.website || !https.safeParse(old.website).success) continue;
+    urls.add(old.website);
+    for (const f of old.findings)
+      if (
+        f.tenure !== 'HISTORICAL' &&
+        https.safeParse(f.sourceUrl).success &&
+        domainKey(f.sourceUrl) === domainKey(old.website) &&
+        (f.kind === 'PERSON' || f.kind === 'ROLE_EMAIL' || f.kind === 'PERSON_EMAIL')
+      )
+        urls.add(f.sourceUrl);
+  }
+  return [...urls];
+}
+
 export async function inspectCompany(
   repo: Repository,
   p: Principal,
@@ -246,6 +360,7 @@ export async function inspectCompany(
   reader: WebsiteSourceFetcherLike,
   sites: Map<string, Promise<Awaited<ReturnType<typeof reviewPublicPages>>>>,
   officialPages: string[] = [],
+  suggestedSites: Iterable<string> = [],
 ) {
   const country = c.country ?? t.country;
   const found = await repo.searchDiscoveryLeads(p, companyId, { query: c.company, countryCode: country, limit: 6 });
@@ -274,6 +389,20 @@ export async function inspectCompany(
         https.safeParse(row.sourceUrl).success
       )
         urls.add(row.sourceUrl);
+  }
+  for (const url of urls)
+    if (isDealerListing(url)) {
+      urls.delete(url);
+      t.gaps.push(c.company + ' · 经销商名录不能证明官网归属，待核对独立官网。');
+    }
+  const knownDomains = new Set([...urls].map(domainKey));
+  for (const url of suggestedSites) {
+    if (!https.safeParse(url).success || isDealerListing(url)) continue;
+    if (knownDomains.size && !knownDomains.has(domainKey(url))) {
+      t.gaps.push(c.company + ' · 搜索建议的其他域名待核，未将其联系人并入企业档案');
+      continue;
+    }
+    urls.add(url);
   }
   const domains = new Set([...urls].map(domainKey));
   if (domains.size > 1) {
@@ -358,16 +487,26 @@ export async function inspectCompany(
     c.evidence.some((e) => (e.path === 'BUYER' || e.path === 'PROJECT') && age(e.date, Date.now()) <= 365)
   ) {
     c.priority = 'CHECK_FIRST';
-    c.reason = '有同买方项目记录及官网采购负责人邮箱，参与和意向待核实';
+    c.reason =
+      (c.evidence.some((e) => e.itemOrigins?.length) ? c.reason + '。' : '') + '有同买方项目记录及官网采购负责人邮箱，参与和意向待核实';
   }
   c.next = c.findings.some((f) => currentPurchasingHead(f))
-    ? '确认负责人品类权限、实际外采和联络授权'
+    ? c.evidence.some((e) => e.itemOrigins?.length)
+      ? '核对分项外采主体、换厂审批、选厂截止日和负责人项目授权'
+      : '确认负责人品类权限、实际外采和联络授权'
     : c.findings.some((f) => f.email)
       ? '核对邮箱用途，查现任采购负责人及外采范围'
       : '继续查采购目录、供应商准入和现任负责人';
 }
 
-type Batch = { group: Base; links: InputLink[]; gaps: string[]; sources: SupplyTrace['sources'] };
+type Batch = {
+  suggestedSites?: Map<string, Set<string>>;
+  closed?: { noticeId: string; title: string }[];
+  group: Base;
+  links: InputLink[];
+  gaps: string[];
+  sources: SupplyTrace['sources'];
+};
 export async function traceSupply(
   repo: Repository,
   p: Principal,
@@ -379,10 +518,61 @@ export async function traceSupply(
   read?: AwardReader,
   reader?: WebsiteSourceFetcherLike,
   gateway?: ModelGateway,
+  history: PurchaseRecord[] = [],
 ) {
   const now = Date.now(),
     today = new Date(now).toISOString().slice(0, 10);
   const groups = demandGroups(live, today);
+  // Keep the award watch alive after the last open window, without treating it as open demand.
+  if (watch.deepSearch) {
+    const active = new Set(groups.map(traceKey));
+    const closed = new Map<string, Base>();
+    for (const n of live) {
+      if (
+        n.stage !== 'closed' ||
+        !n.buyer ||
+        !n.deadline ||
+        !n.noticeId ||
+        !n.url ||
+        !(age(n.deadline, now) >= 0 && age(n.deadline, now) <= 180)
+      )
+        continue;
+      const key = traceKey({ ...n, demands: [] });
+      if (active.has(key)) continue;
+      const g = closed.get(key) ?? { buyer: n.buyer, reportId: n.reportId, product: n.product, country: n.country, demands: [] };
+      if (!g.demands.some((d) => d.noticeId === n.noticeId))
+        g.demands.push({ title: n.title, noticeId: n.noticeId, deadline: n.deadline, url: n.url });
+      closed.set(key, g);
+    }
+    groups.push(...closed.values());
+  }
+  // 以公开授标行启动反查。历史组没有在期需求，不虚构截止日，也不接收未核对的登记资料。
+  const seeds = new Map<string, PurchaseRecord[]>();
+  const recheckedLines = new Set<string>();
+  if (watch.deepSearch && read)
+    for (const row of history) {
+      if (
+        row.country !== 'BR' ||
+        !watch.countries.includes(row.country) ||
+        row.kind !== 'AWARD' ||
+        row.origin !== 'PUBLIC' ||
+        row.scope !== 'PRODUCT' ||
+        !row.supplierId ||
+        !row.awardLine ||
+        row.laterDisclosure ||
+        !row.buyerId ||
+        !row.ref.startsWith(row.buyerId + '-1-') ||
+        !/^\d{14}-1-\d{1,10}\/\d{4} #\d+$/.test(row.ref) ||
+        !(age(row.date, now) >= 0 && age(row.date, now) <= 365)
+      )
+        continue;
+      const g: Base = { buyer: row.buyer, reportId: watch.reportId, product: watch.product, country: row.country, demands: [] };
+      const key = traceKey(g);
+      if (!groups.some((other) => traceKey(other) === key)) groups.push(g);
+      const list = seeds.get(key) ?? [];
+      list.push(row);
+      seeds.set(key, list);
+    }
   const limit = 4;
   const round = watch.completed ?? 0;
   // Keep the nearest deadline, rotate the remaining capacity through later buyers.
@@ -404,12 +594,40 @@ export async function traceSupply(
   const batch: Batch[] = await Promise.all(
     selected.map(async (group) => {
       const local: Batch = { group, links: [], gaps: [], sources: [] };
+      local.closed = live
+        .filter(
+          (n) =>
+            n.stage === 'closed' &&
+            n.country === group.country &&
+            n.reportId === group.reportId &&
+            n.product === group.product &&
+            n.buyer &&
+            same(n.buyer, group.buyer) &&
+            n.noticeId &&
+            n.deadline &&
+            age(n.deadline, now) >= 0 &&
+            age(n.deadline, now) <= 180,
+        )
+        .map((n) => ({ noticeId: n.noticeId!, title: n.title }))
+        .slice(0, 5);
       if (read)
         try {
           // 越南镜像按采购方查历史记录。逐公告接口按各自编号读取，避免遗漏第二个分包。
-          const requests = group.demands.slice(0, ['GB', 'BR'].includes(group.country) ? 3 : 1);
+          const requests: { noticeId: string; historical?: boolean }[] = group.demands
+            .slice(0, ['GB', 'BR'].includes(group.country) ? 3 : 1)
+            .map(({ noticeId }) => ({ noticeId }));
           if (requests.length < group.demands.length && ['GB', 'BR'].includes(group.country)) local.gaps.push('本轮仅逐一核对前 3 份公告');
           const signal = AbortSignal.timeout(18000);
+          const priorAwards = seeds.get(traceKey(group)) ?? [];
+          const notices = [...new Set(priorAwards.map((r) => r.ref.split(' ')[0]!))].filter(
+            (id) => !requests.some((d) => d.noticeId === id),
+          );
+          if (notices.length && requests.length < 3)
+            requests.push(
+              ...rotate(notices, 3)
+                .slice(0, 3 - requests.length)
+                .map((noticeId) => ({ noticeId, historical: true })),
+            );
           for (const demand of requests) {
             const result = await read({
               country: group.country,
@@ -419,7 +637,27 @@ export async function traceSupply(
               noticeId: demand.noticeId,
               signal,
             });
-            local.links.push(...result.links.slice(0, 80).map((l) => ({ ...l, origin: 'PUBLIC' as const })));
+            const matching = !demand.historical
+              ? result.links
+              : result.links.filter(
+                  (l) =>
+                    l.role === 'WINNER' &&
+                    l.companyCountry === group.country &&
+                    same(l.buyer, group.buyer) &&
+                    l.noticeId === demand.noticeId &&
+                    URL.canParse(l.url) &&
+                    priorAwards.some(
+                      (r) =>
+                        r.ref.split(' ')[0] === l.noticeId &&
+                        r.supplierId === l.companyId &&
+                        same(r.supplier, l.company) &&
+                        r.date === l.date &&
+                        r.awardLine!.itemId === new URL(l.url).searchParams.get('idCompraItem'),
+                    ),
+                );
+            if (demand.historical) for (const l of matching) recheckedLines.add(l.url);
+            if (demand.historical && !matching.length) local.gaps.push('历史授标的采购方、品项或中标主体未能交叉核实');
+            local.links.push(...matching.slice(0, 80).map((l) => ({ ...l, origin: 'PUBLIC' as const })));
             local.sources.push(...(result.sources ?? []).filter((s) => https.safeParse(s.url).success).slice(0, 5));
             if (result.partial || result.gap) local.gaps.push(result.gap || '授标数据只覆盖部分记录');
           }
@@ -453,6 +691,18 @@ export async function traceSupply(
       return local;
     }),
   );
+  if (batch.some((b) => b.group.demands.length) && watch.deepSearch && gateway && reader) {
+    try {
+      await webLinks(
+        batch.filter((b) => b.group.demands.length),
+        gateway,
+        reader,
+        keywords,
+      );
+    } catch {
+      gaps.push('供应链联网研究未完成，已保留独立接口和补充记录');
+    }
+  }
   // 再查一层真实的对外采购。只接纳中标方自身作为采购人的记录，跨项目同名或循环不得形成上游关系。
   if (read) {
     const second = batch.flatMap((b) =>
@@ -460,7 +710,7 @@ export async function traceSupply(
         .filter(
           (l) =>
             l.origin === 'PUBLIC' &&
-            l.match === 'PRODUCT' &&
+            (l.match === 'PRODUCT' || recheckedLines.has(l.url)) &&
             same(l.buyer, b.group.buyer) &&
             l.companyCountry === b.group.country &&
             l.role === 'WINNER',
@@ -479,6 +729,7 @@ export async function traceSupply(
               product: b.group.product,
               keyword: keywords[b.group.country] ?? '',
               buyer: l.company,
+              ...(b.group.country === 'BR' && l.companyId ? { buyerRegistration: l.companyId } : {}),
               signal: AbortSignal.timeout(12000),
             });
             b.links.push(
@@ -491,17 +742,49 @@ export async function traceSupply(
                 .map((r) => ({ ...r, origin: 'PUBLIC' as const })),
             );
             if (more.partial) b.gaps.push(l.company + ' · 上游采购记录未查全');
+            else if (!more.links.length && recheckedLines.has(l.url))
+              b.gaps.push(l.company + ' · 本轮公开来源未见其作为买方的同品采购，私营订单仍待核');
           } catch {
             b.gaps.push(l.company + ' · 上游采购记录暂时不可用');
           }
         }),
     );
   }
-  if (batch.length && watch.deepSearch && gateway && reader) {
-    try {
-      await webLinks(batch, gateway, reader);
-    } catch {
-      gaps.push('供应链联网研究未完成，已保留独立接口和补充记录');
+  // The same buyer can surface in several reports. Reuse matching prior tender keys only as research leads.
+  const prior = [...(watch.supply ?? []), ...(watch.history ?? [])];
+  if (batch.length && watch.deepSearch && repo.listWorkspaceRecords) {
+    const records = await repo.listWorkspaceRecords(p, companyId, 'PROCUREMENT_WATCH').catch(() => {
+      gaps.push('历史投标资料暂不可用，保留本轮独立结果。');
+      return [];
+    });
+    for (const row of records) {
+      const old = row.data as ProcurementWatch;
+      if (!['ACTIVE', 'COMPLETED'].includes(old.status)) continue;
+      prior.push(...[...(old.supply ?? []), ...(old.history ?? [])].filter((t) => t.reportId === row.recordKey && !t.stale));
+    }
+    for (const b of batch) {
+      for (const t of prior) {
+        if (t.stale || t.country !== b.group.country || !same(t.buyer, b.group.buyer) || !relatedProduct(t.product, b.group.product))
+          continue;
+        for (const c of t.candidates) {
+          if (!c.companyId || c.priority === 'HOLD') continue;
+          for (const edge of c.evidence) {
+            if (
+              !edge.companyId ||
+              edge.companyId !== c.companyId ||
+              !same(edge.company, c.company) ||
+              !same(edge.buyer, b.group.buyer) ||
+              !['WINNER', 'BIDDER'].includes(edge.role)
+            )
+              continue;
+            if (!b.closed?.some((n) => same(n.title, edge.title) && n.noticeId === edge.noticeId.replace(/^(IB\d{10})-\d{2}$/, '$1')))
+              continue;
+            if (b.links.some((r) => r.companyId === edge.companyId && r.noticeId === edge.noticeId && r.role === edge.role)) continue;
+            const parsed = award.omit({ registry: true, website: true }).safeParse(edge);
+            if (parsed.success) b.links.push({ ...parsed.data, origin: 'REFERENCE', match: 'CATEGORY' });
+          }
+        }
+      }
     }
   }
   const sites = new Map<string, Promise<Awaited<ReturnType<typeof reviewPublicPages>>>>();
@@ -510,36 +793,46 @@ export async function traceSupply(
   let remaining = 8;
   for (const [i, b] of batch.entries()) {
     const ranked = routeSuppliers(b.group, b.links, now);
+    const hints = new Map(ranked.map((c) => [c, priorCompanySites({ ...watch, supply: prior, history: [] }, b.group, c)]));
+    const hasSite = (c: SupplyCandidate) =>
+      Boolean(hints.get(c)?.length || c.evidence.some((e) => e.website) || b.suggestedSites?.get(nameKey(c.company))?.size);
     const t: SupplyTrace = {
       ...b.group,
+      ...(b.group.demands.every((d) => d.deadline <= today) ? { basis: 'HISTORY' as const } : {}),
       checkedAt: new Date(now).toISOString(),
       sources: b.sources,
       gaps: b.gaps,
       candidates: ranked.slice(0, 20),
     };
     if (ranked.length > 20) t.gaps.push('仅列前 20 家关联企业');
-    const check = t.candidates
-      .filter((c) => c.priority !== 'HOLD')
-      .sort((a, b) => Number(b.evidence.some((e) => e.website)) - Number(a.evidence.some((e) => e.website)));
+    const check = t.candidates.filter((c) => c.priority !== 'HOLD').sort((a, b) => Number(hasSite(b)) - Number(hasSite(a)));
     if (reader && check.length > remaining) t.gaps.push('本轮重点复核最多 8 家企业的官网');
     const capacity = remaining - (batch.length - i - 1);
-    const known = check.filter((c) => c.evidence.some((e) => e.website));
+    const known = check.filter(hasSite);
     const other = check.slice(known.length);
     const inspect = [...rotate(known, capacity), ...rotate(other, capacity - known.length)].slice(0, capacity);
     if (reader)
       await Promise.all(
         inspect.map(async (c) => {
           try {
-            await inspectCompany(repo, p, companyId, t, c, reader, sites);
-            if (c.identityChecked && c.website)
-              c.sourcing = await inspectSourcing(reader, {
-                website: c.website,
-                company: c.company,
-                country: c.country ?? t.country,
-                product: t.product,
-                keyword: keywords[t.country] ?? '',
-                signal: AbortSignal.timeout(13000),
-              });
+            const pages = hints.get(c);
+            await inspectCompany(repo, p, companyId, t, c, reader, sites, pages, b.suggestedSites?.get(nameKey(c.company)));
+            if (c.identityChecked && c.website) {
+              const [sourcing] = await Promise.all([
+                inspectSourcing(reader, {
+                  website: c.website,
+                  company: c.company,
+                  country: c.country ?? t.country,
+                  product: t.product,
+                  keyword: keywords[t.country] ?? '',
+                  signal: AbortSignal.timeout(13000),
+                }),
+                discoverDisclosures(c, t.product, reader, t.gaps).catch(() => {
+                  t.gaps.push(c.company + ' · 官网采购授权读取不完整');
+                }),
+              ]);
+              c.sourcing = sourcing;
+            }
           } catch {
             t.gaps.push(c.company + ' · 官网或采购栏目未查全');
           }
@@ -621,6 +914,7 @@ export async function traceSupply(
         };
         mail.push(f);
         c.findings.push(f);
+        if (!c.identityChecked && c.priority !== 'HOLD') c.next = '登记邮箱用途待核。先核对采购部门、原厂授权和下一批备选供应商准入时间';
       }
     }
     supply.push(t);
@@ -676,7 +970,7 @@ export async function supplyView(repo: Repository, p: Principal, companyId: stri
     repo.listCompanyChannels(p, companyId),
     repo.listConversations(p, companyId),
     contactPolicies(repo, p, companyId),
-    loadBusinessClaims(repo, p, companyId),
+    loadBusinessClaims(repo, p, companyId, undefined, 'working'),
     repo.listWorkspaceRecords(p, companyId, 'TARGET_MARKET'),
   ]);
   const activeTargets = targetRows
@@ -762,6 +1056,12 @@ export async function supplyView(repo: Repository, p: Principal, companyId: stri
       delete c.sourcingReview;
       delete c.buyerLink;
       delete c.decisionChain;
+      if (c.website && isDealerListing(c.website)) {
+        c.identityChecked = false;
+        delete c.website;
+        c.priority = 'HOLD';
+        c.reason = '经销商名录不能证明官网归属';
+      }
       const country = c.country ?? trace.country;
       const matches = scoped.filter((r) => r.countryCode === country && same(r.legalName, c.company));
       c.priorConversation = matches.some((m) => inbox.some((i) => i.customerId === m.id && !!i.lastMessageAt));
@@ -888,6 +1188,18 @@ export async function supplyView(repo: Repository, p: Principal, companyId: stri
             )
           )
             continue;
+          const recipient = c.assurance.find((a) => a.email?.toLowerCase() === address);
+          if (
+            recipient &&
+            recipient.mail === 'DOMAIN' &&
+            recipient.job !== 'CONFLICT' &&
+            recipient.verification?.status !== 'INVALID' &&
+            recipient.verification?.status !== 'RISKY' &&
+            channels.filter((other) => other.type === 'EMAIL' && other.address.trim().toLowerCase() === address).length === 1
+          ) {
+            const at = await deliveryReport(repo, p, companyId, crm.id, ch.id, address, messages, now).catch(() => undefined);
+            if (at) recipient.reasons.push(at.slice(0, 10) + ' · 最近一封有同址服务器送达回执，尚未确认本人阅读或决策权限。');
+          }
           if (!c.assurance.some((a) => a.mail === 'REPLIED' && a.email?.toLowerCase() === address)) continue;
           const reply = verifiedInbound(ch, messages, now);
           if (!reply || reply.id !== latest?.id || holdReason) continue;
@@ -1165,12 +1477,13 @@ export function supplyDiff(previous: SupplyTrace[], next: SupplyTrace[]): Procur
       ]);
     const old = new Set(prev?.candidates.map(signature));
     const n = t.candidates.filter((c) => !old.has(signature(c))).length;
-    if (n)
+    const source = t.demands[0]?.url ?? t.candidates[0]?.evidence[0]?.url;
+    if (n && source)
       changes.push({
         kind: 'SUPPLY',
         country: t.country,
         title: t.buyer,
-        url: t.demands[0]!.url,
+        url: source,
         date: t.checkedAt.slice(0, 10),
         note: n + ' 家关联企业有新增依据或联系变化，需核实外采需求。',
       });

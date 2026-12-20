@@ -193,7 +193,7 @@ export function QuotationEditor({
               onChange={(next) => update({ customerId: next })}
             />
           </Field>
-          <Field label="贸易术语或服务交付" required hint={termMeta ? `${termMeta.label} · ${termMeta.name}` : undefined}>
+          <Field label="贸易术语或服务交付" required wide hint={termMeta ? `${termMeta.label} · ${termMeta.name}` : undefined}>
             <div className="quote-term-pills" role="radiogroup" aria-label="贸易术语">
               {meta.terms.map((term) => {
                 const active = q.term === term;

@@ -21,7 +21,7 @@ import { domainKey } from '../db/customer-intake.js';
 import { businessDate, businessZone, listTradeOrders } from '../routes/trade-orders.js';
 import { customerDevelopment } from './customer-development.js';
 import { exampleCustomer } from './relationship-care.js';
-import { purchaseAgenda, trailKind, trailSchema, observationsForTrade } from './purchase-trails.js';
+import { purchaseAgenda, trailKind, trailSchema, observationsForTrade, supplyTrails } from './purchase-trails.js';
 import { candidatePurchases } from './supplier-opportunity.js';
 import { orderCycles } from './purchase-history.js';
 import { responseStrategy } from './response-strategy.js';
@@ -473,6 +473,19 @@ export async function buyerFiles(
   const inTimeline = new Set<(typeof observations)[number]>();
   for (const t of [...(dev.history ?? []), ...(dev.supply ?? [])]) {
     if (t.stale || !active.has(t.reportId) || paused.has(t.reportId)) continue;
+    for (const row of supplyTrails(t, dev.signals, today)) {
+      const previous = observations.find(
+        (r) =>
+          r.country === row.country &&
+          norm(r.product) === norm(row.product) &&
+          norm(r.buyer) === norm(row.buyer) &&
+          r.kind === row.kind &&
+          r.ref === row.ref &&
+          r.supplierId === row.supplierId,
+      );
+      if (!previous) observations.push(row);
+      else if (row.date > previous.date && row.kind === 'NOTICE') Object.assign(previous, row);
+    }
     for (const row of observationsForTrade(t.product, t.buyerPurchases?.rows ?? [])) {
       if (row.country === t.country && norm(row.buyer) === norm(t.buyer) && row.date <= today) {
         inTimeline.add(row);
@@ -556,12 +569,16 @@ export async function buyerFiles(
                 ? '交易摘要待核'
                 : r.kind === 'NOTICE'
                   ? own
-                    ? '采购公告'
+                    ? r.researchOnly
+                      ? '公告范围待核'
+                      : '采购公告'
                     : '历史业主的新公告，参与待核'
                   : r.kind === 'AWARD'
-                    ? own
-                      ? '授标方'
-                      : '历史中标，外采待核'
+                    ? r.researchOnly
+                      ? '历史供货关联待核'
+                      : own
+                        ? '授标方'
+                        : '历史中标，外采待核'
                     : !own
                       ? '对外供货'
                       : r.kind === 'CONTRACT'
@@ -584,7 +601,7 @@ export async function buyerFiles(
     g.options.push({
       rank: a.rank,
       deadline: a.deadline,
-      date: a.at,
+      date: check.reviewAt,
       why: a.why,
       next: check.next,
       value: a.product + ' · 仅供内部复核，先确认采购主体、采购分工和替换条件。',

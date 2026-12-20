@@ -186,3 +186,97 @@ it('联网检索只有在开启后才运行，模型提出的未引用网站和�
   expect(view.supply[0]?.candidates[0]).toMatchObject({ company: 'Data Labs', priority: 'CHECK', identityChecked: false });
   expect(fetch).toHaveBeenCalledTimes(1);
 });
+
+it('rechecks public award lines without opening a fictional tender or joining other items or subsidiaries', async () => {
+  const date = new Date().toISOString().slice(0, 10);
+  const noticeId = '12345678901234-1-000012/2026';
+  const url = 'https://dadosabertos.compras.gov.br/items?idCompraItem=1234567890123456';
+  const link = { ...a, match: 'CATEGORY' as const, date, noticeId, url, companyCountry: 'BR', companyId: '43212345678910' };
+  const record = {
+    kind: 'AWARD',
+    origin: 'PUBLIC',
+    country: 'BR',
+    date,
+    ref: noticeId + ' #1',
+    buyer: group.buyer,
+    buyerId: '12345678901234',
+    supplier: link.company,
+    supplierId: link.companyId,
+    scope: 'PRODUCT',
+    awardLine: { itemId: '1234567890123456' },
+  };
+  const reader = vi.fn(async () => ({
+    partial: false,
+    links: [link, { ...link, companyId: '43212345678911' }, { ...link, url: url + '7' }, { ...link, company: 'Other supplier' }],
+  }));
+  const run = (r: unknown) =>
+    traceSupply(
+      {} as never,
+      {} as never,
+      'c',
+      { reportId: 'test', product: 'translation services', countries: ['BR'], deepSearch: true } as never,
+      [],
+      [],
+      {},
+      reader,
+      undefined,
+      undefined,
+      [r as never],
+    );
+  const data = await run(record);
+  expect(data.supply[0]?.demands).toEqual([]);
+  expect(data.supply[0]?.basis).toBe('HISTORY');
+  expect(data.supply[0]?.candidates).toHaveLength(1);
+  expect(data.supply[0]?.candidates[0]?.evidence).toHaveLength(1);
+  expect(data.supply[0]?.candidates[0]?.evidence[0]?.path).toBe('BUYER');
+  expect(supplyDiff([], data.supply)[0]?.url).toBe(url);
+  expect((await run({ ...record, origin: 'DOCUMENT' })).supply).toHaveLength(0);
+  expect((await run({ ...record, scope: 'CATEGORY' })).supply).toHaveLength(0);
+  expect(reader).toHaveBeenCalledTimes(2);
+  expect(reader).toHaveBeenNthCalledWith(1, expect.objectContaining({ noticeId, buyer: group.buyer }));
+  expect(reader).toHaveBeenNthCalledWith(2, expect.objectContaining({ buyerRegistration: link.companyId, buyer: link.company }));
+});
+
+it('keeps a model domain suggestion off the original award and rechecks the established site separately', async () => {
+  const signal = { ...n, deadline: new Date(Date.now() + 86400000 * 5).toISOString().slice(0, 10) };
+  const alternative = 'https://unrelated.example/about';
+  const known = 'https://verified.example/';
+  const link = { ...a, date: new Date(Date.now() - 86400000).toISOString().slice(0, 10) };
+  const searchSupply = async () => ({
+    outputText: JSON.stringify({
+      links: [{ project: signal.noticeId, country: signal.country, company: link.company, website: alternative }],
+    }),
+    sourceUrls: new Set([alternative]),
+  });
+  const fetch = vi.fn(async (url: string) => ({ text: '', canonicalUrl: url }));
+  const repo = {
+    searchDiscoveryLeads: async () => [
+      {
+        lead: {
+          tenantId: 'tenant',
+          countryCode: 'GB',
+          legalName: link.company,
+          domain: 'verified.example',
+          profile: {},
+          evidence: [{ evidenceType: 'ENTITY_IDENTITY', verifiedAt: '2026-01-01', sourceUrl: known }],
+        },
+        modelMode: 'live',
+      },
+    ],
+  };
+  const out = await traceSupply(
+    repo as never,
+    { tenantId: 'tenant' } as never,
+    'c',
+    { deepSearch: true } as never,
+    [signal],
+    [],
+    {},
+    async () => ({ links: [link], partial: false }),
+    { fetch } as never,
+    { searchSupply } as never,
+  );
+  expect(out.supply[0]?.candidates[0]?.evidence[0]?.website).toBeUndefined();
+  expect(out.supply[0]?.gaps.join()).toContain('其他域名待核');
+  expect(fetch.mock.calls.some(([url]) => url.startsWith(alternative))).toBe(false);
+});

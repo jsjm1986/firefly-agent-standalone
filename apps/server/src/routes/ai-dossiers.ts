@@ -37,6 +37,7 @@ import {
   classifyInboundIntent,
   harvestGlobalBuyerSeeds,
   prefillQuoteFromRfq,
+  quoteGap,
   type BuyerDnsResolver,
   type BuyerWebsiteReader,
   type DeepSeekWebTools,
@@ -248,17 +249,13 @@ export async function registerAiDossierRoutes(app: FastifyInstance, deps: AiDoss
       throw new AppError(409, 'PRICE_CATALOG_EMPTY', '尚未录入企业底价表，请先在「基础价目表」录入至少一款产品底价');
     }
     const messages = conv ? await deps.repository.listConversationMessages(request.user, conv.id) : [];
-    const inboundText = messages
-      .filter((m) => m.direction === 'INBOUND')
-      .slice(-3)
-      .map((m) => `${m.originalText}\n${m.chineseText ?? ''}`)
-      .join('\n');
-    const fallbackText = inboundText.trim() || (aiCtx?.buyerBrief.linkedProducts.join(' ') ?? catalog[0]!.productName);
+    const fallbackText = messages.findLast((m) => m.direction === 'INBOUND')?.originalText ?? '';
+    if (!fallbackText.trim()) throw new AppError(409, 'RFQ_REQUIRED', '请补充客户本次询价的产品、数量与单位，或手动录入报价。');
     const intent = classifyInboundIntent(fallbackText);
     const today = new Date().toISOString().slice(0, 10);
     const prefill = prefillQuoteFromRfq(catalog, fallbackText, customerId, today, intent.rfq, aiCtx?.quoteOverrides);
     if (!prefill) {
-      throw new AppError(409, 'PREFILL_NO_MATCH', '未从客户询盘或绑定产品中命中价目表型号，请先在单客 AI 档案绑定产品');
+      throw new AppError(409, 'PREFILL_NO_MATCH', quoteGap(catalog, fallbackText, intent.rfq) || '请核实报价条件。');
     }
     return {
       ok: true,

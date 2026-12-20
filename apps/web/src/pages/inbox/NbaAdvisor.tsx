@@ -83,8 +83,8 @@ export function deriveNba(input: {
       situation = '我方已回复，正在等待客户反应——暂无紧迫动作。';
     }
   } else if (!conversation && !messages.length) {
-    situation = input.hasEmailChannel ? '尚未开局——首封开发信的质量决定这条线索的生死。' : '尚未开局——先登记已确认的联系渠道再触达。';
-    action = input.hasEmailChannel ? { kind: 'compose', label: '起草首封开发信' } : null;
+    situation = input.hasEmailChannel ? '本渠道暂无往来记录。请先核对客户进展，再决定联系内容。' : '本渠道暂无往来记录。请先核实联系方式。';
+    action = input.hasEmailChannel ? { kind: 'compose', label: '起草邮件' } : null;
   } else if (conversation?.state === 'NURTURING') {
     situation = '客户在长期培育轨道——保持低频率高价值的存在感。';
   }

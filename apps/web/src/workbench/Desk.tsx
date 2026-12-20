@@ -119,7 +119,12 @@ function Profile() {
           </button>
         </div>
         <p className="text-slate-600">
-          {data.facts[0]?.claimText || '上传企业介绍、目录或案例，AI 将帮你整理产品、交付能力及市场。未核实的事实需先确认。'}
+          {capabilities.find((c) => c.name === '主营产品与服务')?.fact.claimText ||
+            (specs.length
+              ? '产品与服务包括' + specs.map((s) => s.productName).join('、')
+              : data.facts.length
+                ? '查看下方已核准的企业能力与原始资料。'
+                : '上传企业介绍、目录或案例，AI 将帮你整理产品、交付能力及市场。未核实的事实需先确认。')}
         </p>
         <div className="flex gap-3 items-center flex-wrap">
           {spec && (
@@ -133,8 +138,8 @@ function Profile() {
             </label>
           )}
           <span className="wb-muted">
-            已核准 {data.facts.length} 条事实 · 已选 {targets.length} 个市场 · 已就绪{' '}
-            {data.sources.filter((s) => s.status === 'READY').length} 份资料
+            已核准 {data.facts.length} 条事实 · 企业开发清单 {markets ? targets.length + ' 个市场' : error ? '暂不可用' : '加载中…'} ·
+            已就绪 {data.sources.filter((s) => s.status === 'READY').length} 份资料
           </span>
         </div>
         <div className="grid gap-3 grid-cols-1 sm:grid-cols-2 lg:grid-cols-4">
@@ -291,7 +296,9 @@ function Profile() {
                 style={{ background: gradient ? 'conic-gradient(' + gradient + ')' : '#f1f5f9' }}
               >
                 <div className="bg-white rounded-full w-[122px] h-[122px] grid place-content-center text-center">
-                  <strong className="num text-[25px]">{chosen && region ? chosen.countries.length : active.length}</strong>
+                  <strong className="num text-[25px]">
+                    {!showShipments && !markets ? '—' : chosen && region ? chosen.countries.length : active.length}
+                  </strong>
                   {region && chosen ? chosen.name : showShipments ? '已出运市场' : '目标市场'}
                 </div>
               </div>

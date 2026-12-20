@@ -151,14 +151,19 @@ export function reportedAuthority(c: SupplyCandidate, reply: BuyerReply | undefi
       '(?:的采购)?$',
     'iu',
   );
-  const scope = statements.some((s) => negative.test(s))
-    ? 'DENIED'
-    : !noAuthority &&
-        !/[?？]|(?:^|\s)(?:hypothetical|example|sample|draft|template|quoted|fictional|training|scenario|proposed|suppose|conditional|would|could|previously|used to|pending|acting|delegated|denied)\b|举例|示例|假设|转发|草稿|此前|曾经|代为/iu.test(
-          body,
-        ) &&
-        statements.some((s) => explicit.test(s))
-      ? 'SELF_REPORTED'
-      : undefined;
+  const disclaimed =
+    /\b(?:i (?:have no authority to approve|cannot approve|am not the final approver)|não tenho (?:autoridade|poder) para aprovar|não sou (?:o |a )?aprovador(?:a)? final|tôi không có (?:quyền|thẩm quyền) phê duyệt)\b|我(?:无权审批|不负责最终审批)|لا أملك صلاحية الموافقة/iu.test(
+      body,
+    );
+  const scope =
+    (disclaimed && body.toLowerCase().includes(item.toLowerCase())) || statements.some((s) => negative.test(s))
+      ? 'DENIED'
+      : !noAuthority &&
+          !/[?？]|(?:^|\s)(?:hypothetical|example|sample|draft|template|quoted|fictional|training|scenario|proposed|suppose|conditional|would|could|previously|used to|pending|acting|delegated|denied)\b|举例|示例|假设|转发|草稿|此前|曾经|代为/iu.test(
+            body,
+          ) &&
+          statements.some((s) => explicit.test(s))
+        ? 'SELF_REPORTED'
+        : undefined;
   if (scope) return { name: person.name, sourceId: message.id, at: message.occurredAt, scope };
 }

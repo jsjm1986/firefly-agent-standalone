@@ -207,7 +207,8 @@ export async function outreachOutcomes(repo: Repository, p: Principal, companyId
         30,
       )
     : new Map<string, never>();
-  const bounced = new Set(sequences.filter((s) => s.data['status'] === 'STOPPED_BOUNCE').map((s) => s.recordKey));
+  const bounced = sequences.filter((s) => s.data.status === 'STOPPED_BOUNCE');
+  const channels = bounced.length ? await repo.listCompanyChannels(p, companyId) : [];
   const rows = new Map<string, OutreachOutcome>();
   for (const r of sent) {
     const sales = r.data['sales'] as { route?: string; basis?: string[] } | undefined;
@@ -218,7 +219,21 @@ export async function outreachOutcomes(repo: Repository, p: Principal, companyId
     const startedAt = String(r.data['startedAt'] ?? '');
     const conv = convByCustomer.get(customerId);
     if (conv && (messages.get(conv.id)?.messages ?? []).some((m) => m.direction === 'INBOUND' && m.occurredAt > startedAt)) row.replied++;
-    if (bounced.has(customerId)) row.bounced++;
+    const to = String(r.data.to ?? '')
+      .trim()
+      .toLowerCase();
+    const channelId =
+      r.data.channelId ??
+      channels.find((c) => c.customerId === customerId && c.type === 'EMAIL' && c.address.trim().toLowerCase() === to)?.id;
+    if (
+      bounced.some(
+        (s) =>
+          String(s.data.customerId ?? s.recordKey) === customerId &&
+          (channelId ? s.data.channelId === channelId : !to && !s.data.channelId) &&
+          (!s.data.updatedAt || String(s.data.updatedAt) >= startedAt),
+      )
+    )
+      row.bounced++;
     const opps = opportunities.filter((o) => o.customerId === customerId && (o.createdAt >= startedAt || o.updatedAt >= startedAt));
     if (opps.length) {
       row.opportunities++;

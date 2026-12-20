@@ -226,7 +226,7 @@ export async function buildOutreachReplyAiContext(
   const targetProduct = requestedProduct || buyerBrief.linkedProducts[0];
   const productSpec =
     (targetProduct ? specRes.specs.find((s) => s.productKey === normalizedFactText(targetProduct)) : undefined) ??
-    (specRes.specs.length === 1 ? specRes.specs[0]! : null);
+    (!targetProduct && specRes.specs.length === 1 ? specRes.specs[0]! : null);
   const marketPlaybook = await findMarketPlaybook(repo, principal, companyId, buyerBrief.countryCode, targetProduct).catch(() => null);
 
   const overrideLanguage = buyerBrief.userEditedFields.includes('preferredLanguage')

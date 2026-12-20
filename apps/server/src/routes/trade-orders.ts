@@ -141,13 +141,13 @@ function orderOf(row: WorkspaceRecord, today: string) {
   const paid = received >= total;
   const repurchase = data.entries.some((entry) => entry.type === 'REPURCHASE');
   const reminders = [
-    { type: 'SHIPMENT', label: data.service ? '交付' : '出运', dueAt: data.shipDueAt, completed: shipped },
     { type: 'PAYMENT', label: '收款', dueAt: data.paymentDueAt, completed: paid },
+    { type: 'SHIPMENT', label: data.service ? '交付' : '出运', dueAt: data.shipDueAt, completed: shipped },
     { type: 'REPURCHASE', label: '复购跟进', dueAt: data.repurchaseAt, completed: repurchase },
   ];
-  const dueDetails = reminders.flatMap(({ type, label, dueAt, completed }) =>
-    !completed && dueAt && dueAt <= today ? [{ type, label, dueAt }] : [],
-  );
+  const dueDetails = reminders
+    .flatMap(({ type, label, dueAt, completed }) => (!completed && dueAt && dueAt <= today ? [{ type, label, dueAt }] : []))
+    .sort((a, b) => a.dueAt.localeCompare(b.dueAt));
   return {
     ...data,
     id: row.id,
@@ -217,6 +217,83 @@ export async function assertQuoteSendable(repo: Repository, p: Principal, compan
   assertQuoteCurrent(input, businessDate(new Date(), await businessZone(repo, p, companyId)));
 }
 
+export function pendingOrderActions(orders: TradeOrder[]) {
+  return orders
+    .flatMap((o) =>
+      [
+        { label: '收款', when: o.paid ? null : o.paymentDueAt },
+        { label: o.service ? '交付' : '出运', when: o.shipped ? null : o.shipDueAt },
+        { label: '复购跟进', when: o.repurchase ? null : o.repurchaseAt },
+      ].flatMap((t) => (t.when ? [{ when: t.when, label: '订单 ' + o.orderRef + ' · ' + t.label }] : [])),
+    )
+    .sort((a, b) => a.when.localeCompare(b.when));
+}
+
+export async function syncOrderActions(repo: Repository, p: Principal, companyId: string, customerId: string) {
+  const marker = 'ORDER_ACTION_SYNC';
+  try {
+    await repo.atomic(p, 'delivery:' + customerId, async () => {
+      const orders = (await listTradeOrders(repo, p, companyId)).filter((o) => o.customerId === customerId);
+      if (!orders.length) return;
+      const sequences = await repo.listWorkspaceRecords(p, companyId, 'OUTREACH_SEQUENCE', customerId);
+      for (const seq of sequences) {
+        if (seq.data.customerId !== customerId || !['ACTIVE', 'PAUSED'].includes(String(seq.data.status))) continue;
+        const order = orders.find(
+          (o) => o.quoteId === seq.data.quoteVersionId || (o.opportunityId && o.opportunityId === seq.data.opportunityId),
+        );
+        if (!order && (seq.data.quoteVersionId || seq.data.opportunityId)) continue;
+        const { retireFollowups } = await import('../workflows/autopilot.js');
+        await retireFollowups(repo, p, companyId, customerId, seq.recordKey);
+        await repo.updateWorkspaceRecord(p, companyId, 'OUTREACH_SEQUENCE', seq.recordKey, {
+          ...seq.data,
+          status: 'COMPLETED',
+          revision: Number(seq.data.revision ?? 0) + 1,
+          stopReason: '已登记正式订单 ' + (order ?? orders[0]!).orderRef,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+      const first = pendingOrderActions(orders)[0];
+      const customer = await repo.getCustomer(p, customerId);
+      if (!customer || customer.companyId !== companyId) throw absent();
+      const overdue = orders.some((o) => !o.paid || !o.shipped);
+      const fallback = overdue ? '核实未完成订单的交付及收款日期' : '已交付并收款，复盘后确认下一次采购窗口';
+      const updated = await repo.updateCustomer(p, customerId, {
+        ...(customer.status !== 'DISQUALIFIED' ? { status: 'ACTIVE' as const } : {}),
+        nextAction: first?.label ?? fallback,
+        nextActionAt: first?.when ?? null,
+      });
+      if (!updated) throw absent();
+      for (const id of new Set(orders.map((o) => o.opportunityId).filter((v): v is string => !!v))) {
+        const own = orders.filter((o) => o.opportunityId === id);
+        const next = pendingOrderActions(own)[0];
+        const opportunity = await repo.getOpportunity(p, id);
+        if (!opportunity || opportunity.customerId !== customerId || opportunity.companyId !== companyId) throw absent();
+        const sellerNextStep = next?.label ?? (own.some((o) => !o.paid || !o.shipped) ? '核实交付及收款日期' : '履约完成，待确认复购计划');
+        if (
+          opportunity.status !== 'WON' ||
+          sellerNextStep !== opportunity.sellerNextStep ||
+          (next && next.when !== opportunity.nextStepAt.slice(0, 10))
+        ) {
+          if (!(await repo.updateOpportunity(p, id, { status: 'WON', sellerNextStep, ...(next ? { nextStepAt: next.when } : {}) })))
+            throw absent();
+        }
+      }
+      await repo.updateWorkspaceRecord(p, companyId, marker, customerId, {
+        status: 'DONE',
+        customerId,
+        updatedAt: new Date().toISOString(),
+      });
+    });
+  } catch {
+    await repo.updateWorkspaceRecord(p, companyId, marker, customerId, {
+      status: 'PENDING',
+      customerId,
+      updatedAt: new Date().toISOString(),
+    });
+    await repo.appendAudit(p, { action: 'trade_order.sync_pending', entityType: 'customer', entityId: customerId, after: { companyId } });
+  }
+}
+
 export async function createTradeOrder(
   repository: Repository,
   principal: Principal,
@@ -259,6 +336,7 @@ export async function createTradeOrder(
         current.repurchaseAt !== input.repurchaseAt
       )
         throw new AppError(409, 'ORDER_DATES_CHANGED', '该订单已登记，日期有变化，请在原订单中调整承诺日期');
+      await syncOrderActions(repository, principal, companyId, customerId);
       return current;
     }
     throw new AppError(409, 'ORDER_REFERENCE_CONFLICT', '订单编号已被使用，请核对原订单');
@@ -270,37 +348,7 @@ export async function createTradeOrder(
     ...(requestId ? { requestId } : {}),
     after: row.data,
   });
-  // 下单后自动联动：停止未完结的多步开发/报价追单序列、更新客户状态与后续动作、同步商机为 WON
-  try {
-    const seqRows = await repository.listWorkspaceRecords(principal, companyId, 'OUTREACH_SEQUENCE', customerId);
-    const activeSeq = seqRows.find((r) => r.recordKey === customerId && ['ACTIVE', 'PAUSED'].includes(String(r.data['status'])));
-    if (activeSeq) {
-      await repository.updateWorkspaceRecord(principal, companyId, 'OUTREACH_SEQUENCE', customerId, {
-        ...activeSeq.data,
-        status: 'COMPLETED',
-        revision: Number(activeSeq.data['revision'] ?? 0) + 1,
-        stopReason: `已登记正式外贸订单（${input.orderRef}），自动结束催单序列`,
-        updatedAt: new Date().toISOString(),
-      });
-      const { retireFollowups } = await import('../workflows/autopilot.js');
-      await retireFollowups(repository, principal, companyId, customerId);
-    }
-    await repository.updateCustomer(principal, customerId, {
-      ...(customer.status !== 'ACTIVE' ? { status: 'ACTIVE' } : {}),
-      nextAction: `跟进订单 ${input.orderRef} 的交付与回款`,
-      nextActionAt: input.shipDueAt || input.paymentDueAt || null,
-    });
-    if (facts.data.opportunityId) {
-      const nextStepAt = input.shipDueAt || input.paymentDueAt;
-      await repository.updateOpportunity(principal, facts.data.opportunityId, {
-        status: 'WON',
-        sellerNextStep: `已登记订单 ${input.orderRef}，进入履约回款`,
-        ...(nextStepAt ? { nextStepAt } : {}),
-      });
-    }
-  } catch {
-    // 联动更新异常不阻断正式订单落盘
-  }
+  await syncOrderActions(repository, principal, companyId, customerId);
   return orderOf(row, businessDate(new Date(), await businessZone(repository, principal, companyId)));
 }
 
@@ -341,7 +389,10 @@ export async function updateTradeOrder(
         (entry.type !== 'REVERSAL' || duplicate.paymentRef !== entry.paymentRef || duplicate.reason !== entry.reason)
       )
         throw conflict();
-      if (duplicate.occurredOn === entry.occurredOn && sameAmount && sameShipment) return before;
+      if (duplicate.occurredOn === entry.occurredOn && sameAmount && sameShipment) {
+        await syncOrderActions(repository, principal, companyId, data.customerId);
+        return before;
+      }
       throw new AppError(409, 'TRADE_EVIDENCE_CONFLICT', '凭据编号已登记，请核对原记录');
     }
     if (entry.occurredOn > businessDate(new Date(), await businessZone(repository, principal, companyId)))
@@ -388,6 +439,7 @@ export async function updateTradeOrder(
     before: row.data,
     after: { ...updated.data, update: input },
   });
+  await syncOrderActions(repository, principal, companyId, data.customerId);
   return orderOf(updated, businessDate(new Date(), await businessZone(repository, principal, companyId)));
 }
 

@@ -4,7 +4,7 @@ import { getDomain } from 'tldts';
 import type { PurchaseRecord } from '@firefly/shared';
 import { parseDocument } from '../source/document-parser.js';
 
-type Query = { country: string; product: string; keyword: string; signal: AbortSignal };
+type Query = { previousAwards?: PurchaseRecord[]; country: string; product: string; keyword: string; signal: AbortSignal };
 type Row = Record<string, unknown>;
 const root = 'https://dadosabertos.compras.gov.br/modulo-contratacoes/';
 const search = root + '1_consultarContratacoes_PNCP_14133';
@@ -194,7 +194,7 @@ export async function reverseBrazil(input: Query, fetcher: typeof fetch = fetch)
   const from = new Date(now - 364 * 86400000).toISOString().slice(0, 10);
   const today = new Date(now).toISOString().slice(0, 10);
   let partial = false;
-  async function read(url: string): Promise<Row[]> {
+  async function read(url: string, retry = true): Promise<Row[]> {
     try {
       signal.throwIfAborted();
       const r = await fetcher(url, {
@@ -205,20 +205,34 @@ export async function reverseBrazil(input: Query, fetcher: typeof fetch = fetch)
       if (r.status === 204) return [];
       if (!r.ok || Number(r.headers.get('content-length')) > 4_000_000) {
         await r.body?.cancel();
+        if (retry && [502, 503, 504].includes(r.status) && !signal.aborted) return read(url, false);
         throw new Error();
       }
       const payload = await r.json();
       if (!Array.isArray(payload?.resultado)) throw new Error();
       if (payload.paginasRestantes > 0 || payload.totalRegistros > payload.resultado.length) partial = true;
       return payload.resultado.slice(0, 1000).filter((r: unknown) => !!r && typeof r === 'object');
-    } catch {
+    } catch (e) {
+      if (retry && e instanceof Error && e.name === 'TimeoutError' && !signal.aborted) return read(url, false);
       partial = true;
       return [];
     }
   }
   const terms = computer && /^computador(?:es)?$/.test(key(term)) ? [term, 'computadores corporativos'] : [term];
-  const pages = await Promise.all(
-    terms.flatMap((objetoCompra) =>
+  const previous = [
+    ...new Set(
+      (input.previousAwards ?? []).flatMap((a) => {
+        if (a.origin !== 'PUBLIC' || a.country !== 'BR' || a.kind !== 'AWARD' || !a.url.startsWith(results + '?')) return [];
+        const code = URL.parse(a.url)?.searchParams.get('codigo');
+        return code && /^\d{12,22}$/.test(code) ? [code] : [];
+      }),
+    ),
+  ].slice(0, 3);
+  const pages = await Promise.all([
+    ...previous.map(async (code) =>
+      (await read(root + '1.1_consultarContratacoes_PNCP_14133_Id?tipo=idCompra&codigo=' + code)).filter((r) => r.idCompra === code),
+    ),
+    ...terms.flatMap((objetoCompra) =>
       ['5', '6'].map((codigoModalidade) =>
         read(
           search +
@@ -234,7 +248,7 @@ export async function reverseBrazil(input: Query, fetcher: typeof fetch = fetch)
         ),
       ),
     ),
-  );
+  ]);
   const pool = pages
     .flat()
     .flatMap((v) => {
@@ -272,6 +286,7 @@ export async function reverseBrazil(input: Query, fetcher: typeof fetch = fetch)
     })
     .sort((a, b) => b.score - a.score || b.published.localeCompare(a.published));
   const selected = [...new Map(pool.map((p) => [p.id, p])).values()].slice(0, 5);
+  const recheck = new Set<string>();
   const batches = await Promise.all(
     selected.map(async ({ buyer, buyerId, subject, id, notice, published }) => {
       const query = '?tipo=idCompra&codigo=' + id;
@@ -284,11 +299,44 @@ export async function reverseBrazil(input: Query, fetcher: typeof fetch = fetch)
         /^\d{13,30}$/.test(text(v.idCompraItem)) &&
         text(v.idCompraItem).startsWith(id) &&
         positive(v.numeroItemPncp);
+      for (const line of lines) {
+        if (
+          !belongs(line) ||
+          String(line.situacaoCompraItem) !== '5' ||
+          fold(line.situacaoCompraItemNome) !== 'fracassado' ||
+          line.temResultado === true ||
+          line.codFornecedor ||
+          !positive(line.quantidade) ||
+          !text(line.unidadeMedida) ||
+          !scope(text(line.descricaoResumida), subject) ||
+          outcomes.some((o) => o.idCompraItem === line.idCompraItem) ||
+          lines.some((l) => l.idCompraItem === line.idCompraItem && String(l.situacaoCompraItem) !== '5')
+        )
+          continue;
+        recheck.add(
+          notice +
+            ' #' +
+            line.numeroItemPncp +
+            ' · ' +
+            line.quantidade +
+            ' ' +
+            text(line.unidadeMedida).slice(0, 32) +
+            ' 未成功授标，复查重招公告。不可作为订单或当前需求。',
+        );
+      }
+      const currentLine = (v: Row) =>
+        !lines.some(
+          (l) =>
+            l.idCompraItem === v.idCompraItem &&
+            belongs(l) &&
+            Date.parse(text(l.dataAtualizacaoPncp)) > Date.parse(text(v.dataAtualizacaoPncp)),
+        );
       const valid = new Map(
         lines
           .filter(
             (v) =>
               belongs(v) &&
+              currentLine(v) &&
               v.temResultado === true &&
               String(v.situacaoCompraItem) === '2' &&
               fold(v.situacaoCompraItemNome) === 'homologado',
@@ -328,7 +376,25 @@ export async function reverseBrazil(input: Query, fetcher: typeof fetch = fetch)
         const detail = [text(line.descricaoResumida), text(line.descricaodetalhada)].filter(Boolean).join(' · ');
         const match = scope(detail, subject);
         if (!match || /@/.test(detail + supplier)) continue;
+        const qty = v.quantidadeHomologada,
+          unitPrice = v.valorUnitarioHomologado,
+          unit = text(line.unidadeMedida);
+        const agrees = (x: Row) =>
+          x.numeroItemPncp === line.numeroItemPncp &&
+          x.quantidadeResultado === qty &&
+          x.valorUnitarioResultado === unitPrice &&
+          x.valorTotalResultado === v.valorTotalHomologado &&
+          text(x.unidadeMedida) === unit &&
+          x.codFornecedor === supplierId &&
+          String(x.situacaoCompraItem) === '2';
+        const priced =
+          positive(unitPrice) &&
+          !!unit &&
+          unit.length <= 40 &&
+          Math.abs(qty * unitPrice - v.valorTotalHomologado) < 0.005 &&
+          lines.filter((x) => x.idCompraItem === line.idCompraItem && currentLine(x)).every(agrees);
         rows.push({
+          ...(priced ? { quantity: qty, unit, awardLine: { itemId: text(v.idCompraItem), unitPrice, sourceUrl: items + query } } : {}),
           kind: 'AWARD',
           buyer,
           buyerId,
@@ -353,7 +419,10 @@ export async function reverseBrazil(input: Query, fetcher: typeof fetch = fetch)
   const rows = [...new Map(batches.flat().map((r) => [r.ref + '|' + r.supplierId, r])).values()].sort(
     (a, b) => Number(b.scope === 'PRODUCT') - Number(a.scope === 'PRODUCT') || b.date.localeCompare(a.date),
   );
-  const gaps = ['巴西 Compras 近一年两类采购每个关键词各查首 100 条，最多核实 5 个项目。金额为品项授标总额，签约、付款及交货仍待确认。'];
+  const gaps = [
+    ...[...recheck].sort().slice(0, 4),
+    '巴西 Compras 近一年两类采购每个关键词各查首 100 条，最多核实 5 个项目。金额为品项授标总额，签约、付款及交货仍待确认。',
+  ];
   const buyers = [...new Set(rows.map((r) => r.buyerId))].slice(0, 2);
   await Promise.all(
     buyers.map(async (id) => {

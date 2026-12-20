@@ -114,7 +114,10 @@ export function Buyers({ crm }: { crm: boolean }) {
       : filter.every((v, i) => !v || row.values[i]?.includes(v)),
   );
   const canSelect = (c: Buyer) =>
-    write && (crm ? !c.restriction && c.status !== 'DISQUALIFIED' : !c.customerId && !['COLLECTED', 'PROMOTED'].includes(c.status));
+    write &&
+    (crm
+      ? !c.restriction && c.status !== 'DISQUALIFIED'
+      : !c.identityPending && !c.customerId && !['COLLECTED', 'PROMOTED'].includes(c.status));
   const pages = Math.max(1, Math.ceil(rows.length / 30));
   const current = Math.min(pages, page);
   const visible = rows.slice((current - 1) * 30, current * 30);
@@ -473,11 +476,11 @@ export function Buyers({ crm }: { crm: boolean }) {
                       <td className="max-w-[240px]">
                         {c.contacts.length > 0 && (
                           <div
-                            className="text-[12px] font-medium text-slate-800 mb-1 whitespace-nowrap overflow-hidden text-ellipsis"
+                            className="text-[12px] font-medium text-slate-800 mb-1 wb-contact-name"
                             title={c.contacts[0]!.fullName + (c.contacts[0]!.jobTitle ? ' · ' + c.contacts[0]!.jobTitle : '')}
                           >
                             {c.contacts[0]!.fullName}
-                            {c.contacts[0]!.jobTitle ? <span className="wb-muted font-normal"> · {c.contacts[0]!.jobTitle}</span> : null}
+                            {c.contacts[0]!.jobTitle ? <span className="block wb-muted font-normal">{c.contacts[0]!.jobTitle}</span> : null}
                             {c.contacts.length > 1 ? <span className="tag tag-blue ml-1">+{c.contacts.length - 1}位决策人</span> : null}
                           </div>
                         )}
@@ -538,6 +541,8 @@ export function Buyers({ crm }: { crm: boolean }) {
                             </button>
                           ) : c.customerId || c.status === 'COLLECTED' ? (
                             <span className="tag tag-green">已在客户池</span>
+                          ) : c.identityPending ? (
+                            <span className="tag">主体待核实</span>
                           ) : null}
                         </div>
                       </td>

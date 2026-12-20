@@ -59,6 +59,8 @@ export type MailComposerProps = {
     chineseIntent?: string;
     autoTranslateIntent?: boolean;
   } | null;
+  inlineIntent?: string;
+  onInlineIntentChange?: (text: string) => void;
   onCollapse?: () => void;
   onRegisterEmail?: () => void;
   onSentOrSaved: (result: { sent: boolean; savedAsDraft?: boolean }) => void;
@@ -87,6 +89,8 @@ export function MailComposer({
   isExercise = false,
   variant = 'inline',
   externalSeed,
+  inlineIntent,
+  onInlineIntentChange,
   onCollapse,
   onRegisterEmail,
   onSentOrSaved,
@@ -101,11 +105,14 @@ export function MailComposer({
   const [focus, setFocus] = useState<OutreachFocus[]>([]);
   const [tab, setTab] = useState<ComposeTab>('zh');
   const [from, setFrom] = useState('');
+  const simulation = mailbox?.simulation === true;
   const sender = from || mailbox?.senderEmail;
   useEffect(() => setFrom(''), [companyId, customer.id]);
   const [channelId, setChannelId] = useState<string>('');
   const [targetLanguage, setTargetLanguage] = useState<string>(() => defaultMailLanguageForCountry(customer.countryCode));
-  const [chineseIntent, setChineseIntent] = useState('');
+  const [localIntent, setLocalIntent] = useState('');
+  const chineseIntent = inlineIntent ?? localIntent;
+  const setChineseIntent = onInlineIntentChange ?? setLocalIntent;
   const [subject, setSubject] = useState('');
   const [localizedText, setLocalizedText] = useState('');
   const [chineseText, setChineseText] = useState('');
@@ -325,9 +332,14 @@ export function MailComposer({
         ...(selectedSourceIds.length ? { attachmentSourceIds: selectedSourceIds } : {}),
         ...(selectedQuote ? { quoteAttachment: { quoteVersionId: selectedQuote.id, documentType: selectedDocType } } : {}),
         ...(sourceDraft ? { draftId: sourceDraft.id, draftKind: sourceDraft.kind } : {}),
+        simulateOnly: simulation,
         saveDraftOnly,
       });
 
+      if (res.simulated) {
+        message.success('模拟发送完成，未联系客户，也未记录为已发送。正文已保留。');
+        return;
+      }
       if (saveDraftOnly) {
         message.success(totalAttachments ? '已保存邮件正文草稿，发送前需重新选择附件。' : '已存为待复核草稿');
       } else {
@@ -371,15 +383,15 @@ export function MailComposer({
     ];
 
     modal.confirm({
-      title: '确认发送外贸邮件',
-      okText: '确认发送',
+      title: simulation ? '模拟发送邮件（不会联系客户）' : '确认发送外贸邮件',
+      okText: simulation ? '确认模拟' : '确认发送',
       cancelText: '返回核对',
       width: 520,
       content: (
         <div className="mc-confirm-summary">
           <div className="mc-confirm-row">
             <span>发件邮箱</span>
-            <strong>{sender || '企业邮箱'}</strong>
+            <strong>{simulation ? '模拟通道' : sender || '企业邮箱'}</strong>
           </div>
           <div className="mc-confirm-row">
             <span>收件人</span>
@@ -446,7 +458,7 @@ export function MailComposer({
             disabled={blocked}
             onClick={() => void runAiCompose(hasHistory ? 'reply_thread' : 'new_outreach')}
           >
-            {hasHistory ? 'AI 按往来拟回复' : 'AI 拟首封开发信'}
+            {hasHistory ? 'AI 按往来拟回复' : 'AI 拟邮件'}
           </Button>
           <Select
             size="small"
@@ -470,6 +482,7 @@ export function MailComposer({
           <span className="mc-to-label">发件邮箱</span>
           <Select
             aria-label="发件邮箱"
+            labelRender={({ value }) => String(value)}
             value={sender}
             disabled={sending}
             onChange={setFrom}
@@ -491,6 +504,8 @@ export function MailComposer({
         {confirmedChannels.length > 0 ? (
           <Select
             size="small"
+            aria-label="收件邮箱"
+            labelRender={({ label }) => activeChannel?.address || label}
             value={channelId || undefined}
             placeholder="请选择收件邮箱"
             onChange={setChannelId}
@@ -593,6 +608,7 @@ export function MailComposer({
         <div className="mc-zh-compose">
           <Input.TextArea
             rows={variant === 'drawer' ? 5 : 3}
+            aria-label="中文回复内容"
             value={chineseIntent}
             disabled={blocked}
             onChange={(e) => setChineseIntent(e.target.value)}
@@ -604,7 +620,7 @@ export function MailComposer({
                 onCollapse();
               }
             }}
-            placeholder="直接用中文写下想回复的内容（如：我们有 100kN 型号，起订量 500 片，交期 25 天，请提供目的港方便报 CIF 价），按 ⌘+Enter 一键转外语"
+            placeholder="输入中文回复要点，按 Ctrl 或 ⌘ + Enter 转为外语草稿"
           />
           <div className="mc-zh-actions">
             <span className="mc-zh-hint">自动结合企业已核准事实、红线口径与历史往来生成双语邮件</span>
@@ -626,6 +642,7 @@ export function MailComposer({
             size="small"
             className="mc-subject-input"
             prefix={<span className="mc-input-prefix">主题</span>}
+            aria-label="邮件主题"
             value={subject}
             disabled={blocked}
             onChange={(e) => setSubject(e.target.value)}
@@ -651,6 +668,7 @@ export function MailComposer({
               </div>
               <Input.TextArea
                 rows={variant === 'drawer' ? 9 : 6}
+                aria-label="外语发信正文"
                 value={localizedText}
                 disabled={blocked}
                 onChange={(e) => setLocalizedText(e.target.value)}
@@ -672,6 +690,7 @@ export function MailComposer({
               </div>
               <Input.TextArea
                 rows={variant === 'drawer' ? 9 : 6}
+                aria-label="中文对照"
                 value={chineseText}
                 disabled={blocked}
                 onChange={(e) => setChineseText(e.target.value)}
@@ -719,6 +738,8 @@ export function MailComposer({
             <span className="mc-foot-warn">
               当前为内置演练示例客户（虚拟邮箱），支持体验 AI 写作、回译、复制全文与存草稿，不会触发真实外发。
             </span>
+          ) : simulation ? (
+            <span className="mc-foot-hint">模拟外发，不会联系客户。需要留存请存为草稿。</span>
           ) : !mailbox?.connected ? (
             <span className="mc-foot-warn">
               尚未绑定企业邮箱，目前可「复制全文」或「存为草稿」；
@@ -759,15 +780,15 @@ export function MailComposer({
             disabled={
               blocked ||
               isExercise ||
-              !mailbox?.connected ||
-              mailbox.circuitOpen ||
+              (!simulation && !mailbox?.connected) ||
+              mailbox?.circuitOpen ||
               !activeChannel ||
               !subject.trim() ||
               !localizedText.trim()
             }
             onClick={confirmAndSend}
           >
-            发送邮件
+            {simulation ? '模拟发送' : '发送邮件'}
           </Button>
         </div>
       </footer>

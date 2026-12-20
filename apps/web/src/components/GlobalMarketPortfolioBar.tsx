@@ -302,7 +302,21 @@ export function GlobalMarketPortfolioBar({
     setPickerOpen(false);
   };
 
-  const rolloutMode = portfolio?.rolloutMode ?? 'FOCUSED';
+  if (!portfolio || loadedCompanyRef.current !== companyId)
+    return (
+      <section className="mp-shell" aria-label="全球目标市场组合">
+        <header className="mp-head">
+          <h3 className="mp-title">我的全球目标市场</h3>
+          <span role="status">{loading ? '正在读取开发清单…' : '暂时无法读取开发清单'}</span>
+          {!loading && (
+            <button className="rg-btn rg-btn-sm" type="button" onClick={() => void load()}>
+              重新加载
+            </button>
+          )}
+        </header>
+      </section>
+    );
+  const rolloutMode = portfolio.rolloutMode;
   const unadoptedAiCount = (recommendation?.recommendedMarkets ?? []).filter((m) => {
     const e = entryByCode.get(m.countryCode.toUpperCase());
     return !e || e.status === 'PAUSED';
@@ -374,9 +388,8 @@ export function GlobalMarketPortfolioBar({
           {rolloutMode === 'GLOBAL_AUTO' ? (
             <div className="mp-rollout-banner">
               <p className="mp-rollout-copy">
-                <strong>面向全球自动托管已开启：</strong>
-                优先按你的目标清单逐国深挖打穿；当现有国家候选池接近饱和时，AI
-                将按全球需求匹配度自动滚动拓展下一批新国家，并严格跳过你排除的国家。
+                <strong>已选择全球滚动拓展策略。</strong>
+                开启托管后，AI 会优先研究企业开发清单中的国家。候选买方接近饱和时，再按需求匹配度拓展新市场，跳过已排除的国家。
               </p>
               <div className="mp-region-scope" aria-label="全球滚动拓展区域范围">
                 <button

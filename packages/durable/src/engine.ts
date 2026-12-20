@@ -830,12 +830,12 @@ export class DurableEngine {
   }
 
   /** 租户任务清单投影：按创建时间倒序，不含载荷。供中央任务列表。 */
-  async listRuns(tenantId: string, opts: { limit?: number } = {}): Promise<RunSummary[]> {
+  async listRuns(tenantId: string, opts: { limit?: number; activeOnly?: boolean } = {}): Promise<RunSummary[]> {
     const limit = Math.min(Math.max(opts.limit ?? 50, 1), 200);
     return this.inTenant(tenantId, async (client) => {
       const result = await client.query<RunRow>(
-        `SELECT * FROM ${this.t('durable_runs')} WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT $2`,
-        [tenantId, limit],
+        `SELECT * FROM ${this.t('durable_runs')} WHERE tenant_id = $1 AND ($3::boolean=false OR status IN ('queued','running','sleeping','waiting')) ORDER BY created_at DESC LIMIT $2`,
+        [tenantId, opts.activeOnly ? null : limit, !!opts.activeOnly],
       );
       return result.rows.map((run) => ({
         runId: run.id,

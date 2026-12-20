@@ -332,6 +332,37 @@ describe('全链路 AI-First 作业档案体系与锁改闭环', () => {
     expect(JSON.stringify(outreachCtx.directivesPayload)).toContain('严禁向巴西客户承诺已取得 ANEEL 本地注册');
 
     // 验证报价 AI 预填接口应用单客 CIF/EUR/22% 覆盖
+    const empty = await fixture.app.inject({
+      method: 'POST',
+      url: `/api/v1/companies/${company.id}/customers/${customer.id}/quote-prefill`,
+      headers: auth(user.token),
+      payload: {},
+    });
+    expect(empty.json().error.code).toBe('RFQ_REQUIRED');
+    const conv = await fixture.repository.ensureConversation(principal, company.id, customer.id);
+    const addr = await fixture.repository.createCustomerChannel(principal, {
+      companyId: company.id,
+      customerId: customer.id,
+      contactId: null,
+      type: 'EMAIL',
+      scope: 'CONTACT',
+      address: 'buyer@example.com',
+      displayName: 'Buyer',
+      verificationStatus: 'OPERATOR_CONFIRMED',
+      sourceUrl: null,
+    });
+    await fixture.repository.createConversationMessage(principal, {
+      companyId: company.id,
+      customerId: customer.id,
+      conversationId: conv.id,
+      channelId: addr.id,
+      channelType: 'EMAIL',
+      direction: 'INBOUND',
+      origin: 'MANUAL_IMPORT',
+      originalText: 'Please quote 600 pcs of 钢化玻璃绝缘子 U120B',
+      chineseText: '请报价',
+      occurredAt: new Date().toISOString(),
+    });
     const prefillRes = await fixture.app.inject({
       method: 'POST',
       url: `/api/v1/companies/${company.id}/customers/${customer.id}/quote-prefill`,

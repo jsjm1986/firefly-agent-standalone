@@ -107,6 +107,14 @@ export function Studio({ buyer, close, initialTab }: { buyer: Buyer; close: () =
   }, [id, tab, customer]);
   if (!data) return null;
   const c = customer ?? buyer;
+  const importAction = (label: string) =>
+    source.identityPending ? (
+      <p className="wb-muted">企业主体待核实。请先核对企业全称、所在国家和官网来源，再尝试入池。</p>
+    ) : (
+      <button className="btn-primary" disabled={!write || busy} onClick={() => collect([buyer])}>
+        {label}
+      </button>
+    );
   const list = addresses(c, data);
   const history = data.conversations.find((h) => h.customerId === c.id);
   const next = '/inbox?customerId=' + c.id;
@@ -277,8 +285,9 @@ export function Studio({ buyer, close, initialTab }: { buyer: Buyer; close: () =
                           {row.people.length ? (
                             row.people.map((person, j) => (
                               <div key={j}>
-                                {person.name} · {person.area} · {person.role} · {person.mail}{' '}
-                                <WebLink url={person.source} title="查看任职依据" />
+                                {person.name} · {person.area} · {person.role} · {person.employment ?? '任职待核实'}
+                                {person.checkedAt ? '（核对于 ' + person.checkedAt.slice(0, 10) + '）' : ''} · {person.mail} ·
+                                签批权需按项目核实 <WebLink url={person.source} title="查看任职依据" />
                               </div>
                             ))
                           ) : (
@@ -381,9 +390,7 @@ export function Studio({ buyer, close, initialTab }: { buyer: Buyer; close: () =
                     </button>
                   </div>
                 ) : (
-                  <button className="btn-primary" disabled={!write || busy} onClick={() => collect([buyer])}>
-                    存入客户池 CRM
-                  </button>
+                  importAction('存入客户池 CRM')
                 )}
               </section>
               {c.importStage && (
@@ -396,9 +403,7 @@ export function Studio({ buyer, close, initialTab }: { buyer: Buyer; close: () =
               {customer && <BuyerAiBriefPanel companyId={id} customerId={c.id} canWrite={write} onIntelRefreshed={refresh} compact />}
             </>
           ) : !customer ? (
-            <button className="btn-primary" disabled={!write || busy} onClick={() => collect([buyer])}>
-              先存入客户池并核验渠道
-            </button>
+            importAction('先存入客户池并核验渠道')
           ) : tab === '邮件' ? (
             mail ? (
               <MailComposer

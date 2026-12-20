@@ -25,7 +25,7 @@ export type UploadStorage = {
 };
 
 export type WebsiteSourceFetcherLike = {
-  fetch(url: string): Promise<WebsiteFetchResult>;
+  fetch(url: string, signal?: AbortSignal): Promise<WebsiteFetchResult>;
 };
 
 /** server.ts 当前 env 尚缺 MAX_UPLOAD_BYTES；父代理接线时补入 env schema。 */

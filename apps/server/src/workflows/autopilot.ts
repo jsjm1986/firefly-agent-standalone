@@ -1,10 +1,25 @@
+import type { Customer } from '../db/types.js';
+import { attachmentManifest, loadLibraryAttachments } from '../mail/attachments.js';
+import { catalogMatches, quoteGap, promisesAttachment } from '@firefly/domain';
+import { orderCycles } from './purchase-history.js';
+import { purchasePriority } from './relationship-care.js';
+import { paidLookup, enrichmentUsage } from './enrichment-budget.js';
+import { assertOutboundAllowed } from '../mail/outbound-guard.js';
 /**
  * B2B 外贸全自动托管总控引擎（Autopilot）。
  *
  * 把原本割裂的「找买家 → 补联系人 → 核验入池 → 多步触达序列 → 收信分诊 → RFQ 报价预填 → 离屏战报」
  * 收束为一条受分级自治护栏（L1 全自动 / L2 批示包一键放行 / L3 红线人工拍板）约束的持久化闭环。
  */
-import { salesBasis, assertSalesRecipient, decideSales, chooseSalesChannel, salesContext, salesDraftHint } from './sales-decision.js';
+import {
+  productMention,
+  salesBasis,
+  assertSalesRecipient,
+  decideSales,
+  chooseSalesChannel,
+  salesContext,
+  salesDraftHint,
+} from './sales-decision.js';
 import { isExerciseCustomer } from '../db/customer-counting.js';
 import { strategyForText } from './response-strategy.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -77,7 +92,14 @@ import { AI_MARKET_OPPORTUNITIES_KIND } from './ai-demand-discovery.js';
 import { getGlobalMarketPortfolio, pickNextCountryForAutopilotExplore } from './global-market-portfolio.js';
 import { attachAiDirectivesToProfile, buildOutreachReplyAiContext } from './ai-execution-context.js';
 import { assertContact } from '../db/customer-verification.js';
-import { assertCurrentClaimBasis, businessProfile, claimsForCustomer, loadBusinessClaims } from '../db/profile-facts.js';
+import {
+  linkedProducts,
+  draftEvidenceIds,
+  assertCurrentClaimBasis,
+  businessProfile,
+  claimsForCustomer,
+  loadBusinessClaims,
+} from '../db/profile-facts.js';
 import { contactPolicies, preparePreference, savePreference } from '../db/contact-policy.js';
 import { researchState } from './business-state.js';
 import { assertReplyCurrent, reusableReply } from './reply-basis.js';
@@ -101,7 +123,7 @@ import {
 } from '../mail/smtp-imap.js';
 import type { WorkflowRunner } from './runner.js';
 import { getNotificationConfig, notifyCircuitBreakAlert, notifyRfqAlert, sendDailyAutopilotDigest } from './notifier.js';
-import { assertQuoteSendable, businessDate, businessZone } from '../routes/trade-orders.js';
+import { syncOrderActions, listTradeOrders, assertQuoteSendable, businessDate, businessZone } from '../routes/trade-orders.js';
 import type { sendReviewedCompanyEmail, syncCompanyInbox } from '../routes/email-connections.js';
 import type { UploadStorage } from '../routes/sources.js';
 
@@ -183,13 +205,19 @@ function autonomyGateCtx(customer: { countryCode?: string | null; profile?: Reco
   countryCode: string | null;
   linkedProducts: string[];
   matchScore: number | null;
+  aiReviewed: boolean;
 } {
   const prof = (customer.profile ?? {}) as Record<string, unknown>;
-  const products = Array.isArray(prof['linkedProducts'])
-    ? (prof['linkedProducts'] as unknown[]).filter((x): x is string => typeof x === 'string')
-    : [];
+  const products = linkedProducts({ profile: prof });
   const score = typeof prof['matchScore'] === 'number' ? (prof['matchScore'] as number) : null;
-  return { countryCode: customer.countryCode ?? null, linkedProducts: products, matchScore: score };
+  // 0.4 评分诚实化：只有 AI 研判过的分数才可作自动放行依据。stage 直证；存量客户无 stage 时
+  // 以 aiDemandReason 旁证（该字段仅在 AI 研判逐字锚定通过后写入），两者皆无视为未研判。
+  const stage = typeof prof['aiQualificationStage'] === 'string' ? (prof['aiQualificationStage'] as string) : '';
+  const aiReviewed =
+    stage === 'SNIPPET_AI' ||
+    stage === 'WEBSITE_DEEP_AI' ||
+    (!stage && typeof prof['aiDemandReason'] === 'string' && Boolean(prof['aiDemandReason']));
+  return { countryCode: customer.countryCode ?? null, linkedProducts: products, matchScore: score, aiReviewed };
 }
 
 export async function saveAutopilotPolicy(
@@ -207,6 +235,7 @@ export async function saveAutopilotPolicy(
   delete input['mode'];
   const authorizeFullAuto = input['authorizeFullAuto'] === true;
   delete input['authorizeFullAuto'];
+  delete input['fullAutoAuthorizedAt']; // server-owned, never trust a form echo
   // L3 全自动须租户管理员单独授权（文档纪律：默认禁用，启用须显式授权并留时间戳审计）。
   if (authorizeFullAuto && input['autonomyLevel'] === 'L3_FULL_AUTO' && !existing.fullAutoAuthorizedAt) {
     input['fullAutoAuthorizedAt'] = new Date().toISOString();
@@ -221,6 +250,16 @@ export async function saveAutopilotPolicy(
       '启用 L3 全自动须单独授权：请明确确认「授权全自动」后再切换。全自动下常规开发信与跟进将不经批示自动发出（红线仍拦截）。',
     );
   }
+  const previousLevel = resolveAutonomyLevel(existing);
+  const downgrade = targetLevel < previousLevel || (existing.enabled && !parsed.enabled);
+  if (targetLevel === 'L3_FULL_AUTO' && !downgrade && !existing.fullAutoAuthorizedAt && !authorizeFullAuto)
+    throw new AppError(409, 'FULL_AUTO_REQUIRES_AUTHORIZATION', '请重新授权全自动。');
+  if (targetLevel === 'L3_FULL_AUTO' && !downgrade) {
+    const readiness = await evaluateFullAutoReadiness(repo, p, companyId);
+    if (!readiness.eligibleForFullAuto)
+      throw new AppError(409, 'FULL_AUTO_NOT_READY', readiness.headline, { autonomyReadiness: readiness });
+  }
+  if (targetLevel !== 'L3_FULL_AUTO') delete parsed.fullAutoAuthorizedAt;
   const today = businessDate(new Date(), await businessZone(repo, p, companyId));
   const activation = parsed.enabled && !existing.enabled ? randomUUID() : (existing.activation ?? randomUUID());
   const next: AutopilotPolicy & { activation: string } = {
@@ -234,6 +273,18 @@ export async function saveAutopilotPolicy(
   };
   delete (next as Record<string, unknown>)['mode'];
   await repo.updateWorkspaceRecord(p, companyId, POLICY_KIND, POLICY_KEY, next as unknown as Record<string, unknown>);
+  if (downgrade || targetLevel === 'L0_ADVISORY') {
+    for (const a of await listApprovalItems(repo, p, companyId)) {
+      if (a.status === 'APPROVED')
+        await saveApprovalItem(repo, p, companyId, {
+          ...a,
+          status: 'PENDING',
+          riskTier: 'L3_REDLINE',
+          revision: a.revision + 1,
+          executionError: '外发已冻结。托管设置已变更，请逐封确认后再发。',
+        });
+    }
+  }
   await repo.appendAudit(p, {
     action: 'AUTOPILOT_POLICY_UPDATED',
     entityType: 'company',
@@ -292,19 +343,80 @@ function parseSequence(data: Record<string, unknown>): OutreachSequenceRecord | 
 export async function listSequences(repo: Repository, p: Principal, companyId: string): Promise<OutreachSequenceRecord[]> {
   const rows = await repo.listWorkspaceRecords(p, companyId, SEQUENCE_KIND);
   return rows
-    .map((r) => parseSequence(r.data))
+    .map((r) => parseSequence({ ...r.data, sequenceKey: r.recordKey }))
     .filter((item): item is OutreachSequenceRecord => item !== null)
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
+// Preserve the aggregate company record, narrow only this quote's sales decision.
+function sequenceDecision(ctx: Awaited<ReturnType<typeof salesContext>>, customer: Customer, seq?: OutreachSequenceRecord) {
+  if (!seq?.quoteVersionId) return decideSales(ctx, customer);
+  const scoped = seq.opportunityId ? { ...ctx, outcomes: ctx.outcomes?.filter((o) => o.id === seq.opportunityId) } : ctx;
+  const projects = linkedProducts(customer).filter((product) => productMention(seq.projectLabel ?? '', product));
+  const scopedCustomer =
+    projects.length === 1
+      ? { ...customer, profile: { ...customer.profile, linkedProducts: projects, researchOrigins: [], aiLinkedProducts: [] } }
+      : customer;
+  return decideSales(scoped, scopedCustomer);
+}
 async function checkPostQuote(repo: Repository, p: Principal, companyId: string, seq: OutreachSequenceRecord) {
   if (seq.stage !== 'POST_QUOTE') return;
   const quote = (await repo.listQuoteVersions(p.tenantId, companyId)).find((q) => q.id === seq.quoteVersionId);
   const input = quote?.input as Record<string, unknown> | undefined;
   if (!input || input['customerId'] !== seq.customerId) throw new AppError(409, 'QUOTE_CHANGED', '请重新核对客户和正式报价版本');
+  if (
+    (await listTradeOrders(repo, p, companyId)).some(
+      (o) =>
+        o.customerId === seq.customerId && (o.quoteId === seq.quoteVersionId || (o.opportunityId && o.opportunityId === seq.opportunityId)),
+    )
+  )
+    throw new AppError(409, 'ORDER_CONFIRMED', '该采购项目已经成交，停止追单。');
   await assertQuoteSendable(repo, p, companyId, input);
 }
 
+// Manual commitments and due fulfilment take precedence over a generic cadence.
+export async function followUpPriorities(
+  repo: Repository,
+  p: Principal,
+  companyId: string,
+  today: string,
+  context?: { customers: Customer[]; sales: Awaited<ReturnType<typeof salesContext>>; sequences: OutreachSequenceRecord[] },
+) {
+  const holds = new Map<string, string>();
+  const pending = (await repo.listWorkspaceRecords(p, companyId, 'ORDER_ACTION_SYNC')).filter((r) => r.data.status === 'PENDING');
+  const plans = await repo.listFollowUpPlans(p, companyId);
+  const orders = await listTradeOrders(repo, p, companyId, today);
+  const urgent = new Map<string, string>();
+  if (context) {
+    const cycles = orderCycles(orders);
+    const last = new Map<string, number>(),
+      done = new Map<string, number>();
+    for (const s of context.sequences)
+      if (s.lastSentAt) last.set(s.customerId, Math.max(last.get(s.customerId) ?? 0, Date.parse(s.lastSentAt)));
+    for (const plan of plans)
+      if (plan.status === 'COMPLETED')
+        done.set(plan.customerId, Math.max(done.get(plan.customerId) ?? 0, Date.parse(plan.completedAt ?? plan.updatedAt)));
+    for (const customer of context.customers) {
+      if (!last.has(customer.id)) continue;
+      const next = purchasePriority(customer, Date.now(), context.sales.traces, cycles, last.get(customer.id)!, done.get(customer.id) ?? 0);
+      if (next) (next.why.includes('询价') ? urgent : holds).set(customer.id, next.why + '。' + next.next);
+    }
+  }
+  for (const plan of plans
+    .filter((x) => x.status === 'OPEN' && (x.modelName !== 'follow-up-schedule' || x.rationale.includes('客户来信指定了复查时间')))
+    .sort((a, b) => a.dueAt.localeCompare(b.dueAt))) {
+    if (!urgent.has(plan.customerId)) urgent.set(plan.customerId, '已有跟进计划 ' + plan.dueAt.slice(0, 10) + '，先处理约定事项。');
+  }
+  for (const order of orders
+    .filter((o) => o.dueDetails.length)
+    .sort((a, b) => b.dueDetails[0]!.dueAt.localeCompare(a.dueDetails[0]!.dueAt))) {
+    const due = order.dueDetails[0]!;
+    holds.set(order.customerId, '订单 ' + order.orderRef + ' 的' + due.label + '已到期，请优先核实。');
+  }
+  for (const [id, note] of urgent) holds.set(id, note);
+  for (const r of pending) holds.set(r.recordKey, '订单联动待核实，暂停自动跟进。');
+  return holds;
+}
 export function sequenceDue(seq: OutreachSequenceRecord, now: Date) {
   const away =
     seq.status === 'PAUSED' &&
@@ -315,8 +427,9 @@ export function sequenceDue(seq: OutreachSequenceRecord, now: Date) {
   );
 }
 
-export async function retireFollowups(repo: Repository, p: Principal, companyId: string, customerId: string) {
+export async function retireFollowups(repo: Repository, p: Principal, companyId: string, customerId: string, sequenceKey?: string) {
   for (const item of await listApprovalItems(repo, p, companyId)) {
+    if (sequenceKey && (item.sequenceKey ?? customerId) !== sequenceKey) continue;
     if (item.customerId !== customerId || item.kind !== 'SEQUENCE_FOLLOWUP' || !['APPROVED', 'PENDING'].includes(item.status)) continue;
     const draft = item.draftKind === 'reply' ? await repo.getReplyDraft(p, item.draftId) : await repo.getOutreachDraft(p, item.draftId);
     if (draft?.status === 'SENDING') throw new AppError(409, 'SEND_IN_PROGRESS', '邮件已进入发送，请核对结果后再操作');
@@ -335,7 +448,13 @@ export async function retireFollowups(repo: Repository, p: Principal, companyId:
 }
 
 async function saveSequence(repo: Repository, p: Principal, companyId: string, seq: OutreachSequenceRecord): Promise<void> {
-  await repo.updateWorkspaceRecord(p, companyId, SEQUENCE_KIND, seq.customerId, seq as unknown as Record<string, unknown>);
+  await repo.updateWorkspaceRecord(
+    p,
+    companyId,
+    SEQUENCE_KIND,
+    seq.sequenceKey ?? seq.customerId,
+    seq as unknown as Record<string, unknown>,
+  );
 }
 
 async function paceBeforeNextSend(deps: AutopilotDeps, policy: AutopilotPolicy, sentInBatch: number): Promise<void> {
@@ -357,11 +476,13 @@ export async function markCustomerRfqHandledByQuotation(
   p: Principal,
   companyId: string,
   customerId: string,
+  channelId?: string,
 ): Promise<number> {
   const nowIso = new Date().toISOString();
   const approvals = await listApprovalItems(repo, p, companyId);
   let resolved = 0;
   for (const item of approvals) {
+    if (channelId && item.channelId !== channelId) continue;
     if (item.customerId !== customerId || item.status !== 'PENDING' || !['RFQ_RESPONSE', 'ROUTINE_REPLY'].includes(item.kind)) {
       continue;
     }
@@ -381,15 +502,6 @@ export async function markCustomerRfqHandledByQuotation(
     }
     resolved++;
   }
-  const conv = await repo.getCustomerConversation(p, customerId).catch(() => null);
-  if (conv) {
-    const replies = await repo.listReplyDrafts(p, conv.id).catch(() => []);
-    for (const r of replies) {
-      if (r.status === 'DRAFT' || r.status === 'REVIEWED') {
-        await repo.transitionReplyDraft(p, r.id, r.status, 'SUPERSEDED').catch(() => undefined);
-      }
-    }
-  }
   return resolved;
 }
 
@@ -400,8 +512,30 @@ export async function startPostQuoteFollowUpSequence(
   companyId: string,
   args: { customerId: string; customerName: string; countryCode: string; channelId: string; quoteVersionId: string },
 ): Promise<OutreachSequenceRecord> {
-  const existing = (await listSequences(repo, p, companyId)).find((s) => s.customerId === args.customerId);
-  if (existing) await retireFollowups(repo, p, companyId, args.customerId);
+  const quote = (await repo.listQuoteVersions(p.tenantId, companyId)).find((q) => q.id === args.quoteVersionId);
+  const input = quote?.input as Record<string, unknown> | undefined;
+  if (!input || input.customerId !== args.customerId) throw new AppError(409, 'QUOTE_CHANGED', '请核对报价对应的客户。');
+  const opportunityId = typeof quote?.opportunityId === 'string' ? quote.opportunityId : undefined;
+  const sequenceKey = args.customerId + ':' + (opportunityId ? 'project:' + opportunityId : 'quote:' + args.quoteVersionId);
+  const projectLabel = Array.isArray(input.goods)
+    ? input.goods
+        .map((row) => String(row.description ?? ''))
+        .join('、')
+        .slice(0, 120)
+    : '';
+  const sequences = (await listSequences(repo, p, companyId)).filter((s) => s.customerId === args.customerId);
+  const existing = sequences.find((s) => s.sequenceKey === sequenceKey);
+  if (existing) await retireFollowups(repo, p, companyId, args.customerId, sequenceKey);
+  // End the initial introduction only. Parallel projects have their own clocks.
+  for (const s of sequences.filter(
+    (s) =>
+      s.sequenceKey === args.customerId &&
+      (!s.quoteVersionId || s.quoteVersionId === args.quoteVersionId) &&
+      ['ACTIVE', 'PAUSED'].includes(s.status),
+  )) {
+    await retireFollowups(repo, p, companyId, args.customerId, s.sequenceKey);
+    await saveSequence(repo, p, companyId, { ...s, status: 'COMPLETED', revision: s.revision + 1, updatedAt: new Date().toISOString() });
+  }
   const now = new Date();
   const nowIso = now.toISOString();
   const conv = await repo.getCustomerConversation(p, args.customerId);
@@ -420,6 +554,9 @@ export async function startPostQuoteFollowUpSequence(
     ...(internalOnly ? { pauseKind: 'CUSTOMER' as const, pausedReason: '按客户指定的时间内部复查，暂停自动追单' } : {}),
     stage: 'POST_QUOTE',
     quoteVersionId: args.quoteVersionId,
+    sequenceKey,
+    opportunityId,
+    projectLabel,
     currentStep: 0,
     maxSteps: 3,
     lastSentAt: nowIso,
@@ -519,10 +656,10 @@ export async function checkAutopilotReadiness(
   const hasAiMarket =
     frontierRecs.some((r) => Boolean(r.data['countryCode'])) ||
     oppRecs.some((r) => Array.isArray(r.data['recommendedMarkets']) && (r.data['recommendedMarkets'] as unknown[]).length > 0);
-  const hasSelectedMarkets = state.progress.marketReady || hasPortfolioMarkets || hasAiMarket;
+  const hasSelectedMarkets = state.progress.marketReady;
   const missingSteps: string[] = [];
   if (!state.progress.profileReady) missingSteps.push('请先确认企业主营产品与应用场景（说「一键确认企业资料」）');
-  if (!hasSelectedMarkets) missingSteps.push('请先选定至少一个目标出口国家或让 AI 推演推荐市场（说「帮我分析最适合卖到哪些国家」）');
+  if (!hasSelectedMarkets) missingSteps.push('请确认目标市场，AI 推荐尚未授权。');
   if (transport === 'NONE') missingSteps.push('尚未绑定发信企业邮箱（可在「设置 → 发信邮箱」一键配置，绑定前草稿会先暂存待发）');
   return {
     profileReady: state.progress.profileReady,
@@ -537,39 +674,11 @@ export async function checkAutopilotReadiness(
 
 /* ---------- 邮件发送统一门面（Zoho / 通用 SMTP + 附件 + 限流 + 互斥锁） ---------- */
 
-async function loadAttachments(
-  repo: Repository,
-  p: Principal,
-  companyId: string,
-  storage: UploadStorage | undefined,
-  sourceIds?: string[],
-): Promise<MailAttachment[]> {
-  if (!storage || !sourceIds?.length) return [];
-  const sources = await repo.listSources(p, companyId);
-  const out: MailAttachment[] = [];
-  for (const sid of sourceIds.slice(0, 3)) {
-    const src = sources.find((s) => s.id === sid && s.storageKey && s.status === 'READY');
-    if (!src?.storageKey) continue;
-    try {
-      const content = await storage.get(src.storageKey);
-      if (content.byteLength > 10 * 1024 * 1024) continue;
-      out.push({
-        filename: src.title.includes('.') ? src.title : `${src.title}.pdf`,
-        contentType: src.mimeType || 'application/octet-stream',
-        content,
-      });
-    } catch {
-      /* 附件读取失败不阻断正文 */
-    }
-  }
-  return out;
-}
-
 async function resolveMailTransport(repo: Repository, p: Principal, companyId: string): Promise<'ZOHO' | 'SMTP' | 'NONE'> {
   const zoho = await repo.getEmailConnection(p, companyId).catch(() => null);
   if (zoho?.status === 'CONNECTED') return 'ZOHO';
   const smtp = await loadStoredSmtpMailbox(repo, p, companyId);
-  if (smtp?.enabled && smtp.status !== 'DISABLED') return 'SMTP';
+  if (smtp?.enabled && smtp.status === 'READY' && !smtp.circuitOpen) return 'SMTP';
   return 'NONE';
 }
 
@@ -588,15 +697,26 @@ export async function dispatchApprovalDraft(
   const { repository: repo } = deps;
   // BE-06 全租户急停硬阻断：engaged 期间一切外发（含人工批示执行）一律拒绝——
   // 急停语义是「立即停下这台机器」，不留人工旁路；解除须显式 lift 并留审计。
-  const estop = await repo.getTenantEmergencyStop(p).catch(() => null);
-  if (estop) {
-    throw new AppError(
-      423,
-      'EMERGENCY_STOP_ENGAGED',
-      `全租户急停生效中（${estop.engagedAt.slice(0, 16).replace('T', ' ')}${estop.reason ? `：${estop.reason}` : ''}），全部外发已阻断。解除急停后方可恢复。`,
-    );
-  }
+  await assertOutboundAllowed(repo, p);
   const recheck = async () => {
+    await assertOutboundAllowed(repo, p);
+    const currentPolicy = await getAutopilotPolicy(repo, p, companyId);
+    if (automatic) {
+      const subject = await repo.getCustomer(p, item.customerId);
+      if (!subject || !autonomyAllowsAutoSend(currentPolicy, autonomyGateCtx(subject)) || currentPolicy.circuitOpen)
+        throw new AppError(409, 'AUTOMATION_PAUSED', '当前客户或产品已不在自动发送范围，请重新确认。');
+      if (
+        resolveAutonomyLevel(currentPolicy) === 'L3_FULL_AUTO' &&
+        (!currentPolicy.fullAutoAuthorizedAt || !(await evaluateFullAutoReadiness(repo, p, companyId)).eligibleForFullAuto)
+      )
+        throw new AppError(409, 'FULL_AUTO_NOT_READY', '全自动条件已变化，请复核。');
+    }
+    if (
+      resolveAutonomyLevel(currentPolicy) === 'L0_ADVISORY' ||
+      ((automatic || item.status === 'APPROVED') &&
+        (!currentPolicy.enabled || resolveAutonomyLevel(currentPolicy) !== resolveAutonomyLevel(policy)))
+    )
+      throw new AppError(409, 'AUTOMATION_PAUSED', '当前策略已暂停此项发送，请重新核对。');
     const channel = await assertContact(repo, p, { companyId, customerId: item.customerId, channelId: item.channelId }, item.draftKind);
     if (channel.type !== 'EMAIL' || channel.address.trim().toLowerCase() !== item.toEmail.trim().toLowerCase())
       throw new AppError(409, 'RECIPIENT_CHANGED', '收件人已变化，请重新核对草稿');
@@ -607,7 +727,9 @@ export async function dispatchApprovalDraft(
         throw new AppError(409, 'REPLY_CHANGED', '往来已更新，请按客户最新来信重新拟稿');
     }
     if (item.kind === 'OUTREACH_FIRST' || item.kind === 'SEQUENCE_FOLLOWUP') {
-      const current = (await listSequences(repo, p, companyId)).find((s) => s.customerId === item.customerId);
+      const current = (await listSequences(repo, p, companyId)).find(
+        (s) => s.customerId === item.customerId && s.sequenceKey === (item.sequenceKey ?? item.customerId),
+      );
       if (
         item.kind === 'SEQUENCE_FOLLOWUP'
           ? !current ||
@@ -622,7 +744,7 @@ export async function dispatchApprovalDraft(
       const customer = await repo.getCustomer(p, item.customerId);
       if (!customer) throw new AppError(404, 'CUSTOMER_NOT_FOUND', '客户不存在');
       const latest = await salesContext(repo, p, companyId);
-      const decision = decideSales(latest, customer);
+      const decision = sequenceDecision(latest, customer, current);
       assertSalesRecipient(decision, channel.address);
       if (item.salesBasis && item.salesBasis !== salesBasis(latest, customer, decision, channel))
         throw new AppError(409, 'SALES_BASIS_CHANGED', '采购需求、资料或收件人已变化，请按最新依据重拟');
@@ -632,6 +754,27 @@ export async function dispatchApprovalDraft(
       )
         throw new AppError(409, 'SALES_REVIEW_REQUIRED', decision.reason);
       if (item.kind === 'SEQUENCE_FOLLOWUP') {
+        const zone = await businessZone(repo, p, companyId);
+        const day = businessDate(new Date(), zone);
+        const hold = (
+          await followUpPriorities(repo, p, companyId, day, {
+            customers: [customer],
+            sales: latest,
+            sequences: await listSequences(repo, p, companyId),
+          })
+        ).get(item.customerId);
+        if (hold) throw new AppError(409, 'FOLLOWUP_CHANGED', hold);
+        if (
+          (await listApprovalItems(repo, p, companyId)).some(
+            (a) =>
+              a.id !== item.id &&
+              a.customerId === item.customerId &&
+              a.status === 'EXECUTED' &&
+              a.decidedAt &&
+              businessDate(new Date(a.decidedAt), zone) === day,
+          )
+        )
+          throw new AppError(409, 'FOLLOWUP_CHANGED', '今天已联系该客户，请合并事项或稍后跟进。');
         const conv = await repo.getCustomerConversation(p, item.customerId);
         const last = conv && (await latestMessageOf(repo, p, conv.id));
         if (
@@ -677,6 +820,28 @@ export async function dispatchApprovalDraft(
     }
   }
 
+  if (item.attachmentSourceIds?.length) {
+    const current = await attachmentManifest(repo, p, companyId, item.attachmentSourceIds);
+    if (
+      !item.attachmentManifest ||
+      current.some((f, i) => {
+        const a = item.attachmentManifest?.[i];
+        return !a || !f.sha256 || f.id !== a.id || f.version !== a.version || f.title !== a.title || f.sha256 !== a.sha256;
+      })
+    )
+      throw new AppError(409, 'ATTACHMENTS_CHANGED', '附件版本有变化，请重新复核。');
+    if (transport === 'ZOHO') throw new AppError(409, 'ATTACHMENTS_UNSUPPORTED', 'Zoho 纯文本通道无法附带文件，请使用 SMTP。');
+    const conv = await repo.getCustomerConversation(p, item.customerId);
+    const last = conv && (await latestMessageOf(repo, p, conv.id));
+    const matches = catalogMatches(await getPriceCatalog(repo, p, companyId), last?.originalText ?? '');
+    if (
+      !last ||
+      last.id !== item.inboundMessageId ||
+      matches.length !== 1 ||
+      JSON.stringify([...new Set(matches[0]!.attachmentSourceIds)]) !== JSON.stringify(item.attachmentSourceIds)
+    )
+      throw new AppError(409, 'ATTACHMENTS_CHANGED', '产品或附件已变更，请重新复核。');
+  } else if (promisesAttachment(item.previewText)) throw new AppError(409, 'MISSING_ATTACHMENT', '正文提及附件，需补齐或修改正文。');
   if (transport === 'ZOHO' && deps.sendZohoEmail) {
     const zoho = await repo.getEmailConnection(p, companyId);
     if (!zoho) throw new AppError(409, 'ZOHO_NOT_CONNECTED', 'Zoho 邮箱连接已失效');
@@ -720,7 +885,7 @@ export async function dispatchApprovalDraft(
   }
 
   // 走通用 SMTP 发信（支持附件 + 线程头 In-Reply-To/References + List-Unsubscribe + 预热限流 + 熔断保护）
-  const attachments = await loadAttachments(repo, p, companyId, deps.uploadStorage, item.attachmentSourceIds);
+  const attachments = await loadLibraryAttachments(repo, p, companyId, deps.uploadStorage, item.attachmentSourceIds);
   const draft = item.draftKind === 'outreach' ? await repo.getOutreachDraft(p, item.draftId) : await repo.getReplyDraft(p, item.draftId);
   if (!draft) throw new AppError(404, 'DRAFT_NOT_FOUND', '草稿不存在');
   const existingConv = await repo.getCustomerConversation(p, item.customerId);
@@ -846,16 +1011,16 @@ export async function dispatchApprovalDraft(
 /* ---------- 单轮托管核心编排（runAutopilotCycle） ---------- */
 
 const SEQUENCE_STEP_HINTS = [
-  '首封破冰介绍我方核心产品与资质，提出一个低门槛技术或选型问题。',
+  '仅引用已核对且可公开的能力，围绕买家的采购或应用场景提出一个简短问题。',
   '第 2 步价值跟进：简短补充一个典型应用场景或行业交付亮点，询问对方近期是否有评估计划。',
-  '第 3 步规格与样品提议：主动提供产品规格书、证书或寄样测试选项，方便对方内部评估。',
+  '第 3 步询问买家需要何种评估资料。货物可核对规格与试样要求，服务可核对范围、试用或验收要求。不得承诺免费、寄样、证书或附件。',
   '第 4 步礼貌收口：确认当前是否不是采购窗口期，留下联络方式并说明后续不再打扰。',
 ];
 
 const POST_QUOTE_STEP_HINTS = [
-  '报价后第 1 次温和跟进（D+3）：确认是否顺利收到我方正式报价单，询问规格参数、数量或交期是否有需补充确认之处。',
-  '报价后第 2 次推进（D+7）：主动提供免费/有偿寄样测试或 FOB/CIF 多种贸易条款备选方案，协助对方内部审批。',
-  '报价后第 3 次礼貌确认（D+14）：核对项目采购时间表，说明报价有效期临近，如暂缓下单可留存资料供下次项目参考。',
+  '首次跟进先确认是否收到本次报价，询问交付范围或时间要求有无变化。',
+  '第二次跟进询问评审进度及尚缺资料。服务关注验收和里程碑，货物关注选型及交付。不得自行提出免费方案、折扣、贸易条件或样品承诺。',
+  '第三次跟进核实采购窗口和下次联系意愿。不得假设报价将到期或制造紧迫感。',
 ];
 const POST_QUOTE_OFFSETS_DAYS = [4, 7];
 
@@ -920,7 +1085,7 @@ async function runAutopilotCycleInner(
 
   const policy = await getAutopilotPolicy(repo, p, companyId);
   // BE-06 全租户急停：巡检在入口即止步——不产出新动作、不外发、不消耗配额，如实记入战报。
-  const estopAtEntry = await repo.getTenantEmergencyStop(p).catch(() => null);
+  const estopAtEntry = await repo.getTenantEmergencyStop(p);
   if (estopAtEntry) {
     return {
       runId,
@@ -946,7 +1111,19 @@ async function runAutopilotCycleInner(
   // 手动巡检不得按 schema 默认值执行自动入池——12-18 事故链正是「无闸手动巡检 +
   // autoEnrichAndImport 默认 true = 16 家静默入池」。守护轮次不受影响（enabled=true 才会被拉起）。
   // 闸门只约束本地副本，不改写持久化策略；summary 如实注明约束原因。
-  const importGated = !policy.enabled && policy.autoEnrichAndImport;
+  const advisory = resolveAutonomyLevel(policy) === 'L0_ADVISORY';
+  const importGated = (!policy.enabled || advisory) && policy.autoEnrichAndImport;
+  if (advisory) {
+    policy.autoCaptureColdRfq = false;
+    policy.autoRefreshCustomerIntel = false;
+  }
+  if (!policy.enabled && !advisory) policy.autonomyLevel = 'L1_DRAFT_REVIEW';
+  if (
+    policy.autonomyLevel === 'L3_FULL_AUTO' &&
+    (!policy.fullAutoAuthorizedAt || !(await evaluateFullAutoReadiness(repo, p, companyId)).eligibleForFullAuto)
+  ) {
+    policy.autonomyLevel = 'L1_DRAFT_REVIEW';
+  }
   // BE-06 L0 仅建议：分析巡检照跑，待批产出落库被抑制——建议改在战报呈现，永不产生可执行物。
   // 仅拦截 PENDING 新建写入；EXECUTED 等执行结果状态更新不受闸（已批任务的执行回执必须落库）。
   const autonomyLevel = resolveAutonomyLevel(policy);
@@ -960,7 +1137,9 @@ async function runAutopilotCycleInner(
   };
   if (importGated) policy.autoEnrichAndImport = false;
   const gatedImportNote = importGated
-    ? '托管未启用：本轮巡检依闸门约束未执行自动入池与低水位自动补池。如需完整自治能力，请先配置并启用托管。'
+    ? advisory
+      ? '仅建议，本轮不自动入池、不生成草稿、不补发。'
+      : '托管未启用：本轮巡检依闸门约束未执行自动入池与低水位自动补池。如需完整自治能力，请先配置并启用托管。'
     : null;
 
   // 范围约束强制执行（BE-00 事故闭环）：用户在对话中明示的「不要入池」类约束经记忆抽取
@@ -1005,6 +1184,9 @@ async function runAutopilotCycleInner(
   {
     const early = abortIfCancelled();
     if (early) return early;
+  }
+  for (const row of await repo.listWorkspaceRecords(p, companyId, 'ORDER_ACTION_SYNC')) {
+    if (row.data.status === 'PENDING' && !advisory) await syncOrderActions(repo, p, companyId, row.recordKey);
   }
   const inboundBatch: Array<{ customerId: string; conversationId: string; channelId: string; text: string; messageId?: string }> = [];
 
@@ -1080,7 +1262,7 @@ async function runAutopilotCycleInner(
     });
   };
 
-  const seqMap = new Map(sequences0.map((s) => [s.customerId, s]));
+  const seqMap = new Map(sequences0.map((s) => [s.sequenceKey ?? s.customerId, s]));
   const pendingApprovalByCustomer = new Set(existingApprovals0.filter((a) => a.status === 'PENDING').map((a) => a.customerId));
   const handledConvIds = new Set(inboundBatch.map((b) => b.conversationId));
 
@@ -1110,13 +1292,21 @@ async function runAutopilotCycleInner(
 
     const intent = classifyInboundIntent(inbound.text, now);
     summary.classifiedIntents[intent.intent] = (summary.classifiedIntents[intent.intent] ?? 0) + 1;
-    const existingSeq = seqMap.get(customer.id);
+    const active = [...seqMap.values()].filter((s) => s.customerId === customer.id && ['ACTIVE', 'PAUSED'].includes(s.status));
+    const stopAll = intent.intent === 'OPT_OUT' || blocked.has(customer.id);
+    const matching = active.filter((s) => s.channelId === inbound.channelId);
+    const mentioned = matching.filter((s) => s.projectLabel && productMention(inbound.text, s.projectLabel));
+    const ambiguous =
+      matching.length > 1 && mentioned.length !== 1 && !stopAll && intent.intent !== 'HARD_BOUNCE' && intent.intent !== 'OOO_AUTO_REPLY';
+    const affected = stopAll ? active : mentioned.length === 1 && !ambiguous && intent.intent !== 'HARD_BOUNCE' ? mentioned : matching;
+    if (ambiguous) summary.notes.push(customer.legalName + ' · 来信可能涉及多个项目，请确认归属，已暂停该地址相关跟进。');
 
     if (intent.intent === 'HARD_BOUNCE') {
       // 退信回标收件人：DSN 进入我方信箱，被退信的原始收件人即该客户的邮件渠道地址——
       // 逐封明细回标依赖此关联， rolling 窗口才能反映真实退信分布。
       const customerChannels = await repo.listCustomerChannels(p, customer.id).catch(() => []);
-      const bounceChannel = customerChannels.find((c) => c.type === 'EMAIL');
+      const bounceChannel = customerChannels.find((c) => c.type === 'EMAIL' && c.id === inbound.channelId);
+      if (!bounceChannel) summary.notes.push(customer.legalName + ' · 退信未能唯一关联原收件地址，请核实。');
       const bounceRes = await recordUnifiedMailBounce(
         repo,
         p,
@@ -1127,8 +1317,8 @@ async function runAutopilotCycleInner(
         bounceChannel?.address,
         intent.reason,
       );
-      if (existingSeq && ['ACTIVE', 'PAUSED'].includes(existingSeq.status)) {
-        await retireFollowups(repo, p, companyId, customer.id);
+      for (const existingSeq of affected) {
+        await retireFollowups(repo, p, companyId, customer.id, existingSeq.sequenceKey);
         const stoppedSeq: OutreachSequenceRecord = {
           ...existingSeq,
           status: 'STOPPED_BOUNCE',
@@ -1138,29 +1328,30 @@ async function runAutopilotCycleInner(
           revision: existingSeq.revision + 1,
         };
         await saveSequence(repo, p, companyId, stoppedSeq);
-        seqMap.set(customer.id, stoppedSeq);
+        seqMap.set(existingSeq.sequenceKey ?? customer.id, stoppedSeq);
       }
       await repo.updateConversation(p, inbound.conversationId, { state: 'NURTURING', followUpAt: null }).catch(() => undefined);
       await markTriaged(inbound.conversationId, resolvedMsgId, 'HARD_BOUNCE');
       if (bounceRes.tripped && bounceRes.reason) {
         summary.redlineAlerts++;
         summary.notes.push(bounceRes.reason);
-        await notifyCircuitBreakAlert({
-          repo,
-          env: deps.env,
-          principal: p,
-          companyId,
-          reason: bounceRes.reason,
-          fetchFn: deps.fetchFn,
-          smtpTransport: deps.smtpTransport,
-        });
+        if (!advisory)
+          await notifyCircuitBreakAlert({
+            repo,
+            env: deps.env,
+            principal: p,
+            companyId,
+            reason: bounceRes.reason,
+            fetchFn: deps.fetchFn,
+            smtpTransport: deps.smtpTransport,
+          });
       }
       continue;
     }
 
     if (intent.intent === 'OPT_OUT' || blocked.has(customer.id)) {
-      if (existingSeq && ['ACTIVE', 'PAUSED'].includes(existingSeq.status)) {
-        await retireFollowups(repo, p, companyId, customer.id);
+      for (const existingSeq of affected) {
+        await retireFollowups(repo, p, companyId, customer.id, existingSeq.sequenceKey);
         const stoppedSeq: OutreachSequenceRecord = {
           ...existingSeq,
           status: 'STOPPED_OPTOUT',
@@ -1170,7 +1361,7 @@ async function runAutopilotCycleInner(
           revision: existingSeq.revision + 1,
         };
         await saveSequence(repo, p, companyId, stoppedSeq);
-        seqMap.set(customer.id, stoppedSeq);
+        seqMap.set(existingSeq.sequenceKey ?? customer.id, stoppedSeq);
       }
       if (intent.intent === 'OPT_OUT' && !blocked.has(customer.id)) {
         try {
@@ -1194,8 +1385,8 @@ async function runAutopilotCycleInner(
       const resumeAt = intent.returnDate
         ? new Date(Date.parse(intent.returnDate + 'T09:00:00Z') + 86_400_000).toISOString()
         : new Date(now.getTime() + 7 * 86_400_000).toISOString();
-      if (existingSeq?.status === 'ACTIVE' || (existingSeq?.status === 'PAUSED' && existingSeq.pauseKind === 'ABSENCE')) {
-        await retireFollowups(repo, p, companyId, customer.id);
+      for (const existingSeq of affected.filter((s) => s.status === 'ACTIVE' || s.pauseKind === 'ABSENCE')) {
+        await retireFollowups(repo, p, companyId, customer.id, existingSeq.sequenceKey);
         const pausedSeq: OutreachSequenceRecord = {
           ...existingSeq,
           status: 'PAUSED',
@@ -1207,7 +1398,7 @@ async function runAutopilotCycleInner(
           revision: existingSeq.revision + 1,
         };
         await saveSequence(repo, p, companyId, pausedSeq);
-        seqMap.set(customer.id, pausedSeq);
+        seqMap.set(existingSeq.sequenceKey ?? customer.id, pausedSeq);
       }
       // 离开 NEEDS_REPLY 转为 NURTURING，避免休假回复阻断到期后的自动恢复跟进
       await repo.updateConversation(p, inbound.conversationId, { state: 'NURTURING', followUpAt: resumeAt }).catch(() => undefined);
@@ -1253,19 +1444,20 @@ async function runAutopilotCycleInner(
     }
 
     // 对真实有效回复中止外联序列
-    if (existingSeq && ['ACTIVE', 'PAUSED'].includes(existingSeq.status)) {
-      await retireFollowups(repo, p, companyId, customer.id);
+    for (const existingSeq of affected) {
+      await retireFollowups(repo, p, companyId, customer.id, existingSeq.sequenceKey);
       if (!existingApprovals0.some((a) => a.customerId === customer.id && a.status === 'PENDING' && a.kind !== 'SEQUENCE_FOLLOWUP'))
         pendingApprovalByCustomer.delete(customer.id);
       const repliedSeq: OutreachSequenceRecord = {
         ...existingSeq,
-        status: 'STOPPED_REPLY',
+        status: ambiguous ? 'PAUSED' : 'STOPPED_REPLY',
+        ...(ambiguous ? { pauseKind: 'MANUAL' as const, pausedReason: '请确认来信对应的采购项目' } : {}),
         lastIntent: intent.intent,
         updatedAt: nowIso,
         revision: existingSeq.revision + 1,
       };
       await saveSequence(repo, p, companyId, repliedSeq);
-      seqMap.set(customer.id, repliedSeq);
+      seqMap.set(existingSeq.sequenceKey ?? customer.id, repliedSeq);
     }
 
     const currentInbound = await latestMessageOf(repo, p, inbound.conversationId);
@@ -1317,9 +1509,16 @@ async function runAutopilotCycleInner(
       await repo.updateConversation(p, inbound.conversationId, { followUpAt: feedback.dueAt });
       summary.notes.push(customer.legalName + ' · ' + feedback.next);
     }
+    if (advisory) {
+      l0Suppressed++;
+      summary.notes.push(customer.legalName + ' · ' + intent.reason + '，可切换到草稿待审后处理。');
+      continue;
+    }
     const isRfq = feedback?.quote === true || intent.intent === 'RFQ_INQUIRY';
     const inboundAiCtx = await buildOutreachReplyAiContext(repo, p, companyId, customer.id).catch(() => null);
-    const prefill = isRfq ? prefillQuoteFromRfq(catalog, inbound.text, customer.id, today, intent.rfq, inboundAiCtx?.quoteOverrides) : null;
+    const prefill = isRfq
+      ? prefillQuoteFromRfq(catalog, currentInbound.originalText, customer.id, today, intent.rfq, inboundAiCtx?.quoteOverrides)
+      : null;
 
     if (pendingApprovalByCustomer.has(customer.id) || !profile || !publicClaimsAll.length) continue;
     const channels = await repo.listCustomerChannels(p, customer.id);
@@ -1328,6 +1527,9 @@ async function runAutopilotCycleInner(
     const needsVerification = customer.status === 'VERIFYING' || !['VERIFIED', 'OPERATOR_CONFIRMED'].includes(channel.verificationStatus);
     // 全自动模式下常规要资料回复若恰逢买家非工作时段，暂缓至当地工作时段再自动外发，绝不降级成人工审批
     const isFullAutoRoutine =
+      !ambiguous &&
+      !ROLE_EMAIL_RE.test(channel.address) &&
+      channel.verificationStatus === 'VERIFIED' &&
       !needsVerification &&
       !feedback &&
       !!inboundAiCtx &&
@@ -1413,8 +1615,7 @@ async function runAutopilotCycleInner(
           occurredAt: m.occurredAt,
         })),
       });
-      const validIds = new Set(scopedClaims.map((c) => c.id));
-      const evidenceIds = (generated.evidenceClaimIds ?? []).filter((cid) => validIds.has(cid));
+      const evidenceIds = draftEvidenceIds(generated.evidenceClaimIds, scopedClaims);
       replyDraft = await repo.createReplyDraft(p, {
         origin: 'AUTO',
         companyId,
@@ -1441,11 +1642,21 @@ async function runAutopilotCycleInner(
       });
     }
 
-    const attachmentIds =
-      intent.intent === 'CATALOG_INQUIRY' || isRfq ? [...new Set(catalog.flatMap((c) => c.attachmentSourceIds ?? []))].slice(0, 3) : [];
-
+    const requested = intent.intent === 'CATALOG_INQUIRY' || isRfq;
+    const matches = requested ? catalogMatches(catalog, currentInbound.originalText) : [];
+    const selected = matches.length === 1 ? matches[0] : undefined;
+    const attachmentIds = [...new Set(selected?.attachmentSourceIds ?? [])];
+    const gap = isRfq && !prefill ? quoteGap(catalog, currentInbound.originalText, intent.rfq) : '';
+    const missingFile = !attachmentIds.length && promisesAttachment(replyDraft.localizedText);
+    const manifest = await attachmentManifest(repo, p, companyId, attachmentIds);
+    const attachmentNotice = attachmentIds.length
+      ? manifest.map((file) => file.title + ' v' + file.version).join('、') + '，请逐份确认对外授权、版本及语言。'
+      : requested && !selected
+        ? '请先确认具体产品，未附文件。'
+        : '';
+    const reviewFiles = !!attachmentNotice || missingFile;
     const approvalKind: AutopilotApprovalKind = isRfq ? 'RFQ_RESPONSE' : 'ROUTINE_REPLY';
-    const riskTier: AutopilotRiskTier = isRfq || needsVerification || feedback ? 'L3_REDLINE' : 'L2_BATCH';
+    const riskTier: AutopilotRiskTier = reviewFiles || ambiguous || isRfq || needsVerification || feedback ? 'L3_REDLINE' : 'L2_BATCH';
     const itemId = createHash('sha256').update(`reply:${replyDraft.id}`).digest('hex').slice(0, 32);
 
     const approvalItem: AutopilotApprovalItem = {
@@ -1465,20 +1676,24 @@ async function runAutopilotCycleInner(
       subject: replyDraft.subject || `Re: ${company.displayName}`,
       previewText: replyDraft.localizedText,
       chineseSummary:
+        gap +
+        attachmentNotice +
+        (missingFile ? '正文提及附件，需补齐或修改正文。' : '') +
         (feedback ? feedback.next + '。' : '') +
         (needsVerification ? '请先核实客户及来信地址，禁止直接外发。' : '') +
         `${intent.reason}｜${replyDraft.chineseText.slice(0, 140)}`,
-      ...(attachmentIds.length ? { attachmentSourceIds: attachmentIds } : {}),
+      ...(attachmentIds.length ? { attachmentSourceIds: attachmentIds, attachmentManifest: manifest } : {}),
       ...(prefill ? { prefillQuote: prefill as unknown as AutopilotApprovalItem['prefillQuote'] } : {}),
       createdAt: nowIso,
       revision: 1,
     };
 
-    const canAutoReply = isFullAutoRoutine && (!policy.respectBuyerWorkHours || isBuyerWorkHours(customer.countryCode, now));
+    const canAutoReply =
+      !reviewFiles && isFullAutoRoutine && (!policy.respectBuyerWorkHours || isBuyerWorkHours(customer.countryCode, now));
 
     if (canAutoReply) {
       try {
-        const res = await dispatchApprovalDraft(deps, p, companyId, approvalItem, policy);
+        const res = await dispatchApprovalDraft(deps, p, companyId, approvalItem, policy, true);
         if (res.sent) {
           approvalItem.status = 'EXECUTED';
           approvalItem.decidedAt = nowIso;
@@ -1534,7 +1749,7 @@ async function runAutopilotCycleInner(
     const early = abortIfCancelled();
     if (early) return early;
   }
-  if (policy.autoEnrichAndImport && policy.dailyEnrichCap > 0) {
+  if (policy.autoEnrichAndImport) {
     const hasCommercialEnricher = Boolean(deps.enrichmentClient || deps.env.APOLLO_API_KEY || deps.env.HUNTER_API_KEY);
     const enricher = hasCommercialEnricher ? (deps.enrichmentClient ?? createEnrichmentClient(deps.env, deps.fetchFn)) : null;
     const allCompletedJobs = (await repo.listCompanyDiscoveryJobs(p, companyId)).filter(
@@ -1542,6 +1757,7 @@ async function runAutopilotCycleInner(
     );
     const jobs = allCompletedJobs.slice(0, 12);
     const existingLeadIds = new Set(customers0.map((c) => c.sourceLeadId).filter(Boolean));
+    const researchLimit = Math.max(20, policy.dailyEnrichCap);
     let enrichUsed = 0;
     const coverage = await researchState(repo, p, companyId);
     let remainingUncollectedLeads = 0;
@@ -1549,10 +1765,10 @@ async function runAutopilotCycleInner(
     const allowFreeWebProbe = deps.env.NODE_ENV !== 'test' || Boolean(deps.dnsResolver || deps.deepseekWebTools);
 
     for (const job of jobs) {
-      if (enrichUsed >= policy.dailyEnrichCap) break;
+      if (enrichUsed >= researchLimit) break;
       const leads = await repo.listDiscoveryLeads(p, job.id);
       for (const lead of leads) {
-        if (enrichUsed >= policy.dailyEnrichCap) break;
+        if (enrichUsed >= researchLimit) break;
         if (coverage.blockedCountries.includes(lead.countryCode)) continue;
         if (existingLeadIds.has(lead.id) || lead.status === 'REJECTED') continue;
         const identityStatus = String((lead.profile['sourceQuality'] as Record<string, unknown> | undefined)?.['identity'] ?? '');
@@ -1580,13 +1796,13 @@ async function runAutopilotCycleInner(
         let bestRole = verifiedLeadContact?.jobTitle ?? (verifiedLeadContact && !verifiedPersonal ? '企业公共邮箱' : '职位待核实');
         let bestSource = '公开采购线索';
         let bestSourceUrl: string | null = null;
-        let verifiedEmail = Boolean(bestEmail);
+        let verifiedEmail = verifiedLeadContact?.verificationStatus === 'VERIFIED';
         let isRoleEmail = Boolean(bestEmail && ROLE_EMAIL_RE.test(bestEmail));
 
         if (!bestEmail && lead.domain && !lead.domain.endsWith('.invalid')) {
-          if (enricher) {
-            enrichUsed++;
-            const enriched = await enricher.enrichDomain(lead.domain, lead.legalName);
+          if (enricher && policy.dailyEnrichCap > 0) {
+            const { items: enriched, note } = await paidLookup(repo, p, companyId, enricher, lead.domain, lead.legalName);
+            if (!summary.notes.includes(note)) summary.notes.push(note);
             const chosen = enriched.find((item) => item.verified && (!item.isRoleEmail || policy.allowRoleEmailFallback)) ?? enriched[0];
             if (chosen && (!chosen.isRoleEmail || policy.allowRoleEmailFallback)) {
               summary.autoEnriched++;
@@ -1595,10 +1811,11 @@ async function runAutopilotCycleInner(
               bestRole = chosen.jobTitle || (chosen.isRoleEmail ? '企业公共邮箱' : '职位待核实');
               bestSource = chosen.source;
               bestSourceUrl = chosen.sourceUrl ?? null;
-              verifiedEmail = chosen.verified;
+              verifiedEmail = chosen.verified && chosen.source !== 'PUBLIC';
               isRoleEmail = Boolean(chosen.isRoleEmail || ROLE_EMAIL_RE.test(chosen.email));
             }
-          } else if (allowFreeWebProbe) {
+          }
+          if (!bestEmail && allowFreeWebProbe) {
             // 无 Apollo/Hunter 密钥时自动走免费一手官网公开邮箱探测，不再空跳过！
             enrichUsed++;
             try {
@@ -1680,7 +1897,11 @@ async function runAutopilotCycleInner(
               scope: contactId && !isRoleEmail ? 'CONTACT' : 'COMPANY',
               address: bestEmail,
               displayName: bestRole ? `${bestName}（${bestRole}）` : bestName,
-              verificationStatus: verifiedEmail ? 'VERIFIED' : 'UNVERIFIED',
+              verificationStatus: verifiedEmail
+                ? 'VERIFIED'
+                : verifiedLeadContact?.verificationStatus === 'OPERATOR_CONFIRMED'
+                  ? 'OPERATOR_CONFIRMED'
+                  : 'UNVERIFIED',
               sourceUrl: bestSourceUrl,
             });
             const tasks = await repo.listCustomerTasks(p, importedCustomer.id);
@@ -1741,7 +1962,7 @@ async function runAutopilotCycleInner(
     }
 
     // ========== 阶段 2.1：打通全新 AI 需求勘探池（PROSPECT_POOL / DISCOVERY_FRONTIER）与全球目标市场组合 ==========
-    if (enrichUsed < policy.dailyEnrichCap) {
+    if (enrichUsed < researchLimit) {
       const [frontiers, marketPortfolio] = await Promise.all([
         listCompanyDiscoveryFrontiers(repo, p, companyId).catch(() => []),
         getGlobalMarketPortfolio(repo, p, companyId).catch(() => null),
@@ -1784,6 +2005,7 @@ async function runAutopilotCycleInner(
             status: string;
             matchScore: number;
             aiVerdict?: string;
+            aiQualificationStage?: string;
             domain?: string;
             discoveredEmails?: string[];
           }>) ?? [];
@@ -1792,6 +2014,7 @@ async function runAutopilotCycleInner(
             (item) =>
               (item.status === 'NEW' || (item.status === 'ENRICHED' && Boolean(item.discoveredEmails?.length))) &&
               item.matchScore >= 65 &&
+              (item.aiQualificationStage === 'SNIPPET_AI' || item.aiQualificationStage === 'WEBSITE_DEEP_AI') &&
               item.aiVerdict !== 'COMPETITOR' &&
               item.aiVerdict !== 'UPSTREAM_SUPPLIER' &&
               item.aiVerdict !== 'IRRELEVANT' &&
@@ -1803,12 +2026,12 @@ async function runAutopilotCycleInner(
             return q.ok;
           })
           .sort((a, b) => b.matchScore - a.matchScore);
-        if (enrichUsed >= policy.dailyEnrichCap) {
+        if (enrichUsed >= researchLimit) {
           frontierPendingCount += candidates.length;
           continue;
         }
         for (let idx = 0; idx < candidates.length; idx++) {
-          if (enrichUsed >= policy.dailyEnrichCap) {
+          if (enrichUsed >= researchLimit) {
             frontierPendingCount += candidates.length - idx;
             break;
           }
@@ -1848,13 +2071,7 @@ async function runAutopilotCycleInner(
       // 低水位自动补池：当待核验高潜候选 <= 2 家时，按「全球目标市场组合（优先级 + 排除名单 + 全球自动滚动拓展开关）」自动推进非重复 3D 勘探（每天最多 2 轮），并即时核验入池
       // 低水位补池本质是「自动补全+自动入池」的连续动作，必须与主入池闸同开同关——
       // 否则 enabled 闸/autoEnrichAndImport 关闭时仍能经此路径静默入池（BE-00 旁路）。
-      if (
-        remainingUncollectedLeads <= 2 &&
-        policy.autoEnrichAndImport &&
-        policy.dailyEnrichCap > 0 &&
-        allowFreeWebProbe &&
-        (deps.deepseekWebTools || deps.fetchFn)
-      ) {
+      if (remainingUncollectedLeads <= 2 && policy.autoEnrichAndImport && allowFreeWebProbe && (deps.deepseekWebTools || deps.fetchFn)) {
         const autoFrontierKey = `${AUTO_DISCOVERY_PREFIX}frontier`;
         const prevAuto = await repo.listWorkspaceRecords(p, companyId, POLICY_KIND, autoFrontierKey).catch(() => []);
         const prevData = prevAuto[0]?.data ?? {};
@@ -1885,6 +2102,7 @@ async function runAutopilotCycleInner(
                 .filter(
                   (item) =>
                     item.matchScore >= 65 &&
+                    (item.aiQualificationStage === 'SNIPPET_AI' || item.aiQualificationStage === 'WEBSITE_DEEP_AI') &&
                     item.aiVerdict !== 'COMPETITOR' &&
                     item.aiVerdict !== 'UPSTREAM_SUPPLIER' &&
                     item.aiVerdict !== 'IRRELEVANT' &&
@@ -1898,7 +2116,7 @@ async function runAutopilotCycleInner(
                 .sort((a, b) => b.matchScore - a.matchScore)
                 .slice(0, 2);
               for (const fresh of freshCandidates) {
-                if (enrichUsed >= policy.dailyEnrichCap) break;
+                if (enrichUsed >= researchLimit) break;
                 let current = fresh;
                 if (!current.discoveredEmails?.length) {
                   enrichUsed++;
@@ -2041,7 +2259,7 @@ async function runAutopilotCycleInner(
   // ========== 阶段 2.5：自动补发“先前已批示通过（APPROVED）、等待绑定邮箱”的邮件队列 ==========
   let batchSentCount = 0;
   const activeTransport = await resolveMailTransport(repo, p, companyId);
-  if (activeTransport !== 'NONE') {
+  if (policy.enabled && !advisory && activeTransport !== 'NONE') {
     const maxStepsForBacklog = 1 + policy.sequenceOffsetsDays.length;
     const approvedBacklog = (await listApprovalItems(repo, p, companyId)).filter((a) => a.status === 'APPROVED');
     for (const approvedItem of approvedBacklog) {
@@ -2059,7 +2277,7 @@ async function runAutopilotCycleInner(
           });
           summary.autoSent++;
           if (approvedItem.sequenceStep) {
-            const prevSeq = seqMap.get(approvedItem.customerId);
+            const prevSeq = seqMap.get(approvedItem.sequenceKey ?? approvedItem.customerId);
             const isPostQuote = prevSeq?.stage === 'POST_QUOTE';
             const offsets = isPostQuote ? POST_QUOTE_OFFSETS_DAYS : policy.sequenceOffsetsDays;
             const totalSteps = isPostQuote ? 3 : maxStepsForBacklog;
@@ -2072,7 +2290,13 @@ async function runAutopilotCycleInner(
               channelId: approvedItem.channelId,
               status: approvedItem.sequenceStep >= totalSteps ? 'COMPLETED' : 'ACTIVE',
               ...(isPostQuote
-                ? { stage: 'POST_QUOTE' as const, ...(prevSeq?.quoteVersionId ? { quoteVersionId: prevSeq.quoteVersionId } : {}) }
+                ? {
+                    sequenceKey: prevSeq?.sequenceKey,
+                    opportunityId: prevSeq?.opportunityId,
+                    projectLabel: prevSeq?.projectLabel,
+                    stage: 'POST_QUOTE' as const,
+                    ...(prevSeq?.quoteVersionId ? { quoteVersionId: prevSeq.quoteVersionId } : {}),
+                  }
                 : {}),
               currentStep: approvedItem.sequenceStep,
               maxSteps: totalSteps,
@@ -2082,7 +2306,7 @@ async function runAutopilotCycleInner(
               revision: (prevSeq?.revision ?? 0) + 1,
             };
             await saveSequence(repo, p, companyId, nextSeq);
-            seqMap.set(approvedItem.customerId, nextSeq);
+            seqMap.set(approvedItem.sequenceKey ?? approvedItem.customerId, nextSeq);
             summary.sequencesAdvanced++;
           }
         }
@@ -2112,10 +2336,36 @@ async function runAutopilotCycleInner(
   if (policy.autoFollowUpSequence && profile && publicClaimsAll.length > 0) {
     const sales = await salesContext(repo, p, companyId);
     const freshCustomers = await repo.listCustomers(p, companyId);
+    const zone = await businessZone(repo, p, companyId);
+    const holds = await followUpPriorities(repo, p, companyId, today, {
+      customers: freshCustomers,
+      sales,
+      sequences: await listSequences(repo, p, companyId),
+    });
+    const sentToday = new Set(
+      existingApprovals0
+        .filter((a) => a.status === 'EXECUTED' && a.decidedAt && businessDate(new Date(a.decidedAt), zone) === today)
+        .map((a) => a.customerId),
+    );
+
     const freshConvs = await repo.listConversations(p, companyId);
     const convByCustomer = new Map(freshConvs.map((c) => [c.customerId, c]));
     const openDrafts = await repo.openDrafts(p, companyId);
-    const openDraftCustomers = new Set(openDrafts.map((d) => d.customerId));
+    const openDraftCustomers = new Set<string>();
+    const owned = new Set((await listApprovalItems(repo, p, companyId)).map((a) => a.draftId));
+    for (const d of openDrafts) {
+      if (!advisory && d.status === 'DRAFT' && !owned.has(d.id)) {
+        const original = d.kind === 'outreach' ? await repo.getOutreachDraft(p, d.id) : await repo.getReplyDraft(p, d.id);
+        if (original?.origin === 'AUTO') {
+          // Retain the prior text as a superseded version. Never release an orphan.
+          if (d.kind === 'outreach') await repo.transitionOutreachDraft(p, d.id, 'DRAFT', 'SUPERSEDED');
+          else await repo.transitionReplyDraft(p, d.id, 'DRAFT', 'SUPERSEDED');
+          summary.notes.push('已归档未关联批示的历史自动草稿，按最新资料重新评估。');
+          continue;
+        }
+      }
+      openDraftCustomers.add(d.customerId);
+    }
     const maxSteps = 1 + policy.sequenceOffsetsDays.length;
 
     let stepBudget = 10;
@@ -2135,9 +2385,22 @@ async function runAutopilotCycleInner(
       if (conv?.state === 'NEEDS_REPLY' || (conv?.followUpAt && Date.parse(conv.followUpAt) > now.getTime())) continue;
       if (customer.status === 'NURTURING' && customer.nextActionAt && Date.parse(customer.nextActionAt) > now.getTime()) continue;
 
+      if (advisory) {
+        if (['ACTIVE', 'READY_FOR_OUTREACH'].includes(customer.status)) l0Suppressed++;
+        continue;
+      }
       const channels = await repo.listCustomerChannels(p, customer.id);
-      const existingSeq = seqMap.get(customer.id);
-      const decision = decideSales(sales, customer);
+      const customerSequences = [...seqMap.values()].filter((s) => s.customerId === customer.id);
+      const due = customerSequences.filter((s) => sequenceDue(s, now)).sort((a, b) => a.nextStepAt!.localeCompare(b.nextStepAt!));
+      const existingSeq =
+        due.find((seq) => !['HOLD', 'NURTURE'].includes(sequenceDecision(sales, customer, seq).route)) ?? due[0] ?? customerSequences[0];
+      if (existingSeq && holds.has(customer.id)) {
+        summary.notes.push(customer.legalName + ' · ' + holds.get(customer.id));
+        continue;
+      }
+      const contactedToday = sentToday.has(customer.id);
+
+      const decision = sequenceDecision(sales, customer, existingSeq);
       if (decision.route === 'HOLD' || decision.route === 'NURTURE') {
         if (summary.notes.length < 40) summary.notes.push(customer.legalName + ' · ' + decision.reason);
         continue;
@@ -2186,13 +2449,13 @@ async function runAutopilotCycleInner(
             revision: existingSeq.revision + 1,
           };
           await saveSequence(repo, p, companyId, deferredSeq);
-          seqMap.set(customer.id, deferredSeq);
+          seqMap.set(existingSeq.sequenceKey ?? customer.id, deferredSeq);
         }
         summary.notes.push(`${customer.legalName}：当前非买家当地工作时段，已顺延至 ${slot.slice(0, 16).replace('T', ' ')} UTC 自动发出`);
         continue;
       }
 
-      const scopedClaims = claimsForCustomer(allClaims, customer).filter((c) => !c.sensitive);
+      const scopedClaims = claimsForCustomer(allClaims, customer, decision.product).filter((c) => !c.sensitive);
       if (!scopedClaims.length) continue;
 
       // 发信前及时保鲜：若客户权威情报从未核验或已超期，在起草前先快检一次，避免用旧信息或发给注销/无 MX 客户
@@ -2217,7 +2480,7 @@ async function runAutopilotCycleInner(
         }
       }
 
-      const seqAiCtx = await buildOutreachReplyAiContext(repo, p, companyId, customer.id).catch(() => null);
+      const seqAiCtx = await buildOutreachReplyAiContext(repo, p, companyId, customer.id, decision.product).catch(() => null);
       if (seqAiCtx?.blockAutoOutreach) {
         continue;
       }
@@ -2228,7 +2491,8 @@ async function runAutopilotCycleInner(
       const targetLanguage = seqAiCtx?.overrideLanguage ?? inferOutreachLanguage(customer.countryCode);
       const isRoleAddress = ROLE_EMAIL_RE.test(emailChannel.address) || (customer.tags ?? []).includes('角色邮箱');
       const baseHint = isPostQuote
-        ? POST_QUOTE_STEP_HINTS[Math.min(nextStep - 1, POST_QUOTE_STEP_HINTS.length - 1)]!
+        ? (existingSeq?.projectLabel ? '本次仅跟进「' + existingSeq.projectLabel + '」。' : '') +
+          POST_QUOTE_STEP_HINTS[Math.min(nextStep - 1, POST_QUOTE_STEP_HINTS.length - 1)]!
         : SEQUENCE_STEP_HINTS[Math.min(nextStep - 1, SEQUENCE_STEP_HINTS.length - 1)]!;
       const salesHint = salesDraftHint(decision);
       const stepHint =
@@ -2289,7 +2553,7 @@ async function runAutopilotCycleInner(
           localizedText: generated.localizedText,
           rationale: generated.rationale ?? [stepHint],
           warnings: generated.warnings ?? [],
-          evidenceClaimIds: scopedClaims.slice(0, 6).map((c) => c.id),
+          evidenceClaimIds: draftEvidenceIds(generated.evidenceClaimIds, scopedClaims),
           modelProvider: generated.provider,
           modelName: generated.model,
           modelMode: generated.mode,
@@ -2312,14 +2576,23 @@ async function runAutopilotCycleInner(
           channel: { id: emailChannel.id, type: 'EMAIL', address: emailChannel.address },
           targetLanguage,
           messages: [
-            ...messages.slice(-6).map((m) => ({
-              id: m.id,
-              direction: m.direction,
-              channelType: m.channelType,
-              originalText: m.originalText,
-              chineseText: m.chineseText,
-              occurredAt: m.occurredAt,
-            })),
+            ...messages
+              .filter(
+                (m) =>
+                  m.channelId === emailChannel.id &&
+                  (!isPostQuote ||
+                    customerSequences.filter((s) => s.stage === 'POST_QUOTE').length < 2 ||
+                    (existingSeq?.projectLabel && productMention(m.originalText, existingSeq.projectLabel))),
+              )
+              .slice(-6)
+              .map((m) => ({
+                id: m.id,
+                direction: m.direction,
+                channelType: m.channelType,
+                originalText: m.originalText,
+                chineseText: m.chineseText,
+                occurredAt: m.occurredAt,
+              })),
             {
               direction: 'OUTBOUND',
               originalText: `[${isPostQuote ? 'Post-Quote Follow-up' : 'Follow-up Stage'} ${nextStep}/${seqMaxSteps}] ${stepHint}`,
@@ -2328,8 +2601,7 @@ async function runAutopilotCycleInner(
             },
           ],
         });
-        const validIds = new Set(scopedClaims.map((c) => c.id));
-        const evidenceIds = (generated.evidenceClaimIds ?? []).filter((cid) => validIds.has(cid));
+        const evidenceIds = draftEvidenceIds(generated.evidenceClaimIds, scopedClaims);
         const created = await repo.createReplyDraft(p, {
           origin: 'AUTO',
           companyId,
@@ -2370,7 +2642,7 @@ async function runAutopilotCycleInner(
         companyId,
         kind,
         salesBasis: salesBasis(sales, customer, decision, emailChannel),
-        ...(existingSeq ? { sequenceRevision: existingSeq.revision } : {}),
+        ...(existingSeq ? { sequenceRevision: existingSeq.revision, sequenceKey: existingSeq.sequenceKey } : {}),
         riskTier: requiresReview || seqAiCtx?.forceApprovalMode ? 'L3_REDLINE' : 'L2_BATCH',
         status: 'PENDING',
         customerId: customer.id,
@@ -2397,8 +2669,9 @@ async function runAutopilotCycleInner(
       // 跟进序列与询盘回复不在此闸——客户关系已建立，重复套用勘探期评分反而会误拦在途跟进。
       const gateCtx = autonomyGateCtx(customer);
       const firstTouchScoreBlocked =
-        kind === 'OUTREACH_FIRST' && (gateCtx.matchScore === null || gateCtx.matchScore < AUTO_RELEASE_MATCH_SCORE);
+        kind === 'OUTREACH_FIRST' && (!gateCtx.aiReviewed || gateCtx.matchScore === null || gateCtx.matchScore < AUTO_RELEASE_MATCH_SCORE);
       const canAutoSend =
+        !contactedToday &&
         !requiresReview &&
         !!seqAiCtx &&
         !firstTouchScoreBlocked &&
@@ -2427,7 +2700,13 @@ async function runAutopilotCycleInner(
               channelId: emailChannel.id,
               status: nextStep >= seqMaxSteps ? 'COMPLETED' : 'ACTIVE',
               ...(isPostQuote
-                ? { stage: 'POST_QUOTE' as const, ...(existingSeq?.quoteVersionId ? { quoteVersionId: existingSeq.quoteVersionId } : {}) }
+                ? {
+                    sequenceKey: existingSeq?.sequenceKey,
+                    opportunityId: existingSeq?.opportunityId,
+                    projectLabel: existingSeq?.projectLabel,
+                    stage: 'POST_QUOTE' as const,
+                    ...(existingSeq?.quoteVersionId ? { quoteVersionId: existingSeq.quoteVersionId } : {}),
+                  }
                 : {}),
               currentStep: nextStep,
               maxSteps: seqMaxSteps,
@@ -2457,6 +2736,12 @@ async function runAutopilotCycleInner(
       `入池质量闸拦截 ${qualitySkipped.length} 家 AI 提取噪声（域名字符串/品类描述短语），未予入池：${qualitySkipped.slice(0, 5).join('、')}${qualitySkipped.length > 5 ? ' 等' : ''}。`,
     );
   }
+  if (l0Suppressed > 0) {
+    summary.notes.push(
+      `L0 仅建议模式：本轮巡检分析中识别出 ${l0Suppressed} 项可执行建议，已按级别约束不落草稿与审批项。如需 AI 产出草稿供批示，请将自治级别调整为 L1 草稿待审。`,
+    );
+  }
+
   await mergeDailyStats(repo, p, companyId, today, summary);
   await repo.updateWorkspaceRecord(p, companyId, POLICY_KIND, LAST_CYCLE_KEY, summary as unknown as Record<string, unknown>);
   await repo.appendAudit(p, {
@@ -2499,12 +2784,6 @@ async function runAutopilotCycleInner(
     }
   }
 
-  if (l0Suppressed > 0) {
-    summary.notes.push(
-      `L0 仅建议模式：本轮巡检分析中识别出 ${l0Suppressed} 项可执行建议，已按级别约束不落草稿与审批项。如需 AI 产出草稿供批示，请将自治级别调整为 L1 草稿待审。`,
-    );
-  }
-
   return summary;
 }
 
@@ -2527,7 +2806,7 @@ export async function decideAutopilotApprovals(
   const policy = await getAutopilotPolicy(repo, p, companyId);
   const all = await listApprovalItems(repo, p, companyId);
   const seqs = await listSequences(repo, p, companyId);
-  const seqMap = new Map(seqs.map((s) => [s.customerId, s]));
+  const seqMap = new Map(seqs.map((s) => [s.sequenceKey ?? s.customerId, s]));
   const byId = new Map(all.map((item) => [item.id, item]));
   if (input.decision === 'APPROVE' && new Set(input.ids).size > 1 && input.ids.some((id) => byId.get(id)?.riskTier === 'L3_REDLINE'))
     throw new AppError(409, 'INDIVIDUAL_APPROVAL_REQUIRED', '询价或待核实邮件需要逐封审核，不能批量放行');
@@ -2595,7 +2874,7 @@ export async function decideAutopilotApprovals(
       if (dispatch.sent) {
         executed++;
         if (item.sequenceStep) {
-          const prevSeq = seqMap.get(item.customerId);
+          const prevSeq = seqMap.get(item.sequenceKey ?? item.customerId);
           const isPostQuote = prevSeq?.stage === 'POST_QUOTE';
           const offsets = isPostQuote ? POST_QUOTE_OFFSETS_DAYS : policy.sequenceOffsetsDays;
           const totalSteps = isPostQuote ? 3 : maxSteps;
@@ -2608,7 +2887,13 @@ export async function decideAutopilotApprovals(
             channelId: item.channelId,
             status: item.sequenceStep >= totalSteps ? 'COMPLETED' : 'ACTIVE',
             ...(isPostQuote
-              ? { stage: 'POST_QUOTE' as const, ...(prevSeq?.quoteVersionId ? { quoteVersionId: prevSeq.quoteVersionId } : {}) }
+              ? {
+                  sequenceKey: prevSeq?.sequenceKey,
+                  opportunityId: prevSeq?.opportunityId,
+                  projectLabel: prevSeq?.projectLabel,
+                  stage: 'POST_QUOTE' as const,
+                  ...(prevSeq?.quoteVersionId ? { quoteVersionId: prevSeq.quoteVersionId } : {}),
+                }
               : {}),
             currentStep: item.sequenceStep,
             maxSteps: totalSteps,
@@ -2731,23 +3016,33 @@ export async function getAutopilotDashboard(repo: Repository, p: Principal, comp
 
   // 批示包中文全文富化（读取时拼接，覆盖存量条目）：老板批复前必须能读到
   // 完整中文稿，而非 120 字机械截断摘要+看不懂的外语全文——盲批等于没批。
+  const mailReady =
+    !circuitOpen && (mailTransport === 'ZOHO' || (mailTransport === 'SMTP' && smtp.status === 'READY' && !!smtp.lastTestedAt));
   const pendingRaw = approvals.filter((a) => a.status === 'PENDING');
+  const factsById = new Map((pendingRaw.length ? await repo.listCompanyClaims(p, companyId) : []).map((f) => [f.id, f]));
   const enrichedPending = await Promise.all(
     pendingRaw.map(async (item) => {
       const draft =
         item.draftKind === 'reply'
           ? await repo.getReplyDraft(p, item.draftId).catch(() => null)
           : await repo.getOutreachDraft(p, item.draftId).catch(() => null);
-      return draft?.chineseText ? { ...item, chineseFullText: draft.chineseText } : item;
+      const basis = (draft?.evidenceClaimIds ?? []).map((id) => {
+        const f = factsById.get(id);
+        return !f || f.sensitive || f.status !== 'APPROVED' || (f.expiresOn && f.expiresOn < today)
+          ? '依据失效或限内部使用，请重新拟稿'
+          : (f.product ? f.product + ' · ' : '') + (f.evidenceExcerpt ?? f.claimText);
+      });
+      return draft?.chineseText ? { ...item, chineseFullText: draft.chineseText, basis } : item;
     }),
   );
 
   return {
     companyId,
     policy,
-    mailReady: mailTransport !== 'NONE' && !circuitOpen,
+    enrichmentUsage: await enrichmentUsage(repo, p, companyId, today, policy.dailyEnrichCap),
+    mailReady,
     mailTransport,
-    channelsOnline: (mailTransport !== 'NONE' && !circuitOpen ? 1 : 0) + socialOnline,
+    channelsOnline: (mailReady ? 1 : 0) + socialOnline,
     channelsTotal: 1 + socialTotal,
     effectiveDailyCap: effectiveCap,
     assessmentDailyCap,
@@ -2850,7 +3145,7 @@ export function defineAutopilotWorkflow(deps: AutopilotDeps): WorkflowDefinition
           const nowDate = new Date();
           const today = businessDate(nowDate, zone);
           const hour = Number(new Intl.DateTimeFormat('en-GB', { timeZone: zone, hour: '2-digit', hour12: false }).format(nowDate));
-          if (hour < policy.digestHour) return;
+          if (hour < policy.digestHour || resolveAutonomyLevel(policy) === 'L0_ADVISORY') return;
           const daily = await loadDailyStats(deps.repository, principal, input.companyId, today);
           if (daily.digestSentAt) return;
           const company = await deps.repository.getCompany(principal, input.companyId);
@@ -2957,7 +3252,9 @@ export async function recoverEnabledAutopilotWorkflows(args: {
   let checked = 0;
   let recovered = 0;
 
-  for (const tenant of tenantRows.rows) {
+  // Keep RLS scoped to a single tenant and transaction. A bounded worker pool
+  // avoids serial network latency without reserving one connection per tenant.
+  const scan = async (tenant: { id: string }) => {
     const client = await args.pool.connect();
     let enabledCompanies: Array<{ companyId: string; activation: string }> = [];
     try {
@@ -2997,7 +3294,7 @@ export async function recoverEnabledAutopilotWorkflows(args: {
       client.release();
     }
 
-    if (enabledCompanies.length === 0) continue;
+    if (enabledCompanies.length === 0) return;
 
     // 定位租户内有效负责人/管理员/运营成员作为执行主体
     const systemPrincipal: Principal = {
@@ -3006,13 +3303,16 @@ export async function recoverEnabledAutopilotWorkflows(args: {
       email: 'watchdog@firefly.local',
       role: 'OWNER',
     };
+    if (await args.repository.getTenantEmergencyStop(systemPrincipal).then(Boolean, () => true)) return;
     const members = await args.repository.listTenantMembers(systemPrincipal).catch(() => []);
     const owner =
       members.find((m) => m.status === 'ACTIVE' && m.role === 'OWNER') ??
       members.find((m) => m.status === 'ACTIVE' && ['ADMIN', 'OPERATOR'].includes(m.role));
-    if (!owner) continue;
+    if (!owner) return;
 
     for (const item of enabledCompanies) {
+      const latest = await getAutopilotPolicy(args.repository, systemPrincipal, item.companyId).catch(() => null);
+      if (!latest?.enabled || (latest.activation && latest.activation !== item.activation)) continue;
       const started = await args.workflowRunner
         .startWorkflow(
           AUTOPILOT_WORKFLOW,
@@ -3035,7 +3335,13 @@ export async function recoverEnabledAutopilotWorkflows(args: {
           .catch(() => undefined);
       }
     }
-  }
+  };
+  const queue = tenantRows.rows.values();
+  await Promise.all(
+    Array.from({ length: Math.min(4, tenantRows.rows.length) }, async () => {
+      for (const tenant of queue) await scan(tenant);
+    }),
+  );
   return { checked, recovered };
 }
 

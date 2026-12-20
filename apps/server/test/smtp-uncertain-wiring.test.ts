@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import { createTestApp, registerUser, auth } from './helpers/app.js';
 import { approvedMarketFixture, verifyFixture } from './verified-fixture.js';
-import { dispatchApprovalDraft, getAutopilotPolicy } from '../src/workflows/autopilot.js';
+import { saveAutopilotPolicy, dispatchApprovalDraft, getAutopilotPolicy } from '../src/workflows/autopilot.js';
 import { FakeModelGateway } from '@firefly/domain';
 import { testEnv } from '../src/env.js';
 import type { SmtpTransport } from '../src/mail/smtp-imap.js';
@@ -103,6 +103,7 @@ async function fixture(transport: SmtpTransport) {
     env: testEnv({ EMAIL_TOKEN_ENCRYPTION_KEY: KEY }),
     smtpTransport: transport,
   };
+  await saveAutopilotPolicy(r, p, companyId, { enabled: true });
   return { r, p, companyId, draft, item, deps, customerId };
 }
 

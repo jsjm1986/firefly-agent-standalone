@@ -36,10 +36,43 @@ function day(value: string) {
 }
 
 /** 单页原文复核。只接受有完整编号、采购主体、时间、企业名称和登记号的明确开标或中标行。 */
+// 只解析已识别列序的商品清单。多家中标且没有逐行归属时，不向任何供应商分摊。
+function itemOrigins(q: AwardQuery, list: string) {
+  const section = list.split(/STT\s*\|\s*Danh mục hàng hóa\s*\|\s*Khối lượng\s*\|\s*Đơn vị tính\s*\|\s*Xuất xứ\s*\|\s*Giá/iu)[1];
+  if (!section) return [];
+  const items: NonNullable<AwardLink['itemOrigins']> = [];
+  const data = section.split(/Danh sách nhà thầu|Xem lịch sử|Thông tin phần|Bảng giá dự thầu của hàng hóa\s*:|\bSTT\s*\|/iu)[0]!;
+  const seen = new Set<number>();
+  for (const row of data.matchAll(
+    /(?:^|\s)(\d{1,4})\s*\|\s*([^|]{3,430})\|\s*(\d[\d.,]{0,20})\s*\|\s*([^|]{1,40})\|\s*([^|]{2,180})\|\s*[\d.,]+(?=\s|\|)/gu,
+  )) {
+    const item = Number(row[1]),
+      description = clean(row[2]),
+      quantity = row[3]!,
+      unit = clean(row[4]),
+      origin = clean(row[5]);
+    if (!item || seen.has(item)) return [];
+    seen.add(item);
+    if (
+      !unit ||
+      !/[1-9]/.test(quantity) ||
+      !/\p{L}/u.test(origin) ||
+      /@|https?:|[<>]/iu.test(description + unit + origin) ||
+      /^(?:không rõ|chưa xác định|n\/a|theo hồ sơ)/iu.test(origin) ||
+      !matchTitle(q, description)
+    )
+      continue;
+    items.push({ item, description, quantity, unit, origin });
+  }
+  return items.slice(0, 40);
+}
+
 export function parseVietnamAwardPage(input: AwardQuery, url: string, htmlOrText: string): AwardLink[] {
   const linkedId = bidUrl.exec(url)?.[1] ?? openUrl.exec(url)?.[1];
   if (input.country !== 'VN' || (!linkedId && !resultUrl.test(url)) || htmlOrText.length > 1_500_000) return [];
   const html = htmlOrText
+    .replace(/\[([^\]\n]{1,260})\]\(https?:\/\/[^)\n]+\)/g, '$1')
+    .replace(/^\s*#{1,6}\s+/gm, '')
     .replace(/<!--[\s\S]*?-->|<(script|style|template)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
     .replace(/<\/td>/gi, ' | ')
     .replace(/<\/(?:dt|dd|li|tr)>/gi, '\n');
@@ -59,7 +92,12 @@ export function parseVietnamAwardPage(input: AwardQuery, url: string, htmlOrText
       /^(?:#\s*)?(Gói thầu [^\n]+)/imu.exec(raw)?.[1],
   );
   if (!matchBuyer(buyer, input.buyer) || !title) return [];
-  const match = matchTitle(input, title);
+  const list = compact.split(/Bảng giá dự thầu của hàng hóa\s*:/iu)[1]?.slice(0, 12000);
+  const match =
+    matchTitle(input, title) ??
+    (list && resultUrl.test(url) && list.split(/\s*\|\s*/).some((cell) => cell.length < 450 && matchTitle(input, cell))
+      ? 'CATEGORY'
+      : null);
   if (!match) return [];
   const approved = resultUrl.test(url);
   const date = day(
@@ -105,6 +143,19 @@ export function parseVietnamAwardPage(input: AwardQuery, url: string, htmlOrText
       /\b\d{1,3}\s*\|\s*vn(\d{10}(?:-?\d{3})?)\s*\|\s*(\d{10}(?:-?\d{3})?)\s*\|\s*\|\s*([^|]{3,225})\s*\|\s*[\d.,]+\s*VND/giu,
     )) {
       if (row[1] === row[2]) add(row[3]!, row[1]!, 'WINNER', 'Danh sách nhà thầu trúng thầu · ' + row[0]);
+    }
+    if (
+      list &&
+      records.size === 1 &&
+      (winners.match(/\bvn\d{10}(?:-?\d{3})?\b/giu) ?? []).length === 1 &&
+      !/\bliên danh\s*[^|]*\|\s*(?:Công ty|Tổng công ty)/iu.test(winners)
+    ) {
+      const rows = itemOrigins(input, list);
+      const award = [...records.values()][0]!;
+      if (rows.length) {
+        award.itemOrigins = rows;
+        award.excerpt += ' · Xuất xứ ' + [...new Set(rows.map((r) => r.origin))].slice(0, 4).join(' / ');
+      }
     }
   } else if (openUrl.test(url) && /Hoàn thành mở thầu/iu.test(compact)) {
     const table = compact.split(/Thông tin nhà thầu tham dự/iu)[1] ?? '';
@@ -237,7 +288,10 @@ const inspectLocalAwards: AwardReader = async (input, fetcher = fetch) => {
           )
             return;
           const id = card.id + '-' + version;
-          return { id, card, url: 'https://dauthau.anovatech.vn/goi-thau/' + id };
+          const linked = [...html.matchAll(/href=["'](https:\/\/dauthau\.asia\/ketqua\/luachon-nhathau\/[^"']+)["']/gi)]
+            .map((m) => m[1]!)
+            .find((u) => resultUrl.test(u));
+          return { id, card, linked, url: 'https://dauthau.anovatech.vn/goi-thau/' + id };
         } catch {
           return;
         }
@@ -247,7 +301,23 @@ const inspectLocalAwards: AwardReader = async (input, fetcher = fetch) => {
       if (row) sources.push({ url: row.url, title: '核对开标名单 · ' + row.id + ' · ' + row.card.title.slice(0, 100) });
     const first = results.find((r) => r !== undefined);
     if (!first) return gap('当前检索范围内尚未确认同一采购人的同类历史公告，请补充公开开标或中标结果。');
-    // 单次只核对一份具体的公开开标记录。来源要求验证时直接停止，不重试或猜测结果。
+    // Use only published result links. A failed result must not remove independent opening evidence.
+    const awards: AwardLink[] = [];
+    for (const item of results) {
+      if (!item?.linked || signal.aborted) continue;
+      try {
+        const rows = parseVietnamAwardPage(input, item.linked, await pages.page(item.linked, fetcher, signal)).filter(
+          (r) => r.noticeId === item.id && key(r.title) === key(item.card.title),
+        );
+        if (rows.length) {
+          awards.push(...rows);
+          sources.push({ url: item.linked, title: '核对中标结果 · ' + item.id });
+        }
+      } catch {
+        continue;
+      }
+    }
+    if (awards.length) return { links: awards, partial: true, sources, gap: '仅覆盖已核实的结果页，尚未确认中标方的外采需求。' };
     const links = parseVietnamAwardPage(input, first.url, await pages.page(first.url, fetcher, signal)).filter(
       (row) => row.noticeId === first.id && key(row.title) === key(first.card.title),
     );

@@ -62,6 +62,8 @@ describe('工作台跨行业事实与行动边界', () => {
       facts: [
         { evidenceSourceId: '1', product: 'A', claimText: '生产线 8 条' },
         { evidenceSourceId: '1', product: 'B', claimText: '云端部署' },
+        { evidenceSourceId: '1', product: 'B', claimText: '主要买方为电力设备进口商' },
+        { evidenceSourceId: '1', product: 'B', category: '理想客户', claimText: '面向有生产线的工厂' },
         { evidenceSourceId: '2', product: 'B', claimText: '工厂设备' },
       ],
       customers: [buyer, { ...buyer, id: 'b', isExercise: true }],
@@ -74,6 +76,10 @@ describe('工作台跨行业事实与行动边界', () => {
     expect(profileMetrics(data, 'STANDARD_GOODS', 'A')[0]?.items).toHaveLength(1);
     expect(profileMetrics(data, 'STANDARD_GOODS', 'B')[0]?.items).toHaveLength(0);
     expect(profileMetrics(data, 'SOFTWARE_SERVICE', 'B')[1]?.items).toHaveLength(1);
+    const plant = { evidenceSourceId: '1', category: '企业概况', claimText: '生产基地超过16000平方米' };
+    data.facts.push(plant);
+    expect(profileMetrics(data, 'STANDARD_GOODS', 'B')[0]?.items).toMatchObject([plant]);
+    expect(profileMetrics(data, 'STANDARD_GOODS', 'A')[0]?.items).toMatchObject([{ claimText: '生产线 8 条' }]);
     expect(shipmentMarkets(data)).toMatchObject([{ countryCode: 'BR', count: 1 }]);
   });
   it('首联仅为待审，域名、历史联系及暂停状态均不能替代本人有效回复', () => {

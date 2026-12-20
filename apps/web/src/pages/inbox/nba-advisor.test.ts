@@ -76,6 +76,13 @@ const base = {
 };
 
 describe('deriveNba', () => {
+  it('已成交客户无邮件历史时仍按已有履约安排跟进', () => {
+    const nextAction = '已交付并收款，复盘后确认下一次采购窗口';
+    const model = deriveNba({ ...base, customer: customer({ nextAction }), conversation: null, messages: [], data: data() });
+    expect(model?.situation).toContain('本渠道暂无往来记录');
+    expect(model?.action?.label).not.toContain('首封');
+    expect(model?.steps).toContain(nextAction);
+  });
   it('核验中客户：核验为第一步骤，动作路由去核验', () => {
     const model = deriveNba({
       ...base,

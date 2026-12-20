@@ -1,3 +1,4 @@
+import { batchReviewIds, conflictingClaimIds } from '../db/fact-conflicts.js';
 import { customerSalesPlan, salesContext } from '../workflows/sales-decision.js';
 import { salesLoop } from '../workflows/sales-loop.js';
 import { digitalAssetInput } from '@firefly/shared';
@@ -3133,7 +3134,12 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
           .union([z.number().min(0), z.string().trim().min(1)])
           .optional()
           .describe('货运保险固定保费金额（CIF/CIP 适用）'),
-        loadingPort: z.string().trim().max(120).optional().describe('装运港/交货地，如 Shanghai'),
+        loadingPort: z
+          .string()
+          .trim()
+          .max(120)
+          .optional()
+          .describe('EXW、FCA 须填本单已确认的交货地点，不能用价目表的装运港代替。海运条款按需填装运港。'),
         destinationPort: z.string().trim().max(120).optional().describe('目的港/目的地，如 Hamburg'),
         payment: z.string().trim().max(240).optional().describe('付款条件'),
         leadTime: z.string().trim().max(240).optional().describe('交货周期'),
@@ -3207,7 +3213,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
             return value && matches.every((c) => c?.[prop] === value) ? value : undefined;
           };
           const currency = input.currency ?? common('currency');
-          const loadingPort = input.loadingPort || common('loadingPort') || '';
+          const loadingPort = input.loadingPort || (term === 'EXW' || term === 'FCA' ? '' : common('loadingPort')) || '';
           const rate = input.marginPct ?? common('defaultMarginPct');
           const payment = input.payment || common('paymentTerms');
           const leadTime = input.leadTime || common('leadTime');
@@ -3215,7 +3221,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
             !service && !input.term && '贸易术语',
             !service && !matches.every(Boolean) && !input.packingIncluded && '是否含出口包装',
             !currency && '报价币种',
-            !loadingPort && !service && '交货地点或装运港',
+            !loadingPort && !service && (term === 'EXW' ? '工厂交货地点' : term === 'FCA' ? '指定交货地点' : '装运港'),
             rate === undefined && '目标毛利率',
             !payment && '付款条件',
             !leadTime && '交期及起算条件',
@@ -4452,6 +4458,11 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
             .boolean()
             .optional()
             .describe('仅当用户在同一条消息中明确说出授权/确认开启全自动时才传 true——L3 全自动启用须有授权时间戳审计'),
+          whitelistSkus: z
+            .array(z.string().trim().min(1).max(120))
+            .max(200)
+            .optional()
+            .describe('仅对明确授权的完整产品名或型号自动发送。传空数组会清除产品限制。'),
           whitelistCountries: z
             .array(z.string().length(2))
             .max(100)
@@ -4481,19 +4492,27 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
           const { companyId: _cid, companyName: _cname, ...patch } = input;
           const cleanedPatch = Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined));
           const autonomyReadiness = await evaluateFullAutoReadiness(ctx.repository, ctx.principal, companyId);
-          let blockedFullAuto = false;
+          const existing = await getAutopilotPolicy(ctx.repository, ctx.principal, companyId);
+          const stopping = cleanedPatch.enabled === false;
           const targetLevel =
-            (cleanedPatch['autonomyLevel'] as string | undefined) ??
-            (cleanedPatch['mode'] === 'FULL_AUTOPILOT' ? 'L3_FULL_AUTO' : undefined);
-          if (targetLevel === 'L3_FULL_AUTO' && !autonomyReadiness.eligibleForFullAuto) {
-            blockedFullAuto = true;
-            delete cleanedPatch['autonomyLevel'];
-            delete cleanedPatch['mode'];
-            delete cleanedPatch['authorizeFullAuto'];
-          }
-          const policy = await saveAutopilotPolicy(ctx.repository, ctx.principal, companyId, cleanedPatch);
+            cleanedPatch.autonomyLevel ??
+            (cleanedPatch.mode === 'FULL_AUTOPILOT'
+              ? 'L3_FULL_AUTO'
+              : cleanedPatch.mode === 'SUPERVISED_BATCH'
+                ? 'L1_DRAFT_REVIEW'
+                : resolveAutonomyLevel(existing));
+          const blockedFullAuto = !stopping && targetLevel === 'L3_FULL_AUTO' && !autonomyReadiness.eligibleForFullAuto;
+          // Do not partially apply a rejected change and accidentally start the old mode.
+          const policy = blockedFullAuto
+            ? existing
+            : await saveAutopilotPolicy(
+                ctx.repository,
+                ctx.principal,
+                companyId,
+                stopping && targetLevel === 'L3_FULL_AUTO' ? { enabled: false } : cleanedPatch,
+              );
           let workflowRunId: string | null = null;
-          if (policy.enabled && ctx.workflowRunner.persistent) {
+          if (!blockedFullAuto && policy.enabled && ctx.workflowRunner.persistent && policy.activation) {
             const started = await ctx.workflowRunner.startWorkflow(
               AUTOPILOT_WORKFLOW,
               { companyId, userId: ctx.principal.userId, activation: policy.activation, round: 0 },
@@ -4521,7 +4540,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
                   'Notice',
                   {
                     level: 'warning',
-                    title: '暂未解锁全自动，已为您保持「半自动 · 人工批示」',
+                    title: '全自动条件未满足，原设置未变',
                     content: `${autonomyReadiness.headline}（补齐并定调后随时可在顶部一键切换为全自动托管。）`,
                   },
                   '说明全自动拦截原因与半自动保底',
@@ -4529,7 +4548,9 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
               : successNotice(
                   policy.enabled ? '外贸自动托管已生效' : '外贸自动托管已暂停',
                   policy.enabled
-                    ? `系统将按「${modeLabel}」自动帮您收信、核验入库买家并推进跟进；正式询盘、报价与 VIP 客户始终留给您拍板。`
+                    ? resolveAutonomyLevel(policy) === 'L0_ADVISORY'
+                      ? '只分析并汇报建议，不自动入池、生成草稿或补发。'
+                      : '系统按「' + modeLabel + '」巡检，正式询盘、报价与重要客户需逐项确认。'
                     : '已停止后台定时自动巡检，随时可以通过对话或顶部开关重新开启。',
                 ),
           ];
@@ -4549,7 +4570,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
           return {
             output: { policy, workflowRunId, readiness, autonomyReadiness, blockedFullAuto },
             summary: blockedFullAuto
-              ? `当前资料/高危冲突尚未满足全自动门槛，已为您保持「半自动 · 人工批示」。${autonomyReadiness.headline}`
+              ? `全自动条件未满足，本次未变更设置。${autonomyReadiness.headline}`
               : policy.enabled
                 ? readiness.missingSteps.length > 0
                   ? `已开启外贸自动托管（${modeLabel}，每日发信上限 ${policy.dailySendCap} 封），但尚有 ${readiness.missingSteps.length} 项前置准备待补齐：${readiness.missingSteps.join('；')}`
@@ -4572,7 +4593,13 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
               autonomyLevel: (input['autonomyLevel'] as never) ?? existing.autonomyLevel ?? existing.mode,
             })
           ];
-        const userSummary = enabled ? `开启外贸自动托管：${levelText}，每日发信上限 ${cap} 封` : '暂停外贸自动托管定时巡检';
+        const scope = Array.isArray(input.whitelistSkus)
+          ? '，产品范围' + (input.whitelistSkus.length ? input.whitelistSkus.join('、') : '解除限制')
+          : '';
+        const userSummary =
+          (enabled
+            ? '开启外贸自动托管，' + levelText + '，每日发信上限 ' + cap + ' 封'
+            : '暂停外贸自动托管定时巡检，保存级别' + levelText) + scope;
         return { args: { ...input, companyId }, userSummary };
       },
     },
@@ -4670,8 +4697,11 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
         'profile_quick_confirm',
         '一键确认企业资料画像中所有带原文依据的待核对事实，同时可选授权公开英文检索词，让新手无需逐条点击几十项断言。',
         companyInput.extend({
-          approveAllBacked: z.boolean().default(true).describe('自动批准所有带有资料原文依据的待核对事实'),
-          approveClaimIds: z.array(id).optional().describe('可选：额外指定批准的事实 ID'),
+          approveAllBacked: z
+            .boolean()
+            .optional()
+            .describe('用户明确要求批量确认才传 true。仅核准有原文、未过期的非敏感项。指定 ID 时仅处理指定项。'),
+          approveClaimIds: z.array(id).optional().describe('仅批准用户指定的事实 ID'),
           rejectClaimIds: z.array(id).optional().describe('可选：指定驳回的事实 ID'),
           publicSearchTerms: z
             .array(z.object({ claimId: id, term: z.string().trim().min(2).max(120) }))
@@ -4687,17 +4717,18 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
           const byId = new Map(claims.map((c) => [c.id, c]));
           const rejectSet = new Set(input.rejectClaimIds ?? []);
           const approveIds = new Set<string>(input.approveClaimIds ?? []);
-          if (input.approveAllBacked) {
-            for (const c of claims) {
-              if (['DRAFT', 'PENDING'].includes(c.status) && c.evidenceExcerpt && !rejectSet.has(c.id)) {
-                approveIds.add(c.id);
-              }
-            }
+          const collisions = [...approveIds].filter((id) => rejectSet.has(id));
+          if (collisions.length)
+            throw new AppError(409, 'CLAIM_CONFLICT', '同一条资料同时选中了确认和驳回，请重新核对。', { claimIds: collisions });
+          const conflictIds = conflictingClaimIds(claims);
+          if (input.approveAllBacked === true && !input.approveClaimIds?.length) {
+            for (const cid of batchReviewIds(claims)) if (!rejectSet.has(cid)) approveIds.add(cid);
           }
           let approved = 0;
           let rejected = 0;
           let termsSaved = 0;
           for (const cid of approveIds) {
+            if (rejectSet.has(cid)) continue;
             const claim = byId.get(cid);
             if (!claim || claim.status === 'APPROVED' || claim.status === 'SUPERSEDED') continue;
             await ctx.repository.decideClaim(ctx.principal, cid, 'APPROVED', '通过对话一键确认企业档案');
@@ -4713,7 +4744,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
           const refreshedMap = new Map(refreshed.map((c) => [c.id, c]));
           for (const entry of input.publicSearchTerms ?? []) {
             const claim = refreshedMap.get(entry.claimId);
-            if (!claim || claim.status !== 'APPROVED') continue;
+            if (!claim || claim.sensitive || claim.status !== 'APPROVED') continue;
             const key = factsFingerprint([claim]);
             await ctx.repository.updateWorkspaceRecord(ctx.principal, companyId, 'PROFILE_PUBLIC_SEARCH_TERM', key, {
               claimId: claim.id,
@@ -4767,6 +4798,10 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
               rejected,
               termsSaved,
               totalApproved,
+              needsReview: [...conflictIds],
+              confirmed: refreshed
+                .filter((c) => approveIds.has(c.id) && c.status === 'APPROVED')
+                .map((c) => ({ id: c.id, text: c.claimText })),
               profileReady,
               readyProducts: state.progress.products,
               staleMarkets,

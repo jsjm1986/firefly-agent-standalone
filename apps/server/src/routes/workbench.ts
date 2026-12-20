@@ -84,6 +84,7 @@ export function registerWorkbench(app: FastifyInstance, repository: Repository, 
         .map(({ lead, product, modelMode }) => ({
           id: lead.id,
           jobId: lead.discoveryJobId,
+          identityPending: z.object({ identity: z.literal('TO_CONFIRM') }).safeParse(lead.profile['sourceQuality']).success,
           product,
           modelMode,
           legalName: lead.legalName,

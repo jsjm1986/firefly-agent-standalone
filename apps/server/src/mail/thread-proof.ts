@@ -12,7 +12,62 @@ export async function recordRecipient(repo: Repository, p: Principal, companyId:
   const address = to.trim().toLowerCase();
   if (!validId.test(id) || !/^[^\s@,;<>]+@[^\s@,;<>]+$/.test(address)) return;
   const key = signature(p.tenantId, companyId, id);
-  await repo.updateWorkspaceRecord(p, companyId, outboundKind, key, { digest: signature(key, address) });
+  await repo.updateWorkspaceRecord(p, companyId, outboundKind, key, { digest: signature(key, address), sentAt: new Date().toISOString() });
+}
+
+// Delivery is a transport observation only, never a customer reply.
+async function envelope(repo: Repository, p: Principal, companyId: string, to: string, id: string) {
+  if (!validId.test(id)) return;
+  const key = signature(p.tenantId, companyId, id);
+  const rows = (await repo.listWorkspaceRecords(p, companyId, outboundKind, key)).filter(
+    (r) => r.kind === outboundKind && r.recordKey === key && r.tenantId === p.tenantId && r.companyId === companyId,
+  );
+  const row = rows[0];
+  if (rows.length === 1 && row?.data['digest'] === signature(key, to.trim().toLowerCase())) return row;
+}
+export async function recordDeliveryReport(repo: Repository, p: Principal, companyId: string, to: string, id: string, at: string) {
+  const stamp = Date.parse(at);
+  if (!(stamp <= Date.now() && stamp >= Date.now() - 30 * 86400000)) return false;
+  const row = await envelope(repo, p, companyId, to, id);
+  if (!row || !(stamp >= Date.parse(String(row.data['sentAt'])))) return false;
+  if (!row.data['deliveredAt']) await repo.updateWorkspaceRecord(p, companyId, outboundKind, row.recordKey, { deliveredAt: at });
+  return true;
+}
+export async function deliveryReport(
+  repo: Repository,
+  p: Principal,
+  companyId: string,
+  customerId: string,
+  channelId: string,
+  to: string,
+  history: ConversationMessage[],
+  now: number,
+) {
+  const latest = history
+    .filter(
+      (m) =>
+        m.tenantId === p.tenantId &&
+        m.companyId === companyId &&
+        m.customerId === customerId &&
+        m.channelId === channelId &&
+        m.channelType === 'EMAIL' &&
+        m.origin === 'SMTP_API' &&
+        m.direction === 'OUTBOUND',
+    )
+    .sort((a, b) => Date.parse(b.occurredAt) - Date.parse(a.occurredAt));
+  const out = latest[0],
+    id = out?.externalReference?.startsWith('smtp:') ? out.externalReference.slice(5) : '';
+  if (
+    !out ||
+    latest[1]?.occurredAt === out.occurredAt ||
+    !(Date.parse(out.occurredAt) <= now && Date.parse(out.occurredAt) >= now - 30 * 86400000)
+  )
+    return;
+  const proof = (await envelope(repo, p, companyId, to, id))?.data;
+  if (!proof) return;
+  const at = String(proof['deliveredAt']),
+    stamp = Date.parse(at);
+  if (stamp >= Date.parse(String(proof['sentAt'])) && stamp <= now && stamp >= now - 30 * 86400000) return at;
 }
 
 const kind = 'IMAP_REPLY_LINK';

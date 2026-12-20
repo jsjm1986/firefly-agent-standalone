@@ -194,12 +194,13 @@ function rowStatusMeta(
   if (openDrafts > 0) return { tone: 'accent', text: `草稿 ${openDrafts}` };
   if (sequence?.status === 'ACTIVE') return { tone: 'accent', text: `序列 ${sequence.currentStep}/${sequence.maxSteps}` };
   if (conversation?.state) return { tone: 'muted', text: CONVERSATION_STATE_ZH[conversation.state] ?? conversation.state };
-  return { tone: 'muted', text: '未开局' };
+  return { tone: 'muted', text: '暂无往来' };
 }
 
 export function InboxPage() {
   const { message: feedback } = App.useApp();
   const { role } = useWorkspace();
+  const canWrite = !['VIEWER', 'REVIEWER'].includes(role);
   const [params, setParams] = useSearchParams();
   const companyParam = params.get('company') ?? undefined;
 
@@ -237,6 +238,7 @@ export function InboxPage() {
   const [quickIntent, setQuickIntent] = useState('');
   const [reconciling, setReconciling] = useState(false);
   const [composerSeed, setComposerSeed] = useState<{
+    customerId: string;
     nonce: number;
     draft?: ComposerDraftPayload;
     replySubject?: string | null;
@@ -308,7 +310,20 @@ export function InboxPage() {
     () => new Map((data?.conversations ?? []).map((conversation) => [conversation.customerId, conversation])),
     [data],
   );
-  const sequencesByCustomer = useMemo(() => new Map((mailStatus?.sequences ?? []).map((seq) => [seq.customerId, seq])), [mailStatus]);
+  const sequencesByCustomer = useMemo(
+    () =>
+      new Map(
+        [...(mailStatus?.sequences ?? [])]
+          .sort(
+            (a, b) =>
+              Number(b.status === 'ACTIVE') - Number(a.status === 'ACTIVE') ||
+              String(a.nextStepAt ?? '~').localeCompare(b.nextStepAt ?? '~'),
+          )
+          .reverse()
+          .map((seq) => [seq.customerId, seq]),
+      ),
+    [mailStatus],
+  );
   const emailChannelsByCustomer = useMemo(() => {
     const map = new Map<string, MailCenterEmailChannel[]>();
     for (const ch of mailStatus?.emailChannels ?? []) {
@@ -524,29 +539,34 @@ export function InboxPage() {
     setComposerExpanded(true);
   }, []);
 
-  const handleLoadDraftIntoComposer = useCallback((draft: ComposerDraftPayload) => {
-    setComposerExpanded(true);
-    setComposerSeed({ nonce: Date.now(), draft });
-  }, []);
+  const handleLoadDraftIntoComposer = useCallback(
+    (draft: ComposerDraftPayload) => {
+      setComposerExpanded(true);
+      setComposerSeed({ customerId: selectedId, nonce: Date.now(), draft });
+    },
+    [selectedId],
+  );
 
-  const handleQuickReply = useCallback((subject: string | null) => {
-    setComposerExpanded(true);
-    setComposerSeed({ nonce: Date.now(), replySubject: subject });
-  }, []);
+  const handleQuickReply = useCallback(
+    (subject: string | null) => {
+      setComposerExpanded(true);
+      setComposerSeed({ customerId: selectedId, nonce: Date.now(), replySubject: subject });
+    },
+    [selectedId],
+  );
 
   const handleQuickAiDraft = useCallback(() => {
     setComposerExpanded(true);
-    setComposerSeed({ nonce: Date.now(), autoAiDraft: true });
-  }, []);
+    setComposerSeed({ customerId: selectedId, nonce: Date.now(), autoAiDraft: true });
+  }, [selectedId]);
 
   const handleQuickTranslateSubmit = useCallback(() => {
     const trimmed = quickIntent.trim();
     setComposerExpanded(true);
     if (trimmed) {
-      setComposerSeed({ nonce: Date.now(), chineseIntent: trimmed, autoTranslateIntent: true });
-      setQuickIntent('');
+      setComposerSeed({ customerId: selectedId, nonce: Date.now(), chineseIntent: trimmed, autoTranslateIntent: true });
     }
-  }, [quickIntent]);
+  }, [quickIntent, selectedId]);
 
   const handleReconcileConversation = async (customerId: string, state: 'WAITING_CUSTOMER' | 'NEEDS_REPLY') => {
     setReconciling(true);
@@ -593,21 +613,23 @@ export function InboxPage() {
   const selectedMessages = selected ? messagesFor(selected.id) : [];
   const hasScreenshotArchive = selectedMessages.some((m) => m.origin === 'MANUAL_IMPORT' && m.channelType !== 'EMAIL');
 
+  // 同一会话一旦开始编辑，即使收起，迟到的草稿也不能覆盖手写内容。
+  const startedEditing = useRef(false);
   useEffect(() => {
+    if (composerExpanded || quickIntent) startedEditing.current = true;
+  }, [composerExpanded, quickIntent]);
+
+  useEffect(() => {
+    startedEditing.current = false;
     setComposerExpanded(false);
+    setComposerSeed(null);
     setQuickIntent('');
   }, [selected?.id]);
 
-  /* 原型核心体验：回复话术已在编辑区待命。选中客户后探测有效待审/已复核草稿——
-   * 有才自动展开预填（真实草稿非伪造）；无则保持折叠快速输入。
-   * 纪律：只在 composer 折叠时自动展开（不打扰编辑中/有意折叠）；每个客户只自动展开一次。 */
-  const autoPrefilledRef = useRef<string | null>(null);
+  // 每次切换客户时只探测本客户的待审草稿，离开后忽略未完成的请求。
   useEffect(() => {
     if (!selected?.id || !canWrite) return;
     const customerId = selected.id;
-    if (autoPrefilledRef.current === customerId) return;
-    autoPrefilledRef.current = customerId;
-    if (composerExpanded) return;
     let cancelled = false;
     void apiRequest<{
       items: {
@@ -620,11 +642,12 @@ export function InboxPage() {
       }[];
     }>(`/customers/${encodeURIComponent(customerId)}/email-reply-drafts`)
       .then((payload) => {
-        if (cancelled) return;
+        if (cancelled || startedEditing.current) return;
         const draft = (payload.items ?? []).find((d) => ['DRAFT', 'REVIEWED', 'COPIED'].includes(d.status) && d.localizedText?.trim());
         if (!draft) return;
         setComposerExpanded(true);
         setComposerSeed({
+          customerId,
           nonce: Date.now(),
           draft: {
             id: draft.id,
@@ -639,8 +662,7 @@ export function InboxPage() {
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected?.id]);
+  }, [selected?.id, canWrite]);
 
   /* 打开会话即读：选中客户且有未读 INBOUND 时幂等打点；本地乐观消除蓝点，回源后以服务端为准。 */
   useEffect(() => {
@@ -684,7 +706,6 @@ export function InboxPage() {
     selectedEmailChannels[0]?.address;
   const selectedSequence = selected ? sequencesByCustomer.get(selected.id) : undefined;
   const readAvailable = Boolean(data?.messageReadAvailable);
-  const canWrite = !['VIEWER', 'REVIEWER'].includes(role);
 
   const blocked =
     selected?.status === 'DISQUALIFIED'
@@ -722,10 +743,10 @@ export function InboxPage() {
         /* C 类链路缩短：回复动作直达 AI 预填——用户审核/编辑/发出，而非面对空输入框。
          * composer 依据往来有无自动选择 reply_thread/new_outreach 模式；手工快速输入框始终在场备用。 */
         setComposerExpanded(true);
-        setComposerSeed({ nonce: Date.now(), autoAiDraft: true });
+        setComposerSeed({ customerId: selectedId, nonce: Date.now(), autoAiDraft: true });
       } else if (action.kind === 'compose') {
         setComposerExpanded(true);
-        setComposerSeed({ nonce: Date.now(), autoAiDraft: true });
+        setComposerSeed({ customerId: selectedId, nonce: Date.now(), autoAiDraft: true });
       } else if (action.kind === 'quote') {
         const url = action.opportunityId
           ? quotationUrlForSelected + `&opportunityId=${encodeURIComponent(action.opportunityId)}`
@@ -736,7 +757,7 @@ export function InboxPage() {
         setMobilePane('ops');
       }
     },
-    [bench, quotationUrlForSelected],
+    [bench, quotationUrlForSelected, selectedId],
   );
 
   /* ---------- 左栏：清爽邮件列表 ---------- */
@@ -835,14 +856,7 @@ export function InboxPage() {
                   <div className="mc-row-top">
                     <span className="mc-row-name">
                       {hasUnread ? <i className="mc-row-unread-dot" aria-label="有未读来信" /> : null}
-                      {primaryContact ? (
-                        <>
-                          <strong>{primaryContact.fullName}</strong>
-                          {primaryContact.jobTitle ? <span className="mc-row-title-role">{primaryContact.jobTitle}</span> : null}
-                        </>
-                      ) : (
-                        <strong>{customerDisplayName(row.customer)}</strong>
-                      )}
+                      {primaryContact ? <strong>{primaryContact.fullName}</strong> : <strong>{customerDisplayName(row.customer)}</strong>}
                       {isDemo ? <span className="mc-demo-mark">示例</span> : null}
                     </span>
                     {row.lastMessage || row.conversation?.lastMessageAt ? (
@@ -852,9 +866,12 @@ export function InboxPage() {
                     ) : null}
                   </div>
 
+                  {primaryContact?.jobTitle ? <div className="mc-row-title-role">{primaryContact.jobTitle}</div> : null}
                   {primaryContact ? <div className="mc-row-company">{customerDisplayName(row.customer)}</div> : null}
 
-                  <p className="mc-row-preview">{snippetLine}</p>
+                  <p className="mc-row-preview" title={snippetLine}>
+                    {snippetLine}
+                  </p>
 
                   <div className="mc-row-foot">
                     {inquiryLabel && (inquiryHot || inquiryWarm) ? (
@@ -1075,18 +1092,21 @@ export function InboxPage() {
               onChanged={refreshAll}
               onLoadIntoComposer={canWrite ? handleLoadDraftIntoComposer : undefined}
             />
+            {nbaModel && canWrite ? (
+              <div className="mc-nba-dock">
+                <NbaAdvisor model={nbaModel} onAction={handleNbaAction} />
+              </div>
+            ) : null}
           </div>
-
-          {nbaModel && canWrite ? (
-            <div className="mc-nba-dock">
-              <NbaAdvisor model={nbaModel} onAction={handleNbaAction} />
-            </div>
-          ) : null}
 
           {data && canWrite ? (
             <div className={`mc-composer-dock ${composerExpanded ? 'is-expanded' : 'is-collapsed'}`}>
-              {composerExpanded ? (
+              {/* 收起只切换可见性。同一客户的主题、正文和附件继续留在编辑器中。 */}
+              <div hidden={!composerExpanded}>
                 <MailComposer
+                  key={selected.id}
+                  inlineIntent={quickIntent}
+                  onInlineIntentChange={setQuickIntent}
                   companyId={data.companyId}
                   customer={selected}
                   hasHistory={selectedMessages.length > 0}
@@ -1097,7 +1117,7 @@ export function InboxPage() {
                   scopedSettingsUrl={scopedSettingsUrl}
                   blocked={Boolean(blocked)}
                   isExercise={selectedIsExercise}
-                  externalSeed={composerSeed}
+                  externalSeed={composerSeed?.customerId === selected.id ? composerSeed : null}
                   onCollapse={() => setComposerExpanded(false)}
                   onRegisterEmail={() => {
                     setChannelTargetId(selected.id);
@@ -1105,11 +1125,13 @@ export function InboxPage() {
                   }}
                   onSentOrSaved={() => refreshAll()}
                 />
-              ) : (
+              </div>
+              {!composerExpanded && (
                 <div className="mc-quick-reply">
                   <Input
                     size="small"
                     variant="borderless"
+                    aria-label="快捷回复"
                     className="mc-quick-input"
                     ref={quickInputRef}
                     disabled={Boolean(blocked)}
@@ -1171,6 +1193,7 @@ export function InboxPage() {
           ownerName={memberNameOf(data?.members ?? [], selected.ownerUserId)}
           emailChannels={selectedEmailChannels}
           sequence={selectedSequence}
+          sequences={mailStatus?.sequences?.filter((s) => s.customerId === selected?.id) ?? []}
           quotationUrl={quotationUrlForSelected}
           onImport={() => {
             setImportFocusShot(false);

@@ -111,9 +111,10 @@ const VALUE_ZH: Record<string, string> = {
   CURATED_LIST: '指定国家清单',
 };
 
-function cleanApprovalDescription(raw: string): string {
+export function cleanApprovalDescription(raw: string): string {
   return raw
     .replace(/^即将执行(?:写|对外)操作：[a-z0-9_]+——/i, '')
+    .replace(/。{2,}/g, '。')
     .replace(/^操作企业为/, '企业：')
     .trim();
 }

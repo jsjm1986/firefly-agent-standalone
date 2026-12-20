@@ -466,6 +466,7 @@ export function OpsPanel({
   ownerName,
   emailChannels = [],
   sequence,
+  sequences,
   quotationUrl,
   onImport,
   onScreenshot,
@@ -482,6 +483,7 @@ export function OpsPanel({
   ownerName: string;
   emailChannels?: MailCenterEmailChannel[];
   sequence?: OutreachSequenceRecord;
+  sequences?: OutreachSequenceRecord[];
   quotationUrl?: string;
   onImport: () => void;
   onScreenshot: () => void;
@@ -504,12 +506,12 @@ export function OpsPanel({
     setRailTab('overview');
   }, [customer.id]);
 
-  const handleToggleSequence = async () => {
+  const handleToggleSequence = async (sequence: OutreachSequenceRecord) => {
     if (!companyId || !sequence || togglingSeq) return;
     const action = sequence.status === 'ACTIVE' ? 'PAUSE' : 'RESUME';
     setTogglingSeq(true);
     try {
-      await toggleCustomerSequence(companyId, customer.id, action);
+      await toggleCustomerSequence(companyId, customer.id, action, sequence.sequenceKey);
       message.success(action === 'PAUSE' ? '已暂停该客户的托管发信序列' : '已恢复该客户的托管发信序列');
       onSequenceChanged?.();
     } catch (error) {
@@ -625,10 +627,13 @@ export function OpsPanel({
             )}
           </section>
 
-          {sequence ? (
-            <section className="mc-rail-block">
+          {(sequences?.length ? sequences : sequence ? [sequence] : []).map((sequence) => (
+            <section key={sequence.sequenceKey ?? sequence.customerId} className="mc-rail-block">
               <div className="mc-rail-block-head">
-                <h3>{sequence.stage === 'POST_QUOTE' ? '报价跟进序列' : '托管开发序列'}</h3>
+                <h3>
+                  {sequence.stage === 'POST_QUOTE' ? '报价跟进序列' : '托管开发序列'}
+                  {sequence.projectLabel ? ' · ' + sequence.projectLabel : ''}
+                </h3>
                 <span className="mc-rail-pill">{seqStatusLabel[sequence.status] ?? sequence.status}</span>
               </div>
               <dl className="inbox-ops-meta">
@@ -658,14 +663,14 @@ export function OpsPanel({
                     block
                     loading={togglingSeq}
                     icon={sequence.status === 'ACTIVE' ? <PauseCircleOutlined /> : <PlayCircleOutlined />}
-                    onClick={() => void handleToggleSequence()}
+                    onClick={() => void handleToggleSequence(sequence)}
                   >
                     {sequence.status === 'ACTIVE' ? '暂停序列' : '恢复序列'}
                   </Button>
                 </div>
               ) : null}
             </section>
-          ) : null}
+          ))}
 
           <section className="mc-rail-block">
             <div className="mc-rail-block-head">

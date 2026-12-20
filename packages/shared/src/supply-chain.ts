@@ -7,6 +7,8 @@ export type AwardLink = {
   companyCountry?: string;
   website?: string;
   role: 'WINNER' | 'BIDDER' | 'SUBCONTRACTOR' | 'DISTRIBUTOR';
+  /** 原表品项及产地，数量沿用表内单位，不等于上游实采量。 */
+  itemOrigins?: { item: number; description: string; quantity: string; unit: string; origin: string }[];
   registry?: { url: string; excerpt: string; email?: string };
   buyer: string;
   title: string;
@@ -82,7 +84,7 @@ export type TradePreview = {
 };
 export type ReceiptSample = { consignee: string; date: string; hsCode: string; source: string; observedOn: string };
 export type BuyerDisclosure = { buyer: string; product: string; url: string; checkedAt: string } & (
-  | { kind: 'SIGNER'; person: string; project: string; from: string; until: string; limit: string }
+  | { kind: 'SIGNER'; email?: string; person: string; project: string; from: string; until: string; limit: string }
   | { kind: 'SHIPMENT'; ref: string; date: string; supplier: string; quantity: number; unit: string }
   | { kind: 'CONTRACT'; ref: string; date: string; supplier: string; amount: number; currency: string }
 );
@@ -101,7 +103,15 @@ export type DecisionChain = {
   staff?: DirectoryRole[];
   samples?: ReceiptSample[];
   disclosures?: BuyerDisclosure[];
-  audit?: { matched: boolean; transaction: boolean; approval: boolean; recipient: boolean; demand: boolean; gaps: string[] };
+  audit?: {
+    signer?: Extract<BuyerDisclosure, { kind: 'SIGNER' }>;
+    matched: boolean;
+    transaction: boolean;
+    approval: boolean;
+    recipient: boolean;
+    demand: boolean;
+    gaps: string[];
+  };
   preview?: TradePreview;
   replyLink?: { outbound: string; inbound: string; at: string; recipientMatched?: boolean };
 
@@ -219,6 +229,8 @@ export type SupplyCandidate = {
       role: string;
       sourceUrl: string;
       email?: string;
+      checkedAt?: string;
+      job?: 'LISTED' | 'CORROBORATED';
       mail: 'NO_ADDRESS' | 'DOMAIN' | 'CHECKED' | 'REPLIED' | 'RISK';
     }[];
     months: number;
@@ -296,6 +308,7 @@ export function supplySummary(traces: SupplyTrace[]) {
   };
 }
 export type PurchaseRecord = {
+  awardLine?: { itemId: string; unitPrice: number; sourceUrl: string };
   orderLine?: { number: string; line: string; unitCode?: string; department?: string; unitPrice?: number; reportedCount?: number };
   contractBasis?: 'AGREEMENT';
   laterDisclosure?: { filed: string; url: string };

@@ -1,3 +1,4 @@
+import { paidLookup } from './enrichment-budget.js';
 /**
  * 潜在客户多源权威情报与定期/即时保鲜引擎（BUYER_INTELLIGENCE）：
  * 1. 统一调度 T1（GLEIF LEI / Wikidata / SEC EDGAR / UK Companies House / 官方招采反查）
@@ -696,7 +697,7 @@ export async function refreshBuyerIntelligence(
   if (hasCommercialKey && effectiveDomain) {
     const enricher = deps.enrichmentClient ?? createEnrichmentClient(deps.env, deps.fetchFn);
     try {
-      const commercial = await enricher.enrichDomain(effectiveDomain, customer.legalName);
+      const { items: commercial, note } = await paidLookup(repo, p, companyId, enricher, effectiveDomain, customer.legalName);
       const seenEmails = new Set(discoveredContacts.map((c) => (c.email ?? '').toLowerCase()));
       for (const item of commercial) {
         if (item.verified && item.source !== 'PUBLIC')
@@ -721,7 +722,7 @@ export async function refreshBuyerIntelligence(
         label: '商业决策人名录（Apollo / Hunter）',
         tier: 'T3_COMMERCIAL',
         status: commercial.length ? 'HIT' : 'EMPTY',
-        detail: commercial.length ? `商业库补全 ${commercial.length} 位联系人` : '未查到新增商业联系人',
+        detail: note,
         checkedAt: nowIso,
       });
     } catch {

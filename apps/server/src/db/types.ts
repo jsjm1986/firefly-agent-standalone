@@ -606,9 +606,12 @@ export type IntakeRowInput = {
   note?: string;
   linkedProducts?: string[];
   aiDemandReason?: string;
+  aiEvidenceQuote?: string;
   aiOutreachAngle?: string;
   /** 勘探匹配分（0-100）：随入池沉淀 profile.matchScore，BE-06 自动放行门槛（≥84）的判定输入。 */
   matchScore?: number;
+  /** 匹配分的研判阶段：SNIPPET_AI/WEBSITE_DEEP_AI 为 AI 研判分；HEURISTIC/缺省为搜索启发式分——不得作为自动放行依据。 */
+  aiQualificationStage?: 'SNIPPET_AI' | 'WEBSITE_DEEP_AI' | 'HEURISTIC';
   ownerUserId?: string;
   /** 结构化批次血缘（BE-00/BE-04）：写入 profile.researchOrigins，与 discovery-job 血缘同构可过滤。 */
   researchOrigin?: Record<string, unknown>;

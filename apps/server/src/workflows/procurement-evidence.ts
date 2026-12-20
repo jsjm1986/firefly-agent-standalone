@@ -58,6 +58,7 @@ export type ProcurementReader = {
     signal: AbortSignal;
   }): Promise<{ rows: import('@firefly/shared').PurchaseRecord[]; gaps: string[] }>;
   inspectHistoricalBuyers?(input: {
+    previousAwards?: import('@firefly/shared').PurchaseRecord[];
     traders?: { company: string; ukTraderId: string }[];
     country: string;
     product: string;
@@ -66,6 +67,7 @@ export type ProcurementReader = {
     signal: AbortSignal;
   }): Promise<{ rows: import('@firefly/shared').PurchaseRecord[]; gaps: string[] }>;
   inspectBuyerTransactions?(input: {
+    awards?: import('@firefly/shared').PurchaseRecord[];
     historyEnd?: string;
     country: string;
     company: string;

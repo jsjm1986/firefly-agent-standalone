@@ -199,3 +199,13 @@ describe('巴西官方采购逐项授标追溯', () => {
     expect((await check({ input: { signal: AbortSignal.abort() } })).urls).toEqual([]);
   });
 });
+
+it('按买方登记号回查时拒绝同名分公司，检查响应主体即使服务忽略过滤参数', async () => {
+  const found = await check({ input: { buyerRegistration: buyerId } });
+  expect(found.links).toHaveLength(1);
+  expect(
+    found.urls.filter((u) => u.includes('codigoModalidade')).every((u) => new URL(u).searchParams.get('orgaoEntidadeCnpj') === buyerId),
+  ).toBe(true);
+  expect((await check({ input: { buyerRegistration: '56024581000256' } })).links).toEqual([]);
+  expect((await check({ input: { buyerRegistration: buyerId, buyer: 'Other firm' } })).links).toEqual([]);
+});

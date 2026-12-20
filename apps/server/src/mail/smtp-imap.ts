@@ -1,3 +1,4 @@
+import { assertOutboundAllowed } from '../mail/outbound-guard.js';
 /**
  * 通用企业邮箱 SMTP/IMAP 连接器（零外部依赖，原生 node:net / node:tls）。
  *
@@ -8,7 +9,7 @@
  * - 发信计数、退信率自动熔断（circuitOpen）与每日发送上限守卫；
  * - 支持测试注入自定义 smtpTransport / imapTransport 避免真实网络依赖。
  */
-import { recordThreadHeader, recordRecipient } from './thread-proof.js';
+import { recordThreadHeader, recordRecipient, recordDeliveryReport } from './thread-proof.js';
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import * as nodeDns from 'node:dns/promises';
 import * as net from 'node:net';
@@ -72,6 +73,8 @@ export type ImapFetchedMail = {
   text: string;
   receivedAt: string;
   inReplyTo?: string;
+  deliveryReport?: { recipient: string; reference: string; action: 'delivered' | 'delayed' | 'relayed' | 'expanded' };
+  automated?: boolean;
   isBounce?: boolean;
   bounceRecipient?: string;
 };
@@ -558,6 +561,36 @@ function extractBounceRecipient(headerBlock: string, dsnText: string, bodyText: 
   return undefined;
 }
 
+function nonFailureReport(dsn: string, headers: string, body: string): ImapFetchedMail['deliveryReport'] {
+  const values = (name: string) => [...dsn.matchAll(new RegExp('^' + name + ':[ \\t]*([^\\r\\n]+)', 'gim'))].map((m) => m[1]!.trim());
+  const [action] = values('Action').map((x) => x.toLowerCase()),
+    [status] = values('Status');
+  if (
+    !status ||
+    !['Final-Recipient', 'Action', 'Status'].every((n) => values(n).length === 1) ||
+    (action !== 'delivered' && action !== 'delayed' && action !== 'expanded' && action !== 'relayed')
+  )
+    return;
+  if (
+    !(action === 'delayed' ? /^4\.\d{1,3}\.\d{1,3}$/ : /^2\.\d{1,3}\.\d{1,3}$/).test(status) ||
+    headerValue(headers, 'X-Failed-Recipients')
+  )
+    return;
+  const addr = (v: string) => /^rfc822\s*;\s*<?([^\s<>@,;]+@[^\s<>@,;]+)>?$/i.exec(v)?.[1]?.toLowerCase();
+  const recipient = addr(values('Final-Recipient')[0]!);
+  const ids = [
+    ...body.matchAll(
+      /^Content-Type:[ \t]*(?:text\/rfc822-headers|message\/rfc822)\b[^\r\n]*\r?\n(?:[^\r\n]+\r?\n)*\r?\n([\s\S]*?)(?:\r?\n\r?\n|\r?\n--|$)/gim,
+    ),
+  ].map((m) => headerValue(m[1]!, 'Message-ID'));
+  const refs = new Set(
+    [...ids, ...values('Original-Message-ID'), headerValue(headers, 'In-Reply-To')]
+      .filter(Boolean)
+      .map((s) => s.replace(/^<([^<>]+)>$/, '$1')),
+  );
+  const reference = recipient && values('Original-Recipient').every((x) => addr(x) === recipient) && refs.size === 1 ? [...refs][0]! : '';
+  return { action, recipient: recipient ?? '', reference };
+}
 export function parseRawImapMessage(uid: number, raw: string): ImapFetchedMail | null {
   const sepMatch = raw.match(/\r?\n\r?\n/);
   const headerBlock = sepMatch && sepMatch.index !== undefined ? raw.slice(0, sepMatch.index) : raw;
@@ -585,11 +618,21 @@ export function parseRawImapMessage(uid: number, raw: string): ImapFetchedMail |
   if (!text) text = subject || '(空正文邮件)';
 
   const contentType = headerValue(headerBlock, 'Content-Type');
+  const report =
+    parts.dsn.length === 1 && /^multipart\/report\b/i.test(contentType) ? nonFailureReport(dsnJoined, headerBlock, bodyBlock) : undefined;
+  const auto = headerValue(headerBlock, 'Auto-Submitted');
+  const automated =
+    (!!auto && !/^no(?:;|$)/i.test(auto)) ||
+    !!headerValue(headerBlock, 'X-Autoreply') ||
+    !!headerValue(headerBlock, 'X-Autorespond') ||
+    !!headerValue(headerBlock, 'List-Id') ||
+    /^(bulk|list|junk)$/i.test(headerValue(headerBlock, 'Precedence'));
   const isBounce =
-    BOUNCE_SENDER_RE.test(fromAddress) ||
-    /multipart\/report/i.test(contentType) ||
-    Boolean(dsnJoined) ||
-    BOUNCE_BODY_RE.test(`${subject}\n${text}`);
+    !report &&
+    (BOUNCE_SENDER_RE.test(fromAddress) ||
+      /multipart\/report/i.test(contentType) ||
+      Boolean(dsnJoined) ||
+      BOUNCE_BODY_RE.test(subject + '\n' + text));
   const bounceRecipient = isBounce ? extractBounceRecipient(headerBlock, dsnJoined, `${text}\n${bodyBlock.slice(0, 4000)}`) : undefined;
 
   return {
@@ -599,7 +642,9 @@ export function parseRawImapMessage(uid: number, raw: string): ImapFetchedMail |
     subject,
     text,
     receivedAt,
-    ...(inReplyTo ? { inReplyTo } : {}),
+    ...(report ? { deliveryReport: report } : {}),
+    ...(automated ? { automated: true } : {}),
+    ...(inReplyTo && !report && !automated ? { inReplyTo } : {}),
     ...(isBounce ? { isBounce: true } : {}),
     ...(bounceRecipient ? { bounceRecipient } : {}),
   };
@@ -859,7 +904,7 @@ export async function saveSmtpMailbox(
     encryptedImapPassword,
     enabled: parsed.enabled,
     status: parsed.enabled ? 'READY' : 'DISABLED',
-    lastTestedAt: existing?.lastTestedAt ?? null,
+    lastTestedAt: null,
     lastSyncAt: existing?.lastSyncAt ?? null,
     lastError: null,
     lastImapUid: existing?.lastImapUid ?? 0,
@@ -961,7 +1006,7 @@ export async function sendViaSmtpMailbox(args: {
     loadStoredSmtpMailbox(repo, principal, companyId),
     loadStoredSenderPool(repo, principal, companyId),
   ]);
-  if (!stored || !stored.enabled) {
+  if (!stored || !stored.enabled || stored.status !== 'READY') {
     throw new AppError(409, 'SMTP_NOT_READY', '通用企业邮箱未启用或尚未配置');
   }
   const today = businessDate(new Date(), await businessZone(repo, principal, companyId));
@@ -1096,6 +1141,7 @@ export async function sendViaSmtpMailbox(args: {
 
   const password = decryptSecret(env, chosen.encryptedSmtpPassword);
   const transport = args.transport ?? defaultSmtpTransport;
+  await assertOutboundAllowed(repo, principal);
   const result = await transport.send({
     host: chosen.smtpHost,
     port: chosen.smtpPort,
@@ -1115,7 +1161,9 @@ export async function sendViaSmtpMailbox(args: {
   });
 
   // The transport already accepted the message. Evidence failure must never trigger a resend.
-  await recordRecipient(repo, principal, companyId, result.messageId, args.to).catch(() => undefined);
+  await recordRecipient(repo, principal, companyId, result.messageId, args.to).catch(() =>
+    console.warn('SMTP 收件凭证保存失败，禁止据此重发'),
+  );
   // 在企业级计数器锁内原子累加发信计数，防止多客户并发发送丢失今日计数
   const updatedTotal = await repo.atomic(principal, 'smtp-counter:' + companyId, async () => {
     const freshPrimary = (await loadStoredSmtpMailbox(repo, principal, companyId)) ?? stored;
@@ -1513,12 +1561,26 @@ export async function syncImapMailbox(
       skipped++;
       continue;
     }
+    if (mail.deliveryReport) {
+      const { recipient, reference, action } = mail.deliveryReport;
+      if (action === 'delivered' && recipient && reference && emailToTarget.get(recipient) && BOUNCE_SENDER_RE.test(sender)) {
+        await recordDeliveryReport(repo, p, companyId, recipient, reference, mail.receivedAt).catch(() =>
+          console.warn('收件服务器回执保存失败，未更新送达证据'),
+        );
+      }
+      skipped++;
+      continue;
+    }
     let target = emailToTarget.get(sender) ?? null;
     let matchNote = '';
     let isColdLead = false;
 
     // 1. 识别 mailer-daemon / postmaster 硬退信，反查退信指向的客户收件邮箱
     const isBounceMail = Boolean(mail.isBounce) || BOUNCE_SENDER_RE.test(sender) || BOUNCE_BODY_RE.test(`${mail.subject}\n${mail.text}`);
+    if (mail.automated && !isBounceMail && !target) {
+      skipped++;
+      continue;
+    }
     if (!target && isBounceMail) {
       const candidateEmails = new Set<string>();
       if (mail.bounceRecipient) candidateEmails.add(mail.bounceRecipient.toLowerCase());
@@ -1649,6 +1711,7 @@ export async function syncImapMailbox(
       continue;
     }
     const conversation = await repo.ensureConversation(p, companyId, target.customerId);
+    if (mail.automated && !isBounceMail) matchNote = '[自动回复，未确认人工阅读]\n';
     const originalText = `${matchNote}${mail.subject ? `Subject: ${mail.subject}\n\n${mail.text}` : mail.text}`;
     const saved = await repo.createConversationMessage(p, {
       companyId,
@@ -1664,9 +1727,11 @@ export async function syncImapMailbox(
       occurredAt: mail.receivedAt,
     });
     if (saved) {
-      if (!isBounceMail && mail.inReplyTo) await recordThreadHeader(repo, p, saved, sender, mail.inReplyTo).catch(() => undefined);
+      if (!isBounceMail && !mail.automated && mail.inReplyTo)
+        await recordThreadHeader(repo, p, saved, sender, mail.inReplyTo).catch(() => console.warn('IMAP 回信凭证保存失败，按未核验处理'));
       existingRefs.add(extRef);
       imported++;
+      if (mail.automated && !isBounceMail) continue;
       importedMessages.push({
         messageId: saved.id,
         customerId: target.customerId,

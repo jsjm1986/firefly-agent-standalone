@@ -1,3 +1,5 @@
+import { promisesAttachment } from '@firefly/domain';
+import { assertOutboundAllowed } from '../mail/outbound-guard.js';
 import { assertContact } from '../db/customer-verification.js';
 /**
  * 企业邮箱连接（Zoho）确定性 API —— 逐行语义移植旧系统 routes/email-connections.js。
@@ -411,7 +413,7 @@ export async function syncCompanyInbox(context: EmailConnectionRoutesContext, pr
   if (!connection || connection.status !== 'CONNECTED' || !connection.providerAccountId) {
     // 兼容通用企业邮箱（阿里/腾讯/网易/Gmail/Outlook SMTP+IMAP）统一收信入口
     const smtp = await loadStoredSmtpMailbox(repository, principal, companyId);
-    if (smtp?.enabled && smtp.status !== 'DISABLED' && smtp.imapHost) {
+    if (smtp?.enabled && smtp.status === 'READY' && smtp.imapHost) {
       const syncedAt = new Date().toISOString();
       const policyRows = await repository.listWorkspaceRecords(principal, companyId, 'AUTOPILOT_POLICY', 'primary');
       const policy = autopilotPolicySchema.parse(policyRows.find((r) => r.recordKey === 'primary')?.data ?? {});
@@ -628,6 +630,7 @@ export async function sendReviewedCompanyEmail(
 ) {
   const { repository, fetchFn = fetch } = context;
   if (!['OWNER', 'ADMIN', 'OPERATOR'].includes(principal.role)) throw new AppError(403, 'FORBIDDEN', '当前成员无权发送企业邮件');
+  await assertOutboundAllowed(repository, principal);
   const replyDraft = kind === 'reply' ? await repository.getReplyDraft(principal, draftId) : null;
   const outreachDraft = kind === 'outreach' ? await repository.getOutreachDraft(principal, draftId) : null;
   const draft = replyDraft ?? outreachDraft;
@@ -663,10 +666,12 @@ export async function sendReviewedCompanyEmail(
   await assertCurrentClaimBasis(repository, principal, draft.companyId, draft.evidenceClaimIds ?? [], true);
   const connection = await repository.getEmailConnection(principal, draft.companyId);
   const zohoReady = Boolean(connection && connection.status === 'CONNECTED' && connection.providerAccountId);
+  if (!attachments.length && promisesAttachment(draft.localizedText))
+    throw new AppError(409, 'MISSING_ATTACHMENT', '正文提及附件，请添加附件或修改正文。');
   if (zohoReady && attachments.length)
     throw new AppError(409, 'ATTACHMENTS_UNSUPPORTED', '当前 Zoho 通道不能携带附件，邮件未发出。请改用 SMTP 或移除附件。');
   const smtpMailbox = !zohoReady ? await loadStoredSmtpMailbox(repository, principal, draft.companyId) : null;
-  const smtpReady = Boolean(smtpMailbox?.enabled && smtpMailbox.status !== 'DISABLED');
+  const smtpReady = Boolean(smtpMailbox?.enabled && smtpMailbox.status === 'READY');
   if (!zohoReady && !smtpReady) throw new AppError(409, 'EMAIL_NOT_CONNECTED', '企业邮箱尚未完成授权连接');
   const channel = (await repository.listCustomerChannels(principal, draft.customerId)).find(
     (item) => item.id === draft.channelId && item.type === 'EMAIL',
@@ -739,7 +744,7 @@ export async function sendReviewedCompanyEmail(
           to: channel.address,
           startedAt: pending.updatedAt,
           state: 'SENDING',
-          ...(sales ? { kind: 'outreach', customerId: draft.customerId, sales } : {}),
+          ...(sales ? { kind: 'outreach', customerId: draft.customerId, channelId: draft.channelId, sales } : {}),
         });
       }
       return pending;
@@ -863,7 +868,7 @@ export async function sendReviewedCompanyEmail(
         to: channel.address,
         startedAt: pending.updatedAt,
         state: 'SENDING',
-        ...(sales ? { kind: 'outreach', customerId: draft.customerId, sales } : {}),
+        ...(sales ? { kind: 'outreach', customerId: draft.customerId, channelId: draft.channelId, sales } : {}),
       });
     if (pending)
       await repository.appendAudit(principal, { action: 'email.dispatch_reserved', entityType: kind + '_draft', entityId: draftId });
@@ -907,6 +912,7 @@ export async function sendReviewedCompanyEmail(
   const zohoThreadHeaders = replyDraft ? extractMailThreadHeaders(zohoPriorMsgs) : {};
   let response: Response;
   try {
+    await assertOutboundAllowed(repository, principal);
     response = await fetchFn(`${zohoMailBaseUrl(context.env)}/api/accounts/${activeConnection.providerAccountId}/messages`, {
       method: 'POST',
       signal: AbortSignal.timeout(45_000),
@@ -1118,7 +1124,7 @@ export async function registerEmailConnectionRoutes(
       repository.listWorkspaceRecords(request.user, companyId, 'MAILBOX_AUTOMATION'),
     ]);
     const zohoConnected = connection?.status === 'CONNECTED';
-    const smtpConnected = Boolean(smtp?.enabled && smtp.status !== 'DISABLED' && smtp.imapHost);
+    const smtpConnected = Boolean(smtp?.enabled && smtp.status === 'READY' && smtp.imapHost);
     const key = 'zoho-' + connection?.providerAccountId;
     const canSeeSenders = ['OWNER', 'ADMIN', 'OPERATOR'].includes(request.user.role);
     const sync =
@@ -1152,7 +1158,7 @@ export async function registerEmailConnectionRoutes(
       repository.getEmailConnection(request.user, companyId),
       loadStoredSmtpMailbox(repository, request.user, companyId),
     ]);
-    const connected = connection?.status === 'CONNECTED' || Boolean(smtp?.enabled && smtp.status !== 'DISABLED' && smtp.imapHost);
+    const connected = connection?.status === 'CONNECTED' || Boolean(smtp?.enabled && smtp.status === 'READY' && smtp.imapHost);
     if (enabled && !connected) throw new AppError(409, 'EMAIL_NOT_CONNECTED', '企业邮箱尚未完成授权');
     if (enabled && !context.recurring) throw new AppError(409, 'DURABLE_STORAGE_REQUIRED', '定时同步需要持久化存储');
     const subscription = enabled ? randomUUID() : null;
@@ -1176,7 +1182,7 @@ export async function registerEmailConnectionRoutes(
       repository.getEmailConnection(request.user, companyId),
       loadStoredSmtpMailbox(repository, request.user, companyId),
     ]);
-    const connected = connection?.status === 'CONNECTED' || Boolean(smtp?.enabled && smtp.status !== 'DISABLED' && smtp.imapHost);
+    const connected = connection?.status === 'CONNECTED' || Boolean(smtp?.enabled && smtp.status === 'READY' && smtp.imapHost);
     if (!connected) throw new AppError(409, 'EMAIL_NOT_CONNECTED', '企业邮箱尚未完成授权');
     const run = await context.runner.startWorkflow(
       'mailbox_triage',
@@ -1238,7 +1244,7 @@ export async function registerEmailConnectionRoutes(
       loadStoredSmtpMailbox(repository, request.user, draft.companyId),
     ]);
     const fromSender =
-      connection?.status === 'CONNECTED' ? connection.primarySender : smtp?.enabled && smtp.status !== 'DISABLED' ? smtp.senderEmail : null;
+      connection?.status === 'CONNECTED' ? connection.primarySender : smtp?.enabled && smtp.status === 'READY' ? smtp.senderEmail : null;
     if (!fromSender) throw new AppError(409, 'EMAIL_NOT_CONNECTED', '企业邮箱尚未完成授权');
     const channel = (await repository.listCustomerChannels(request.user, draft.customerId)).find(
       (item) => item.id === draft.channelId && item.type === 'EMAIL',

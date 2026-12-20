@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { assertOutboundAllowed } from '../src/mail/outbound-guard.js';
+import { describe, expect, it, vi } from 'vitest';
 import { tradeCore } from '@firefly/domain';
 import { buildServer } from '../src/server.js';
 import { testEnv } from '../src/env.js';
@@ -317,6 +318,17 @@ describe('邮件中心（Mail Center）系统性收发、翻译、AI 写作、PD
           headers: auth(userA.token),
           payload: { customerId: other.customerId, channelId: addr.id, subject: 'Check', localizedText: 'Preview', ...extra },
         });
+      try {
+        vi.stubEnv('FIREFLY_OUTBOUND_MODE', 'simulate');
+        expect((await trySend({ simulateOnly: true })).json()).toMatchObject({ sent: false, simulated: true, toEmail: addr.address });
+        expect((await trySend({})).json().error.code).toBe('OUTBOUND_MODE_CHANGED');
+        await expect(assertOutboundAllowed(repository, pA)).rejects.toMatchObject({ code: 'OUTBOUND_SIMULATED' });
+        vi.stubEnv('FIREFLY_OUTBOUND_MODE', 'live');
+        expect((await trySend({ simulateOnly: true })).json().error.code).toBe('OUTBOUND_MODE_CHANGED');
+        expect(sentMails).toHaveLength(0);
+      } finally {
+        vi.unstubAllEnvs();
+      }
       expect((await trySend({ draftId: savedDraftId, draftKind: 'reply' })).statusCode).toBe(404);
       expect((await trySend({ quoteAttachment: { quoteVersionId: quoteCreated.version.id } })).statusCode).toBe(404);
       expect((await trySend({ attachmentSourceIds: [randomUUID()] })).statusCode).toBe(409);
