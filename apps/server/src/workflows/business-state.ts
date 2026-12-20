@@ -1,7 +1,15 @@
 import type { Principal } from '@firefly/shared';
 import type { Claim, ProfileVersion, Repository, WorkspaceRecord } from '../db/types.js';
-import { applicableClaims, effectiveClaims, loadBusinessClaims, marketFactsFingerprint, normalizedFactText } from '../db/profile-facts.js';
-import { productCapability, deliveryFact, publicValueFact, profileProducts, profileReadiness } from './profile-readiness.js';
+import { applicableClaims, workingClaims, loadBusinessClaims, marketFactsFingerprint, normalizedFactText } from '../db/profile-facts.js';
+import {
+  useFactsForProduct,
+  productCapability,
+  deliveryFact,
+  publicValueFact,
+  profileProducts,
+  profileReadiness,
+  seriesFamilyOf,
+} from './profile-readiness.js';
 import { marketMatchBlocker, reportCountries, reportIsCurrent, scopeText } from './market-selection.js';
 import { storedPortfolio } from './global-market-portfolio.js';
 import type { WorkflowRunner } from './runner.js';
@@ -15,9 +23,9 @@ export async function researchState(repo: Repository, p: Principal, companyId: s
     storedPortfolio(repo, p, companyId),
   ]);
   const blockedCountries = (globalPortfolio?.entries ?? []).filter((e) => e.status !== 'ACTIVE').map((e) => e.countryCode);
-  const facts = effectiveClaims(history);
+  const facts = workingClaims(history); // 内部就绪判定用推理级事实——不因摄入确认阻塞研究启动
   const products = profileProducts(facts, profile ?? undefined).filter((name) => {
-    const ready = profileReadiness(facts, name);
+    const ready = profileReadiness(facts, name, seriesFamilyOf(profile ?? undefined, name));
     return ready.hasProduct && ready.hasUse;
   });
   const markets = reports
@@ -53,6 +61,7 @@ export async function researchState(repo: Repository, p: Principal, companyId: s
     .map((entry) => entry.countryCode);
   return {
     blockedCountries,
+    globalActiveCountries,
     reports,
     targets,
     history,
@@ -73,7 +82,7 @@ export async function researchProgress(repo: Repository, p: Principal, companyId
 
 export async function profileGaps(repo: Repository, p: Principal, companyId: string) {
   const [facts, profile, records] = await Promise.all([
-    loadBusinessClaims(repo, p, companyId),
+    loadBusinessClaims(repo, p, companyId, undefined, 'working'),
     repo.getLatestProfile(p, companyId),
     repo.listWorkspaceRecords(p, companyId, 'PROFILE_GAP'),
   ]);
@@ -86,11 +95,17 @@ export function unresolvedGaps(facts: Claim[], profile: ProfileVersion | null, r
     const field = record.data['field'];
     const name = scopeText(record.data['product']);
     return (name ? [name] : products).some((product) => {
-      const state = profileReadiness(facts, product);
+      const state = profileReadiness(facts, product, seriesFamilyOf(profile ?? undefined, product));
       return field === 'delivery' || field === 'value'
         ? productCapability(facts, product, field === 'delivery' ? deliveryFact : publicValueFact)
         : field === 'application'
-          ? state.hasUse
+          ? record.recordKey.startsWith('public-application:')
+            ? useFactsForProduct(
+                facts.filter((f) => !f.sensitive),
+                product,
+                seriesFamilyOf(profile ?? undefined, product),
+              ).length > 0
+            : state.hasUse
           : field === 'certificate'
             ? state.hasScopedCertificate
             : field === 'product' && state.hasProduct;

@@ -8,9 +8,12 @@ import type { Claim, ProfileVersion, Repository } from '../db/types.js';
 import { chunkText, type UploadStorage } from '../routes/sources.js';
 import { activeWriter, parseMaterialFile } from './source-intake.js';
 import {
+  seriesFamilyOf,
   productCapability,
   deliveryFact,
   publicValueFact,
+  publicUseProposal,
+  useFactsForProduct,
   factsForProduct,
   hasFactSource,
   isCertificateFact,
@@ -63,6 +66,7 @@ export const profileReminderInput = z.object({
 
 type Question = {
   key: string;
+  proposedUse?: string;
   field: 'product' | 'application' | 'certificate' | 'delivery' | 'value';
   product: string;
   question: string;
@@ -85,7 +89,7 @@ export async function pendingProfileQuestion(
 ): Promise<Question | null> {
   const [profile, facts, records] = await Promise.all([
     repository.getLatestProfile(principal, companyId),
-    loadBusinessClaims(repository, principal, companyId),
+    loadBusinessClaims(repository, principal, companyId, undefined, 'working'),
     repository.listWorkspaceRecords(principal, companyId, GAP),
   ]);
   if (!profile) return null;
@@ -95,10 +99,12 @@ export async function pendingProfileQuestion(
   // 资料中已有完整产品和用途时，先复核原文，避免因未确认的附带服务追问无关用途。
   const productNames = profileProducts([...facts, ...waiting.filter(isProductFact)], profile);
   const complete = productNames.some((name) => {
-    const ready = profileReadiness([...facts, ...waiting], name);
+    const ready = profileReadiness([...facts, ...waiting], name, seriesFamilyOf(profile, name));
     return ready.hasProduct && ready.hasUse;
   });
-  const products = complete ? productNames.filter((name) => profileReadiness(facts, name).hasProduct) : productNames;
+  const products = complete
+    ? productNames.filter((name) => profileReadiness(facts, name, seriesFamilyOf(profile, name)).hasProduct)
+    : productNames;
   const keyFor = (field: Question['field'], product: string) =>
     field + ':' + createHash('sha256').update(normalizedFactText(product)).digest('hex');
   const questions: Question[] = [];
@@ -113,7 +119,7 @@ export async function pendingProfileQuestion(
     });
   }
   for (const product of scoped) {
-    const status = profileReadiness(facts, product);
+    const status = profileReadiness(facts, product, seriesFamilyOf(profile, product));
     const pending = factsForProduct(waiting, product);
     if (!status.hasProduct && !pending.some(isProductFact))
       questions.push({
@@ -131,33 +137,44 @@ export async function pendingProfileQuestion(
         question: `「${product}」主要用于什么场景？请补充典型用途或对应规格书。`,
         impact: '用于匹配市场需求和识别买家的采购角色。',
       });
-    // 用户已有原文可供复核时，先让其复核，不重复询问，更不因通用模板要求工厂证书。
-    if (status.hasProduct && status.hasUse && !status.hasScopedCertificate && !pending.some(isCertificateFact))
-      questions.push({
-        key: keyFor('certificate', product),
-        field: 'certificate',
+    const proposedUse = publicUseProposal(facts, product);
+    if (
+      proposedUse &&
+      !useFactsForProduct(
+        waiting.filter((c) => !c.sensitive),
         product,
-        question: `「${product}」是否需要特定资质、授权或检测报告？如适用，请提供范围、有效期或原件。无需资质可选不适用。`,
-        impact: '依赖该资质的采购场景仍待核实，其他市场研究可以继续。',
+        seriesFamilyOf(profile, product),
+      ).length
+    ) {
+      questions.push({
+        key: 'public-' + keyFor('application', product),
+        field: 'application',
+        product,
+        proposedUse,
+        question: '已有内部用途说明。是否同意将这句提交公开用途复核？「' + proposedUse + '」可回复“同意”，直接修改，或下次再补。',
+        impact: '仅提交这一句供复核，原有内部参数不会公开。',
       });
-    if (status.hasProduct && status.hasUse) {
-      for (const field of ['delivery', 'value'] as const) {
-        if (productCapability([...facts, ...waiting], product, field === 'delivery' ? deliveryFact : publicValueFact)) continue;
-        questions.push({
-          field,
-          product,
-          key: keyFor(field, product),
-          question:
-            field === 'delivery'
-              ? '「' + product + '」通常如何交付、需要多久？可提供交期、服务范围或实施周期。暂时不确定可下次补充。'
-              : '「' + product + '」除交期外，有哪项优势可以公开？例如检测指标、兼容范围、实施案例或验收记录，请附可核对的说明。',
-          impact:
-            field === 'delivery'
-              ? '先核实交付能力，避免在开发信中承诺未知条件。'
-              : '核准后用于个性化介绍。涉及客户隐私或保密的内容请勿提供。',
-        });
-      }
     }
+  }
+  // 同族合并提问：≥2 个同族型号齐缺用途时，一次族级提问取代逐型号提问——
+  // 「用途一次挂载全部继承」的提问侧。业主答一次挂到族，全部型号经族谱继承就绪。
+  const appQuestions = questions.filter((q) => q.field === 'application' && !q.proposedUse && q.product);
+  const byFamily = new Map<string, Question[]>();
+  for (const q of appQuestions) {
+    const fam = seriesFamilyOf(profile, q.product);
+    if (fam) byFamily.set(fam, [...(byFamily.get(fam) ?? []), q]);
+  }
+  for (const [fam, members] of byFamily) {
+    if (members.length < 2) continue;
+    for (const q of members) questions.splice(questions.indexOf(q), 1);
+    const names = members.map((q) => q.product);
+    questions.push({
+      key: keyFor('application', fam),
+      field: 'application',
+      product: fam,
+      question: `「${names.join('」「')}」同族产品主要用于什么场景？一次回答即可覆盖全部，或补交资料。`,
+      impact: '族级用途一次挂载全部继承，用于匹配市场需求和识别买家的采购角色。',
+    });
   }
   const byKey = new Map(records.map((item) => [item.recordKey, item.data]));
   const candidates = options.resumeKey ? questions.filter((question) => question.key === options.resumeKey) : questions;
@@ -290,7 +307,21 @@ export function defineProfileClarification(deps: Deps, profileAnalysis: ProfileA
             if (!company) throw notFound('企业');
             const file = answer.type === 'file' ? await parseMaterialFile(deps, revision, answer.filename, answer) : undefined;
             if (file && file.state !== 'ready') return { error: file.reason };
-            const extracted = file?.state === 'ready' ? file.text : answer.type === 'answer' ? answer.text : '';
+            let extracted = file?.state === 'ready' ? file.text : answer.type === 'answer' ? answer.text : '';
+            if (question.proposedUse && answer.type === 'answer') {
+              if (/^(同意|确认|可以|同意公开|确认公开|yes|approve)[。.!！]?$/iu.test(answer.text.trim())) {
+                const facts = await loadBusinessClaims(deps.repository, p, input.companyId, undefined, 'working');
+                if (publicUseProposal(facts, question.product) !== question.proposedUse)
+                  return { error: '原有资料或授权已变化，请直接写下现在可公开的用途，或稍后处理。' };
+                extracted = question.proposedUse;
+              } else if (
+                !isUseFact({ category: 'APPLICATION', claimText: answer.text, evidenceExcerpt: answer.text } as Claim) ||
+                /^(不同意|不可以|否|不要|拒绝|no|取消|以后再说)/i.test(answer.text.trim()) ||
+                answer.text.trim().length < 6
+              ) {
+                return { error: '未保存。请写出希望公开的用途，或选择下次补充。' };
+              }
+            }
             const title =
               file?.state === 'ready'
                 ? file.name
@@ -318,7 +349,12 @@ export function defineProfileClarification(deps: Deps, profileAnalysis: ProfileA
               entityType: 'source',
               entityId: document.id,
               requestId: ctx.stepIdempotencyKey('save-clarification-source-' + revision),
-              after: { field: question.field, product: question.product, runId: ctx.runId },
+              after: {
+                field: question.field,
+                product: question.product,
+                runId: ctx.runId,
+                ...(question.proposedUse ? { confirmedProposal: extracted === question.proposedUse } : {}),
+              },
             });
             return { sourceId: document.id };
           });

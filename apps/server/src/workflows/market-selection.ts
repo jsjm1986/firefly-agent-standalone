@@ -126,7 +126,7 @@ async function currentReportBasis(repository: Repository, p: Principal, companyI
   if (report.modelMode === 'archived-public' && !glassInsulatorArchiveScope({ product, hsCode: scopeText(report.scope['hsCode']) })) {
     throw new AppError(409, 'ARCHIVE_PRODUCT', '这份归档仅适用玻璃制绝缘子，请按本产品重新研究');
   }
-  const facts = await loadBusinessClaims(repository, p, companyId, product || undefined);
+  const facts = await loadBusinessClaims(repository, p, companyId, product || undefined, 'working');
   const fingerprint = marketFactsFingerprint(facts);
   if (!reportIsCurrent(report, fingerprint)) {
     throw new AppError(409, 'MARKET_ANALYSIS_STALE', '报告时效或产品依据已变化，请更新研究后重新选择市场');

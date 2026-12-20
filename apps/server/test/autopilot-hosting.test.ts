@@ -295,6 +295,10 @@ describe('全自动 B2B 外贸托管闭环（SMTP/IMAP、批示包、序列、�
       ],
     });
 
+    await saveAutopilotPolicy(repository, p as never, company.id, { enabled: true, autonomyLevel: 'L0_ADVISORY' });
+    const observe = await runOnceAndWait(app, user.token, company.id);
+    expect(observe.summary).toMatchObject({ autoImported: 0, queuedForApproval: 0, autoSent: 0 });
+    expect(await repository.openDrafts(p as never, company.id)).toHaveLength(0);
     // enabled 闸纪律（BE-00）：未启用托管的企业手动巡检不再自动入池——先启用托管再巡检
     await saveAutopilotPolicy(repository, p as never, company.id, { enabled: true, mode: 'SUPERVISED_BATCH' });
 
@@ -808,7 +812,8 @@ describe('全自动 B2B 外贸托管闭环（SMTP/IMAP、批示包、序列、�
       ],
     });
 
-    // 2a. 只核准产品、未核准用途时，quick-confirm 必须返回 profileReady: false 与明确引导
+    // 2a. 信任倒置：用途事实带原文依据即计入内部就绪（DRAFT 即可）——核准不再门控研究管线，
+    // 只核准产品时 profileReady 已为 true；核准动作本身影响的是对外承诺级使用
     const partialQuick = await app.inject({
       method: 'POST',
       url: `/api/v1/companies/${company.id}/profile/quick-confirm`,
@@ -816,10 +821,10 @@ describe('全自动 B2B 外贸托管闭环（SMTP/IMAP、批示包、序列、�
       payload: { approveClaimIds: [claims[0]!.id] },
     });
     expect(partialQuick.statusCode).toBe(200);
-    expect(partialQuick.json().profileReady).toBe(false);
-    expect(partialQuick.json().missingGuidance).toContain('应用场景');
+    expect(partialQuick.json().profileReady).toBe(true);
+    expect(partialQuick.json().missingGuidance).toBeNull();
 
-    // 补齐用途后 profileReady 变为 true
+    // 核准用途事实（承诺级升格）后就绪保持，批量核准机制照常记账
     const fullQuick = await app.inject({
       method: 'POST',
       url: `/api/v1/companies/${company.id}/profile/quick-confirm`,
@@ -827,6 +832,7 @@ describe('全自动 B2B 外贸托管闭环（SMTP/IMAP、批示包、序列、�
       payload: { approveClaimIds: [claims[1]!.id] },
     });
     expect(fullQuick.json().profileReady).toBe(true);
+    expect(fullQuick.json().approved).toBe(1);
 
     // 建立两位客户：客户 A 用于测试「未绑邮箱先批示→绑邮箱后自动补发→驳回解冻→退订落黑名单」，客户 B 用于测试「mailer-daemon 退信幂等+统一 SMTP 预览发送+报价直发」
     const { analysis } = await repository.createMarketAnalysis(p, {
@@ -983,6 +989,18 @@ describe('全自动 B2B 外贸托管闭环（SMTP/IMAP、批示包、序列、�
     });
     expect(previewRes.statusCode).toBe(200);
     expect(previewRes.json().from).toBe('sales@anbo.test');
+    const emergency = { url: '/api/v1/emergency-stop', headers: auth(user.token) };
+    expect((await app.inject({ ...emergency, method: 'POST' })).statusCode).toBe(200);
+    const count = sentMails.length;
+    const blocked = await app.inject({
+      method: 'POST',
+      url: '/api/v1/outreach-drafts/' + betaNewItem.draftId + '/send-email',
+      headers: auth(user.token),
+      payload: previewRes.json(),
+    });
+    expect(blocked.statusCode).toBe(423);
+    expect(sentMails).toHaveLength(count);
+    expect((await app.inject({ ...emergency, method: 'DELETE' })).statusCode).toBe(200);
     const sendRes = await app.inject({
       method: 'POST',
       url: `/api/v1/outreach-drafts/${betaNewItem.draftId}/send-email`,
@@ -1693,7 +1711,7 @@ describe('全自动 B2B 外贸托管闭环（SMTP/IMAP、批示包、序列、�
     expect(qSend.statusCode).toBe(200);
     expect(qSend.json().sent).toBe(true);
 
-    // 校验已自动创建 POST_QUOTE 序列（recordKey 为 customerId），且旧待批示 RFQ 已自动结案
+    // 校验已自动创建 POST_QUOTE 序列（按项目或报价版本区分），且旧待批示 RFQ 已自动结案
     const seqRecs = await repository.listWorkspaceRecords(p, company.id, 'OUTREACH_SEQUENCE', coldBuyer!.id);
     expect(seqRecs).toHaveLength(1);
     expect(seqRecs[0]!.data).toMatchObject({
@@ -1705,7 +1723,7 @@ describe('全自动 B2B 外贸托管闭环（SMTP/IMAP、批示包、序列、�
     });
 
     // 把报价跟进到期时间回调到过去，触发巡检自动起草 D+3 报价跟进
-    await repository.updateWorkspaceRecord(p, company.id, 'OUTREACH_SEQUENCE', coldBuyer!.id, {
+    await repository.updateWorkspaceRecord(p, company.id, 'OUTREACH_SEQUENCE', seqRecs[0]!.recordKey, {
       ...seqRecs[0]!.data,
       nextStepAt: new Date(Date.now() - 60_000).toISOString(),
     });

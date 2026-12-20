@@ -13,6 +13,7 @@ import {
   isProductFact,
   profileProducts,
   profileReadiness,
+  seriesFamilyOf,
   useFactsForProduct,
 } from './profile-readiness.js';
 import { getLatestTradeAssessmentSummary } from './trade-assessment.js';
@@ -69,7 +70,7 @@ export async function enterpriseBrief(repo: Repository, p: Principal, companyId:
   const products = profileProducts([...backed, ...pending.filter(isProductFact)], profile ?? undefined)
     .filter(matches)
     .map((name) => {
-      const { hasProduct, hasUse } = profileReadiness(backed, name);
+      const { hasProduct, hasUse } = profileReadiness(backed, name, seriesFamilyOf(profile ?? undefined, name));
       return {
         name,
         confirmed: hasProduct,
@@ -86,14 +87,15 @@ export async function enterpriseBrief(repo: Repository, p: Principal, companyId:
               Number(item.exwUnitPrice) > 0 &&
               !!item.leadTime &&
               !!item.paymentTerms &&
-              !!item.loadingPort &&
+              (!!item.loadingPort || /^(?:hours?|seats?|projects?|licenses?|months?|小时|席位|项目|月)$/i.test(item.unit)) &&
               !!item.defaultMarginPct
             );
           })(),
+          seriesFamilyOf(profile ?? undefined, name),
         ),
         ready: hasProduct && hasUse,
         uses: unique(
-          useFactsForProduct(backed, name)
+          useFactsForProduct(backed, name, seriesFamilyOf(profile ?? undefined, name))
             .filter((f) => !f.sensitive)
             .map((f) => f.claimText.slice(0, 240)),
         ).slice(0, 4),
@@ -165,7 +167,9 @@ export async function enterpriseBrief(repo: Repository, p: Principal, companyId:
     profileVersion: profile?.version ?? null,
     sourceCount: sources.size,
     pendingCount: pending.length,
-    confirmedCount: backed.length,
+    // 信任倒置后核验状态与理解状态分离：confirmed 只量「已核准」（核验维度），
+    // 就绪与用途推导走 backed（理解维度）——两者不得再互相假借。
+    confirmedCount: history.filter((f) => f.status === 'APPROVED').length,
     products,
     markets,
     opportunities: opportunities.slice(0, 12),

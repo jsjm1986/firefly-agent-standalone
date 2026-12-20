@@ -228,6 +228,22 @@ describe('全行业 AI 需求推演、同行拦截与跨行业选国闭环', () 
             rerankScore: 1.4,
             authority: 2,
           },
+          {
+            title: 'Beschlussvorlage: Neue Elektrofahrzeuge für den Bauhof',
+            url: 'https://ratsinfo.musterstadt.de/sitzungen/detail/4711',
+            snippet: 'Die Gemeindeverwaltung wird beauftragt, Angebote für Elektrotransporter einzuholen.',
+            siteName: 'Gemeinde Musterstadt Ratsinformationssystem',
+            rerankScore: 2.0,
+            authority: 3,
+          },
+          {
+            title: 'Gremienkalender und Beschlüsse der Stadt',
+            url: 'https://musterstadt.gremien.info/public/meetings',
+            snippet: 'Öffentliche Sitzungen und Beschlussvorlagen der Stadtverwaltung.',
+            siteName: 'Stadt Musterstadt Gremienportal',
+            rerankScore: 2.0,
+            authority: 3,
+          },
         ];
       },
       async fetchUrl(url) {
@@ -336,6 +352,12 @@ describe('全行业 AI 需求推演、同行拦截与跨行业选国闭环', () 
       expect(expBody.frontier.seenDomains).toContain('pcm-maker.de');
       expect(expBody.frontier.seenDomains).toContain('bavaria-sofa.de');
       expect(expBody.prospects).toHaveLength(1);
+      // 0.4 评分诚实化：市政议事/委员会信息系统是采购决策的发布渠道而非采购主体——
+      // 机械前置拦截，不得入候选池、不得消耗 AI 研判额度、不得因高 rerankScore 伪装成优质候选
+      expect(expBody.prospects.some((row) => String(row.domain ?? '').includes('ratsinfo'))).toBe(false);
+      expect(expBody.prospects.some((row) => String(row.domain ?? '').includes('gremien.info'))).toBe(false);
+      expect(expBody.frontier.seenDomains).not.toContain('ratsinfo.musterstadt.de');
+      expect(expBody.frontier.seenDomains).not.toContain('musterstadt.gremien.info');
 
       const qualified = expBody.prospects[0] as {
         id: string;
@@ -380,6 +402,8 @@ describe('全行业 AI 需求推演、同行拦截与跨行业选国闭环', () 
       expect(customer?.buyerType).toBe('GDP 医药冷链承运商');
       expect(String(customer?.profile?.['businessSummary'] ?? '')).toContain('AI需求研判：');
       expect(String(customer?.profile?.['businessSummary'] ?? '')).toContain('切入建议：');
+      // 0.4 评分诚实化：研判阶段随转化穿透客户档案——BE-06 自动放行闸据此分辨 AI 研判分与启发式噪声分
+      expect(customer?.profile?.['aiQualificationStage']).toBe('WEBSITE_DEEP_AI');
     } finally {
       await app.close();
     }

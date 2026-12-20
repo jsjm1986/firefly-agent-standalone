@@ -10,6 +10,7 @@ import { sourceDate } from '@firefly/domain';
 import { dailyBuyers, checkPlan } from './buyer-plan.js';
 import { domainKey as buyerDomain } from '../db/customer-intake.js';
 import { enterpriseSource } from './enterprise-brief.js';
+import { resolveClaimProduct } from '../db/product-identity.js';
 import { profilePassages } from './profile-passages.js';
 import { assertContact } from '../db/customer-verification.js';
 import { assessConversationInquiry } from '../conversations/inquiry-assessment.js';
@@ -593,7 +594,7 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
         ]);
         if (!company) throw new AppError(404, 'COMPANY_NOT_FOUND', '企业不存在');
         const fetcher = deps.websiteSourceFetcher;
-        const facts = await loadBusinessClaims(repository, p, input.companyId);
+        const facts = await loadBusinessClaims(repository, p, input.companyId, undefined, 'working');
         const products = profileProducts(facts);
         const incomplete = products.filter((product) => {
           const readiness = profileReadiness(facts, product);
@@ -655,7 +656,7 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
         const eligibleIds = new Set(eligible.map((src) => src.id));
         const eligibleChunks = chunks.filter((item) => eligibleIds.has(item.sourceId));
         const sourceText = eligibleChunks.map((item) => item.content).join('\n\n');
-        return { company, sources: eligible, chunks: eligibleChunks, sourceText, incomplete, warnings };
+        return { company, sources: eligible, chunks: eligibleChunks, sourceText, incomplete, warnings, existingProducts: products };
       });
       const generated = await ctx.step('call-model', async () =>
         gateway.generateEnterpriseProfile({
@@ -668,6 +669,17 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
       const persisted = await ctx.step('validate-persist', async () => {
         const m = modelMeta(generated);
         const allowedSources = new Set(loaded.sources.map((source) => source.id));
+        const generatedProfile = obj(obj(generated)['profile']);
+        const seriesRows = arr(generatedProfile['productSeries']);
+        const seriesProducts = seriesRows.flatMap((row) => {
+          const value = obj(row)['product'];
+          return typeof value === 'string' && value.trim() ? [value.trim()] : [];
+        });
+        const coreNames = arr(generatedProfile['coreProducts']).flatMap((row) => {
+          const value = obj(row)['nameZh'];
+          return typeof value === 'string' && value.trim() ? [value.trim()] : [];
+        });
+        const registry = [...seriesProducts, ...coreNames];
         const result = await repository.createProfile(p, {
           id: input.profileId ?? ctx.runId,
           companyId: input.companyId,
@@ -683,7 +695,10 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
                 ? claim['evidenceSourceId']
                 : undefined;
             const category = String(claim['category'] ?? 'GENERAL');
-            const product = scopeText(claim['product']).slice(0, 200);
+            const rawProduct = scopeText(claim['product']).slice(0, 200);
+            const product = rawProduct
+              ? resolveClaimProduct(rawProduct, registry, loaded.existingProducts ?? []).slice(0, 200)
+              : rawProduct;
             let excerpt = scopeText(claim['evidenceExcerpt']).slice(0, 600);
             const parts = sourceId ? loaded.chunks.filter((part) => part.sourceId === sourceId) : [];
             const isAnswer = loaded.sources.some((s) => s.id === sourceId && s.title.startsWith('企业画像对话补充'));
@@ -809,7 +824,7 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
         if (scope.sourceMode === 'procurement' && !countriesInScope(scope)?.size) {
           throw new AppError(422, 'PROCUREMENT_MARKETS_REQUIRED', '请选择要查询采购公告的国家或地区');
         }
-        const allClaims = await loadBusinessClaims(repository, p, input.companyId);
+        const allClaims = await loadBusinessClaims(repository, p, input.companyId, undefined, 'working');
         const products = profileProducts(allClaims, profile);
         const product = scopeText(scope['product']) || (products.length === 1 ? products[0]! : '');
         if (product) scope['product'] = product;
@@ -1298,7 +1313,7 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
           } as Record<string, unknown>,
           allowed: new Set([selected.countryCode]),
         };
-        const claims = await loadBusinessClaims(repository, p, input.companyId, selected.product);
+        const claims = await loadBusinessClaims(repository, p, input.companyId, selected.product, 'working');
         if (marketFactsFingerprint(claims) !== selected.fingerprint) {
           throw new AppError(409, 'SCOPED_FACTS_CHANGED', '该产品的已确认事实有更新，请重新选择目标市场');
         }
@@ -1778,7 +1793,7 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
                 publicTerms: supplementContext['publicTerms'],
                 supplement: { newBuyersNeeded, knownBuyers },
               } as never);
-              return { leads: result.leads };
+              return { leads: result.leads, warning: result.sourceWarning };
             } catch (error) {
               if (!(error instanceof ModelProviderError)) throw error;
               return { leads: [], warning: '追加补查暂未取得可核对的结果，首轮买家和证据已保留。' };
@@ -1788,7 +1803,7 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
             ...completed,
             leads: mergeBuyerResearch(first, extra.leads as unknown as DiscoveryLeadInput[]),
             researchPasses: 2,
-            ...(extra.warning ? { sourceWarning: extra.warning } : {}),
+            ...(extra.warning ? { sourceWarning: [completed['sourceWarning'], extra.warning].filter(Boolean).join(' ') } : {}),
           };
         } else {
           completed = { ...completed, researchPasses: 1 };

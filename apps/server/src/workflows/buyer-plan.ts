@@ -65,7 +65,7 @@ async function authority(repo: Repository, p: Principal) {
 async function scope(repo: Repository, p: Principal, companyId: string, targetId: string) {
   const selected = await matchingTarget(repo, p, companyId, { id: targetId });
   const { product, countryCode, report, fingerprint, applications, requiredSignals, buyerSegments, hsCode } = selected;
-  const readiness = profileReadiness(await loadBusinessClaims(repo, p, companyId, product), product);
+  const readiness = profileReadiness(await loadBusinessClaims(repo, p, companyId, product, 'working'), product);
   if (!readiness.hasProduct || !readiness.hasUse)
     throw new AppError(409, 'PRODUCT_NOT_READY', '请先核对本产品或服务及用途的原文，再设置自动研究');
   const basis = createHash('sha256')

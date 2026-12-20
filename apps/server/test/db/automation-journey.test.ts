@@ -325,11 +325,13 @@ describe.skipIf(!reachable)('外贸自动化旅程与持久化写入', () => {
       })),
     });
     const brief = async () => (await app.inject({ url: '/api/v1/workspace/brief', headers })).json();
+    // 信任倒置：证据事实无需等待批准即满足内部就绪（ready: true）；
+    // pendingCount/confirmedCount 如实保留核验状态——理解进度与核验状态自此分离。
     expect(await brief()).toMatchObject({
       sourceCount: 1,
       pendingCount: 2,
       confirmedCount: 0,
-      products: [{ name: product, ready: false }],
+      products: [{ name: product, ready: true }],
     });
     const { searchEnterpriseSources } = await import('../../src/workflows/enterprise-brief.js');
     expect((await searchEnterpriseSources(repo, p, company.id, '售后培训', 5)).passages).toMatchObject([
@@ -529,7 +531,8 @@ describe.skipIf(!reachable)('外贸自动化旅程与持久化写入', () => {
         },
       ],
     });
-    expect(await get(threadId)).toMatchObject({ action: { kind: 'review', block: { component: 'ClaimReviewList' } } });
+    // 信任倒置：证据事实（含 DRAFT）即满足内部就绪——引导直接推进市场研究，不再推复核流水线
+    expect(await get(threadId)).toMatchObject({ title: '研究哪里值得开发', action: { kind: 'draft', label: '填写市场研究任务' } });
     const hasSources = await app.workflowRunner.startWorkflow(
       'profile_clarification',
       {
@@ -555,7 +558,8 @@ describe.skipIf(!reachable)('外贸自动化旅程与持久化写入', () => {
     expect((await stale('approve-claim', { claimId: claims[0]!.id })).statusCode).toBe(404);
     expect((await repository.listClaims(principal, profile.id)).find((c) => c.id === claims[0]!.id)?.status).not.toBe('APPROVED');
     expect((await approve(claims[0]!.id)).statusCode).toBe(200);
-    expect(await get(threadId)).toMatchObject({ action: { kind: 'review', block: { component: 'ClaimReviewList' } } });
+    // 核验是抽查权利而非进程闸门——批准与否不改变内部就绪与引导方向
+    expect(await get(threadId)).toMatchObject({ title: '研究哪里值得开发', action: { kind: 'draft', label: '填写市场研究任务' } });
     expect((await approve(claims[1]!.id)).statusCode).toBe(200);
     const question = await app.inject({ url: '/api/v1/threads/' + threadId + '/profile-clarifications/' + clarification.runId, headers });
     expect(question.json()).toMatchObject({ status: 'completed', editable: false });
@@ -697,7 +701,8 @@ describe.skipIf(!reachable)('外贸自动化旅程与持久化写入', () => {
     for (const task of initial.tasks) expect((await work('complete-task', { taskId: task.id })).statusCode).toBe(200);
     expect(await inspect()).toMatchObject({ hasConfirmedChannel: true, pendingTasks: 0 });
     expect((await work('update-customer', { customerId, patch: { status: 'READY_FOR_OUTREACH' } })).statusCode).toBe(200);
-    expect(await get(threadId)).toMatchObject({ title: '准备第一封联系草稿', action: { kind: 'draft' } });
+    // The application fact was revoked above. Verifying a channel cannot reinstate it.
+    expect(await get(threadId)).toMatchObject({ title: '补齐产品或用途' });
   });
 
   it('缺少目标市场时保存匹配待办，用户确认以后接着用原条件匹配', async () => {

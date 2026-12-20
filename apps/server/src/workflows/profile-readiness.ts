@@ -1,4 +1,5 @@
 import { normalizedFactText } from '../db/profile-facts.js';
+import { canonicalProductKey } from '../db/product-identity.js';
 import type { Claim, ProfileVersion } from '../db/types.js';
 
 // 一个产品的适用范围、生产条件或限制，不能同时充当「销售该产品」的证据。
@@ -15,7 +16,7 @@ const missingUse =
 const missingUseEn =
   /\b(?:unknown|tbd|tbc|n\/a|unspecified|unconfirmed|not (?:yet )?(?:specified|provided|confirmed|defined|known|stated|listed|disclosed)|to be (?:confirmed|determined)|no (?:known |verified |specific )?(?:use|application|scenario)s?)\b/;
 const excludedUse =
-  /不适用|不(?:得|可|能|宜)?用于|禁止(?:使用|用于)|严禁|请勿|不支持该场景|\b(?:not (?:suitable|applicable|intended|recommended|for|to be used|used)|(?:do|must|should|can) not (?:use|be used)|cannot be used|prohibited|unsuitable)\b/;
+  /no se puede (?:usar|utilizar)|não (?:pode|deve) ser (?:utilizado|usado)|không (?:được )?sử dụng|لا يستخدم|不适用|不(?:得|可|能|宜)?用于|禁止(?:使用|用于)|严禁|请勿|不支持该场景|\b(?:not (?:suitable|applicable|intended|recommended|for|to be used|used)|(?:do|must|should|can) not (?:use|be used)|cannot be used|prohibited|unsuitable)\b/;
 const explicitUse = /(?:用途|应用场景|服务场景)\s*:\s*\S|用于|适合|用来|\b(?:for|used in|used to)\b|\bapplications?\s*:\s*\S/;
 function statesUse(text: string) {
   const value = normalizedFactText(text);
@@ -63,6 +64,26 @@ export function profileProducts(facts: Claim[], profile?: ProfileVersion): strin
 
 export const hasFactSource = (claim: Claim) => Boolean(claim.evidenceSourceId && claim.evidenceExcerpt?.trim());
 
+// 产品的验证族（productSeries.family）——用途族谱继承的解析入口。profile 缺位时返回 undefined，调用方退化为现状语义。
+export function seriesFamilyOf(profile: ProfileVersion | undefined, product: string): string | undefined {
+  const rows = profile?.profile['productSeries'];
+  if (!Array.isArray(rows)) return undefined;
+  const key = canonicalProductKey(product);
+  if (!key) return undefined;
+  for (const row of rows) {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+    const record = row as Record<string, unknown>;
+    if (
+      typeof record['product'] === 'string' &&
+      typeof record['family'] === 'string' &&
+      canonicalProductKey(record['product']) === key &&
+      canonicalProductKey(record['family']) !== key
+    )
+      return record['family'];
+  }
+  return undefined;
+}
+
 const GENERIC_PRODUCT_LABEL = /^(?:通用|企业通用|全系列|全部产品|主营产品|公司产品|all|general|company[-_\s]?wide)$/i;
 
 // 中文品类词的通用名词尾：热敏电阻「器」/排刀「机」/传感「器」/检测「设备」等。
@@ -95,11 +116,12 @@ export function factsForProduct(facts: Claim[], product: string): Claim[] {
  * 2. 若无直接命中，则回落到企业通用级（`claim.product` 为空/通用）且未特指其他独立产品的用途主张，
  *    或以该产品所属品类前缀标注（且该前缀本身不是另一条独立核心产品线）的用途主张。
  */
-export function useFactsForProduct(facts: Claim[], product: string): Claim[] {
+export function useFactsForProduct(facts: Claim[], product: string, family?: string): Claim[] {
   const key = normalizedFactText(product);
   if (!key) return [];
   const direct = factsForProduct(facts, product).filter(isUseFact);
   if (direct.length > 0) return direct;
+  const familyKey = family ? normalizedFactText(family) : '';
 
   const coreProductKeys = new Set(
     facts
@@ -116,6 +138,9 @@ export function useFactsForProduct(facts: Claim[], product: string): Claim[] {
     if (isCompanyLevelFact(claim)) {
       return !mentionsOtherKnownProduct(claim, key, otherProductKeys);
     }
+    // 族谱继承：用途显式挂在该产品的验证族（productSeries.family）上时，型号继承——
+    // 「用途一次挂载全部继承」的消费侧语义。族归属为提取期验证事实，不再施加他产品提及守卫。
+    if (familyKey && claim.product && normalizedFactText(claim.product) === familyKey) return true;
     const claimProductKey = normalizedFactText(claim.product!);
     // 如用途主张标在品类总称（如「钢化玻璃绝缘子」），而主营产品拆成具体型号（如「钢化玻璃绝缘子 U120B」），
     // 且总称本身并非另一条独立主营产品时，视为该子型号的有效用途。
@@ -133,22 +158,25 @@ export function useFactsForProduct(facts: Claim[], product: string): Claim[] {
   });
 }
 
-export function profileReadiness(facts: Claim[], product: string) {
+export function profileReadiness(facts: Claim[], product: string, family?: string) {
   const backed = facts.filter(hasFactSource);
   const selected = factsForProduct(backed, product);
   const hasProduct = selected.some(isProductFact);
-  const hasUse = hasProduct ? useFactsForProduct(backed, product).length > 0 : selected.some(isUseFact);
+  const hasUse = hasProduct ? useFactsForProduct(backed, product, family).length > 0 : selected.some(isUseFact);
   const hasScopedCertificate = selected.some((claim) => isCertificateFact(claim) && Boolean(claim.product && claim.expiresOn));
   return { hasProduct, hasUse, hasScopedCertificate };
 }
 
 // 只有可定位的肯定原文才支撑能力判断，工厂参数不是服务业的必填项。
+const uncertainFact =
+  /(?:不明确|不确定|不详|无法确认|暂无|待定|尚未|未定|尚无|待确认|没有|不具备|不提供|不支持|不保证|not (?:yet )?(?:confirmed|available|guaranteed|defined|specified|known|supported|certified)|no (?:delivery|support|warranty|capacity)|(?:certified|supported|available)\s*[:=]\s*no\b|unconfirmed|unknown|uncertain|a confirmar|não (?:definido|confirmado|disponível)|sin confirmar|no disponible|chưa xác nhận|غير مؤكد)/iu;
 export function deliveryFact(f: Claim) {
   const valid = (s: string) =>
+    !uncertainFact.test(s) &&
     !/(?:待补|待核|暂无|未提供|尚未|不支持|未确认|未知|无产能|没有|不具备|待定|无法|预计|unknown|pending|unconfirmed|not available|cannot|not yet|tbd|\?)/iu.test(
       s,
     ) &&
-    /交期|交货期|交付(?:能力|周期|时间|方式)|上线周期|部署(?:方式|周期)|云端部署|私有化部署|本地部署|响应时[间限]|实施周期|年产|月产|产能|日处理|服务范围|起订|\b(?:delivery time|implementation time|lead time|production capacity|support hours|deployment|sla|moq)\b/i.test(
+    /prazo de entrega|plazo de entrega|délai de livraison|thời gian giao hàng|مدة التسليم|lieferzeit|交期|交货期|交付(?:能力|周期|时间|方式)|上线周期|部署(?:方式|周期)|云端部署|私有化部署|本地部署|响应时[间限]|实施周期|年产|月产|产能|日处理|服务范围|起订|\b(?:delivery time|implementation time|lead time|production capacity|support hours|deployment|sla|moq)\b/i.test(
       s,
     );
   return hasFactSource(f) && valid(f.claimText) && valid(f.evidenceExcerpt!);
@@ -156,9 +184,12 @@ export function deliveryFact(f: Claim) {
 export function publicValueFact(f: Claim) {
   if (f.sensitive || !hasFactSource(f)) return false;
   const valid = (s: string) =>
+    !uncertainFact.test(s) &&
     s.trim().length >= 4 &&
     !(
-      /交期|交货期|交付周期|上线周期|实施周期|产能|起订|lead time|delivery time|moq/i.test(s) &&
+      /prazo de entrega|plazo de entrega|délai de livraison|thời gian giao hàng|مدة التسليم|lieferzeit|交期|交货期|交付周期|上线周期|实施周期|产能|起订|lead time|delivery time|moq/i.test(
+        s,
+      ) &&
       !/精度|工艺|检测|材质|定制|质检|案例|兼容|集成|性能|覆盖|验收|双语|多语|专利|质保|tested|custom|certified|integration|compatible|performance|warranty/i.test(
         s,
       )
@@ -179,12 +210,12 @@ export function productCapability(facts: Claim[], product: string, predicate: (f
         (!f.product && !others.some((k) => normalizedFactText(f.claimText + ' ' + f.evidenceExcerpt).includes(normalizedFactText(k))))),
   );
 }
-export function commercialReadiness(facts: Claim[], product: string, selected: boolean, priced: boolean) {
-  const { hasUse, hasProduct } = profileReadiness(facts, product);
+export function commercialReadiness(facts: Claim[], product: string, selected: boolean, priced: boolean, family?: string) {
+  const { hasUse, hasProduct } = profileReadiness(facts, product, family);
   const research = hasProduct && hasUse;
   const matching = research && selected;
   const publicFacts = facts.filter((f) => !f.sensitive);
-  const publicUse = useFactsForProduct(publicFacts, product).length > 0;
+  const publicUse = useFactsForProduct(publicFacts, product, family).length > 0;
   const delivery = productCapability(facts, product, deliveryFact);
   const value = productCapability(publicFacts, product, publicValueFact);
   const outreach = matching && publicUse && delivery && value;
@@ -200,4 +231,38 @@ export function commercialReadiness(facts: Claim[], product: string, selected: b
   const beforePricing = [...missing];
   if (!priced) missing.push('核对单价、毛利、付款、交付地和交期');
   return { research, matching, outreach, quotation, beforePricing, missing, next: missing[0] ?? '按客户询价核对数量、成本有效期和条款' };
+}
+
+// A suggestion for an editable user note only. Never change approval or publication scope here.
+export function publicUseProposal(facts: Claim[], product: string): string | undefined {
+  const uses = useFactsForProduct(facts, product).filter((f) => hasFactSource(f) && f.status === 'APPROVED');
+  if (
+    !uses.length ||
+    uses.some((f) => !f.sensitive) ||
+    !factsForProduct(facts, product).some((f) => isProductFact(f) && !f.sensitive && f.status === 'APPROVED' && hasFactSource(f))
+  )
+    return;
+  for (const f of uses) {
+    const text = f.claimText.normalize('NFKC').trim();
+    if (!text.startsWith(product) || !text.slice(product.length).match(/^\s*(?:主要)?(?:用于|适用于|应用于|服务于|is used for\b)/i))
+      continue;
+    // Only remove measured specifications. Do not copy customer identities, prices or qualifications.
+    const proposal = text
+      .replace(
+        /\d+(?:\.\d+)?\s*(?:[a-zA-Z%μ°]+\s*)?(?:[–—~至-]\s*\d+(?:\.\d+)?)?\s*(?:kV|V|kW|MW|W|mA|A|Hz|MHz|GHz|mm|cm|kg|MPa|bar|GB|TB|Mbps|毫秒|毫米|厘米|公斤|千瓦|伏特|千伏)(?![a-z])/giu,
+        '',
+      )
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (
+      proposal === text ||
+      proposal.length > 116 ||
+      proposal.length < product.length + 5 ||
+      /[\d@#<>$%:;/]|[限仅否无未不禁]|公司|客户|集团|项目|专用|价格|合同|内部|保密|涉密|私有|特殊|绝密|[≥≤]|至少|最多|以上|以下|超过|高于|低于|不得|\b(?:only|not|secret|confidential|above|below|under|forbidden|exclusive)\b/i.test(
+        proposal.slice(product.length),
+      )
+    )
+      continue;
+    if (isUseFact({ ...f, claimText: proposal })) return proposal;
+  }
 }

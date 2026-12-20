@@ -1315,6 +1315,9 @@ export async function executeFrontierExplorationRound(
           for (const item of items) {
             const domain = cleanDomainHost(item.url);
             if (!domain || isBlockedHost(domain, plan.countryCode)) continue;
+            // 市政议事/委员会信息发布系统（ratsinfo 系、gremien.info）是采购决策的发布渠道而非采购主体，
+            // 永不得作为候选企业入池——0.4 评分诚实化：ratsinfo.hellenthal.de 曾凭启发式 94 分登顶蜀宇候选池。
+            if (/ratsinfo|gremien\.info/i.test(domain)) continue;
             if (/\/(?:news|blog|articles?|press-releases?|202[0-9]\/\d{2})\//i.test(item.url) && slice.dimension !== 'SNOWBALL_AWARD') {
               continue;
             }
@@ -1537,7 +1540,13 @@ export async function executeFrontierExplorationRound(
 
   // 5) 自动雪球种子生成：仅从通过 AI 研判的高分带官网新买家中自动追加 1 条待探索雪球切片
   const topNew = newProspects
-    .filter((p) => p.domain && p.matchScore >= 72 && !p.snowballFrom)
+    .filter(
+      (p) =>
+        p.domain &&
+        p.matchScore >= 72 &&
+        !p.snowballFrom &&
+        (p.aiQualificationStage === 'SNIPPET_AI' || p.aiQualificationStage === 'WEBSITE_DEEP_AI'),
+    )
     .sort((a, b) => b.matchScore + b.authorityScore - (a.matchScore + a.authorityScore))[0];
   if (topNew && slices.filter((s) => s.dimension.startsWith('SNOWBALL_')).length < 8) {
     const autoMode =

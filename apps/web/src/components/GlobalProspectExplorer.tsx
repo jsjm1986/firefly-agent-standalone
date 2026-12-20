@@ -42,6 +42,13 @@ const DIM_FILTER_TABS: Array<{ key: DimFilter; label: string }> = [
   { key: 'SNOWBALL', label: '雪球裂变' },
 ];
 
+/** 0.4 评分诚实化：AI 研判过的候选其 matchScore 才是资格分；HEURISTIC/UNVERIFIED 的只是搜索相关度，不得参与排序加分与百分比展示。 */
+function isAiReviewed(item: { aiQualificationStage?: string; aiVerdict?: string }): boolean {
+  if (item.aiQualificationStage === 'SNIPPET_AI' || item.aiQualificationStage === 'WEBSITE_DEEP_AI') return true;
+  if (!item.aiQualificationStage && item.aiVerdict && item.aiVerdict !== 'UNVERIFIED') return true;
+  return false;
+}
+
 function safeHref(url?: string): string | undefined {
   if (!url) return undefined;
   try {
@@ -624,11 +631,22 @@ export function GlobalProspectExplorer({
         return true;
       })
       .sort((a, b) => {
-        if (sortBy === 'round') return b.discoveryRound - a.discoveryRound || b.matchScore - a.matchScore;
-        if (sortBy === 'match') return b.matchScore - a.matchScore || b.authorityScore - a.authorityScore;
-        if (sortBy === 'authority') return b.authorityScore - a.authorityScore || b.matchScore - a.matchScore;
-        const scoreA = a.matchScore * 0.55 + a.authorityScore * 0.45 + (a.domain ? 8 : 0) + (a.discoveredEmails?.length ? 6 : 0);
-        const scoreB = b.matchScore * 0.55 + b.authorityScore * 0.45 + (b.domain ? 8 : 0) + (b.discoveredEmails?.length ? 6 : 0);
+        const reviewedDelta = Number(isAiReviewed(b)) - Number(isAiReviewed(a));
+        if (sortBy === 'round') return b.discoveryRound - a.discoveryRound || reviewedDelta || b.matchScore - a.matchScore;
+        if (sortBy === 'match') return reviewedDelta || b.matchScore - a.matchScore || b.authorityScore - a.authorityScore;
+        if (sortBy === 'authority') return b.authorityScore - a.authorityScore || reviewedDelta || b.matchScore - a.matchScore;
+        const scoreA =
+          Number(isAiReviewed(a)) * 1000 +
+          a.matchScore * 0.55 +
+          a.authorityScore * 0.45 +
+          (a.domain ? 8 : 0) +
+          (a.discoveredEmails?.length ? 6 : 0);
+        const scoreB =
+          Number(isAiReviewed(b)) * 1000 +
+          b.matchScore * 0.55 +
+          b.authorityScore * 0.45 +
+          (b.domain ? 8 : 0) +
+          (b.discoveredEmails?.length ? 6 : 0);
         return scoreB - scoreA;
       });
   }, [prospects, statusFilter, onlyWithDomain, sliceFilter, searchText, sortBy]);
@@ -1423,10 +1441,16 @@ export function GlobalProspectExplorer({
 
                         <td className="pe-num">
                           <div className="pe-score-stack">
-                            <span>匹配 {item.matchScore}</span>
-                            <div className="pe-score-bar">
-                              <span style={{ width: `${Math.min(100, item.matchScore)}%` }} />
-                            </div>
+                            {isAiReviewed(item) ? (
+                              <>
+                                <span>匹配 {item.matchScore}</span>
+                                <div className="pe-score-bar">
+                                  <span style={{ width: `${Math.min(100, item.matchScore)}%` }} />
+                                </div>
+                              </>
+                            ) : (
+                              <span className="pe-tag pe-tag-muted">待研判</span>
+                            )}
                             <span className="pe-metric-sub">权威 {item.authorityScore}</span>
                           </div>
                         </td>

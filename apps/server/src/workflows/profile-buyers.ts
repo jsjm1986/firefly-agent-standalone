@@ -335,7 +335,7 @@ export function profileBuyerGroups(
       );
       const known = documentedBuyerFacts(selected);
       const context = selected.map((f) => f.claimText).join(' ');
-      const { hasProduct, hasUse } = profileReadiness(facts, product);
+      const { hasProduct, hasUse } = profileReadiness(facts, product, series.get(norm(product))?.family);
       const ready = hasProduct && hasUse;
       const add = (r: ProfileBuyerRoute, basis: Row['basis']) => addRoute(rows, ready, excluded, { ...r, product }, basis);
       for (const r of routes) if (norm(r.product) === norm(product)) add(r, 'INFERRED');

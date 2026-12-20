@@ -5,10 +5,11 @@ import { AppError, type BusinessGuide, type BusinessGuideAction, type Principal 
 import { directory } from '@firefly/domain';
 import { writeRoles } from '../auth/index.js';
 import type { Company, Repository } from '../db/types.js';
-import { listTradeOrders } from '../routes/trade-orders.js';
+import { listTradeOrders, pendingOrderActions } from '../routes/trade-orders.js';
 import { buyerReviewOf, claimReviewListBlock, leadTableBlock, targetMarketSelectorBlock } from '../tools/ui-blocks.js';
 import { matchingTarget, scopeText } from './market-selection.js';
-import { hasFactSource, isProductFact, isUseFact } from './profile-readiness.js';
+import { salesContext, decideSales } from './sales-decision.js';
+import { hasFactSource, isProductFact, isUseFact, profileReadiness, publicUseProposal, useFactsForProduct } from './profile-readiness.js';
 
 type Action = BusinessGuideAction & { label: string };
 type Scope = {
@@ -77,6 +78,108 @@ export async function businessGuide(repository: Repository, principal: Principal
       )
       .map((customer) => [customer.id, customer.legalName]),
   );
+  let context: ReturnType<typeof salesContext> | undefined;
+  const readinessGuide = async (customer: (typeof customers)[number]) => {
+    const ctx = await (context ??= salesContext(repository, principal, companyId));
+    const decision = decideSales(ctx, customer);
+    if (decision.route === 'PROSPECT' || decision.route === 'RFQ') {
+      const channels = (await repository.listCustomerChannels(principal, customer.id)).filter(
+        (channel) =>
+          ['EMAIL', 'WHATSAPP', 'LINKEDIN', 'FACEBOOK'].includes(channel.type) &&
+          ['OPERATOR_CONFIRMED', 'VERIFIED'].includes(channel.verificationStatus) &&
+          (!decision.address || (channel.type === 'EMAIL' && channel.address.trim().toLowerCase() === decision.address)),
+      );
+      if (channels.length === 1) return;
+      return guide(
+        '先核对收件渠道',
+        customer.legalName + (channels.length ? ' 有多个已确认渠道，请指定本次收件地址。' : ' 暂无符合本次联系要求的已确认渠道。'),
+        { kind: 'link', label: '核对联系渠道', to: customerLink(customer.id, 'ops') },
+        true,
+      );
+    }
+    const product = decision.product;
+    if (product && decision.block === 'PROFILE_NOT_READY' && decision.reason === '补充可公开的应用场景') {
+      const pending = profile
+        ? useFactsForProduct(
+            (await repository.listClaims(principal, profile.id)).filter(
+              (f) => !f.sensitive && ['DRAFT', 'PENDING'].includes(f.status) && hasFactSource(f),
+            ),
+            product,
+          )
+        : [];
+      if (pending.length) {
+        if (!canReview) return guide('等待公开用途复核', '已有待核对的用途说明，请让有复核权限的同事处理。');
+        const block = await claimReviewListBlock(
+          repository,
+          principal,
+          companyId,
+          pending,
+          await repository.listSources(principal, companyId),
+        );
+        if (block)
+          return guide(
+            '核对公开用途',
+            '已有用途说明，请核对原文后决定能否用于对外沟通。',
+            { kind: 'review', block, label: '核对原文' },
+            true,
+          );
+      }
+      const proposal = publicUseProposal(ctx.facts, product);
+      if (proposal)
+        return guide(
+          '确认一句可公开的用途',
+          '已有内部说明，拟去掉规格参数。请核对范围是否准确，可编辑或稍后处理。原资料保持内部可见。',
+          {
+            kind: 'draft',
+            label: '核对公开表述',
+            text: '请将下面这句作为我确认可公开的用途原文加入本方资料，提交画像复核。保留原有资料的保密设置。\n' + proposal,
+          },
+          true,
+        );
+    }
+    const market = decision.block?.startsWith('MARKET_') || decision.reason === '选择目标市场';
+    const needsProduct = decision.block === 'PRODUCT_UNCLEAR';
+    if (product && market && !profileReadiness(ctx.facts, product).hasUse)
+      return guide(
+        '补齐产品或用途',
+        customer.legalName + ' · 当前产品的已核准用途不足，先核对原有依据，再恢复市场开发。',
+        {
+          kind: 'draft',
+          label: '核对产品用途',
+          text: '请核对「' + product + '」目前可用的用途依据。已撤回的事实不可直接恢复，缺少依据时请向我确认。',
+        },
+        true,
+      );
+    if (market)
+      return guide(
+        '先核对开发市场',
+        customer.legalName + ' · ' + decision.reason,
+        { kind: 'link', label: '查看市场和授权', to: '/market?' + new URLSearchParams({ company: companyId }) },
+        true,
+      );
+    if (decision.block === 'PROFILE_NOT_READY')
+      return guide(
+        '先核对一项资料',
+        customer.legalName + ' · ' + decision.reason,
+        {
+          kind: 'draft',
+          label: '核对已有资料',
+          text:
+            '请先查已有资料，针对「' +
+            (product ?? '本次产品或服务') +
+            '」只处理这一项：' +
+            decision.reason +
+            '。已有依据请给我可复核的表述，找不到再问我。',
+        },
+        true,
+      );
+    return guide(
+      needsProduct ? '先确认本次产品或服务' : '先核对客户安排',
+      customer.legalName + ' · ' + decision.reason + (needsProduct ? '。请在客户 AI 档案里核对绑定产品。' : ''),
+      { kind: 'link', to: customerLink(customer.id, 'ops'), label: needsProduct ? '核对客户和产品' : '查看客户安排' },
+      true,
+    );
+  };
   if (scope.customerId && scope.intent && canWrite) {
     const selected = customers.find((c) => c.id === scope.customerId);
     if (selected?.status === 'DISQUALIFIED')
@@ -125,6 +228,8 @@ export async function businessGuide(repository: Repository, principal: Principal
       customers.some((item) => item.id === scope.customerId && item.status === 'READY_FOR_OUTREACH') &&
       !conversation?.lastMessageAt
     ) {
+      const prerequisite = selected && (await readinessGuide(selected));
+      if (prerequisite) return prerequisite;
       return guide('准备第一封联系草稿', `根据「${name}」的情况拟稿，提交给你复核，发送前还会请你确认。`, {
         kind: 'draft',
         label: '填写拟稿任务',
@@ -150,8 +255,9 @@ export async function businessGuide(repository: Repository, principal: Principal
     );
 
   const dueOrders = orders.filter((order) => order.due.length > 0);
-  if (dueOrders.length)
-    return guide('处理到期订单', `${dueOrders.length} 笔订单有到期事项。查看承诺日期，核对出运、到账或复购记录。`, {
+  const firstDue = pendingOrderActions(dueOrders)[0];
+  if (firstDue)
+    return guide('处理到期订单', dueOrders.length + ' 笔订单有到期事项。先核对 ' + firstDue.when + ' 的' + firstDue.label + '。', {
       kind: 'link',
       to: '/quotation?' + new URLSearchParams({ company: companyId, view: 'orders' }),
       label: '查看待办订单',
@@ -213,31 +319,36 @@ export async function businessGuide(repository: Repository, principal: Principal
   if (verifying)
     return guide(
       '核对一位客户',
-      `先确认 ${verifying.legalName} 的企业信息和联系渠道。完成核对后，就可以准备第一封联系草稿。`,
+      `先确认 ${verifying.legalName} 的企业信息和联系渠道。完成后再核对产品、市场和联系条件。`,
       { kind: 'link', to: customerLink(verifying.id, 'ops'), label: '打开客户核验' },
       true,
     );
 
-  const ready =
-    !scope.later &&
-    customers.find(
-      (customer) =>
-        names.has(customer.id) &&
-        customer.status === 'READY_FOR_OUTREACH' &&
-        !conversations.some((row) => row.customerId === customer.id && row.lastMessageAt),
-    );
-  if (ready && canWrite)
-    return guide(
-      '准备第一封联系草稿',
-      `${ready.legalName} 已可以触达。先看看适合的沟通内容，邮件仍需你复核和确认。`,
-      {
-        kind: 'draft',
-        label: '填写拟稿任务',
-        text: `请为「${ready.legalName}」准备首次联系草稿，沿用已确认的企业事实和渠道，交给我复核。`,
-      },
-      true,
-    );
-
+  let prerequisite: BusinessGuide | undefined;
+  if (!scope.later && canWrite)
+    for (const ready of customers) {
+      if (
+        !names.has(ready.id) ||
+        ready.status !== 'READY_FOR_OUTREACH' ||
+        conversations.some((r) => r.customerId === ready.id && r.lastMessageAt)
+      )
+        continue;
+      const check = await readinessGuide(ready);
+      if (check) {
+        prerequisite ??= check;
+        continue;
+      }
+      return guide(
+        '准备第一封联系草稿',
+        `${ready.legalName} 可以先准备草稿。先看看适合的沟通内容，邮件仍需你复核和确认。`,
+        {
+          kind: 'draft',
+          label: '填写拟稿任务',
+          text: `请为「${ready.legalName}」准备首次联系草稿，沿用已确认的企业事实和渠道，交给我复核。`,
+        },
+        true,
+      );
+    }
   if (!profile && canWrite) {
     const sources = (await repository.listSources(principal, companyId)).filter(
       (s) => !['case-index', '客户研究', '项目与报价'].includes(s.kind) && s.status === 'READY',
@@ -263,26 +374,9 @@ export async function businessGuide(repository: Repository, principal: Principal
     progress: { products, markets },
   } = await researchState(repository, principal, companyId);
   if (!products.length) {
-    const claims = await repository.listClaims(principal, profile.id);
-    const pending = claims.filter(
-      (claim) => ['DRAFT', 'PENDING'].includes(claim.status) && hasFactSource(claim) && (isProductFact(claim) || isUseFact(claim)),
-    );
-    if (pending.length) {
-      if (!canReview) return guide('等待产品资料复核', '已从资料提取产品或用途，请让有复核权限的同事核对原文。复核通过后可继续研究市场。');
-      const block = await claimReviewListBlock(
-        repository,
-        principal,
-        companyId,
-        pending,
-        await repository.listSources(principal, companyId),
-      );
-      if (block)
-        return guide('核对产品和用途', '先看原文，确认你卖什么、产品用在哪里。拿不准的内容可以退回或稍后补充。', {
-          kind: 'review',
-          block,
-          label: '复核企业资料',
-        });
-    }
+    // 信任模型倒置（重构计划 4.1）：DRAFT 事实已计入内部理解——products 为空只可能是
+    // 知识真空缺（用途未载/指称断裂），复核存量事实填不了真缺口，正确引导是下方澄清链。
+    // 异常驱动确认（冲突/敏感/对外绑定）由独立通道浮现，不在此设闸。
     if (!canWrite) return guide('等待产品和用途确认', '企业已有资料，市场研究需要团队确认有出处的产品和用途。');
     const { remaining: gaps } = await profileGaps(repository, principal, companyId);
     const open = gaps.find(({ data }) => data['status'] === 'OPEN');
@@ -304,6 +398,7 @@ export async function businessGuide(repository: Repository, principal: Principal
     );
   }
 
+  if (prerequisite) return prerequisite;
   const jobs = canWrite ? await repository.listCompanyDiscoveryJobs(principal, companyId) : [];
   // 已确认的开发范围优先，未确认的新报告不能打断正在进行的匹配。
   const ordered = [...markets].sort((a, b) => Number(!!b.active.length) - Number(!!a.active.length));
@@ -398,7 +493,7 @@ export async function businessGuide(repository: Repository, principal: Principal
     });
   }
   if (canWrite)
-    return guide('研究哪里值得开发', '已确认至少一款产品和用途。可以让助手先比较公开贸易和采购资料，再由你选择目标市场。', {
+    return guide('研究哪里值得开发', '已具备至少一款产品和用途的依据。可以让助手先比较公开贸易和采购资料，再由你选择目标市场。', {
       kind: 'draft',
       text:
         products.length === 1

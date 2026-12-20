@@ -90,15 +90,11 @@ async function buildScopedPlanInput(
   const reqProdNorm = (input.productName ?? '').trim().toLowerCase();
   const reqIndNorm = (input.industryLabel ?? '').trim().toLowerCase();
   const spec = reqProdNorm
-    ? (allSpecs.find(
-        (s) => s.productName.trim().toLowerCase().includes(reqProdNorm) || reqProdNorm.includes(s.productName.trim().toLowerCase()),
-      ) ?? aiSearchCtx.productSpec)
+    ? (allSpecs.find((s) => s.productName.trim().toLowerCase() === reqProdNorm) ?? aiSearchCtx.productSpec)
     : (aiSearchCtx.productSpec ?? allSpecs[0] ?? null);
   const specMatches = Boolean(
     spec &&
-      (!reqProdNorm ||
-        spec.productName.trim().toLowerCase().includes(reqProdNorm) ||
-        reqProdNorm.includes(spec.productName.trim().toLowerCase())) &&
+      (!reqProdNorm || spec.productName.trim().toLowerCase() === reqProdNorm) &&
       (!input.offeringMode || spec.offeringMode === input.offeringMode) &&
       (!reqIndNorm ||
         spec.industryLabel.trim().toLowerCase().includes(reqIndNorm) ||
@@ -530,6 +526,11 @@ export async function promoteFrontierPoolProspect(
           jobId: batch?.batchId ?? `frontier:${frontierKey}:r${target.discoveryRound}`,
           batchLabel: batch?.batchLabel ?? `「${frontier.countryNameZh || frontier.countryCode}」第 ${target.discoveryRound} 轮勘探`,
           leadId: target.id,
+          product: frontier.productName,
+          sourceUrl: target.sourceUrl,
+          websiteUrl: target.websiteUrl,
+          aiEvidenceQuote: target.aiEvidenceQuote,
+          aiDemandReason: target.aiDemandReason,
           frontierKey,
           round: target.discoveryRound,
           sliceLabel: target.sliceLabel,
@@ -538,11 +539,16 @@ export async function promoteFrontierPoolProspect(
         },
         marketScope: frontier.productName,
         linkedProducts: [frontier.productName],
-        ...(target.aiDemandReason ? { aiDemandReason: target.aiDemandReason } : {}),
+        ...(target.aiDemandReason && target.aiEvidenceQuote
+          ? { aiDemandReason: target.aiDemandReason, aiEvidenceQuote: target.aiEvidenceQuote }
+          : {}),
         ...(target.aiOutreachAngle ? { aiOutreachAngle: target.aiOutreachAngle } : {}),
         ...(typeof target.matchScore === 'number' ? { matchScore: target.matchScore } : {}),
+        ...(target.aiQualificationStage ? { aiQualificationStage: target.aiQualificationStage } : {}),
         note: [
-          target.aiDemandReason ? `AI需求研判：${target.aiDemandReason}` : '',
+          target.aiDemandReason && target.aiEvidenceQuote
+            ? 'AI需求研判：' + target.aiDemandReason + ' 原文「' + target.aiEvidenceQuote + '」 ' + target.sourceUrl
+            : '',
           target.aiOutreachAngle ? `切入建议：${target.aiOutreachAngle}` : '',
           target.summary,
           target.lei ? `LEI ${target.lei}` : '',
@@ -886,7 +892,9 @@ export function defineFrontierExploreWorkflow(deps: DiscoveryFrontierDeps): Work
             title: result.aborted ? '勘探已按要求停止' : `「${countryLabel}」勘探完成`,
             summary: result.aborted
               ? `本轮「${countryLabel}」勘探在写入前已停止：已研判的 ${result.newProspects.length} 家候选按要求全部丢弃，候选池未发生任何变化。`
-              : `第 ${result.roundLog.round} 轮勘探完成：新发现 ${result.newProspects.length} 家候选买家已进入「${countryLabel}」候选池${result.filteredOut.length > 0 ? `，AI 拦截同行/噪声 ${result.filteredOut.length} 家` : ''}。可直接对我说「查看候选池」或「把高分买家入池」。`,
+              : !result.newProspects.length
+                ? `「${countryLabel}」第 ${result.roundLog.round} 轮没有新增候选买家。已有线索仍可在买方线索页核对。本次结果不能说明当地没有采购需求。`
+                : `「${countryLabel}」第 ${result.roundLog.round} 轮新增 ${result.newProspects.length} 家候选买家${result.filteredOut.length > 0 ? `，另排除 ${result.filteredOut.length} 家不匹配企业` : ''}。请先核对企业主体与采购依据，再决定是否存入客户池。`,
           }).catch(() => undefined);
         }
         // 步骤结果只保留精简投影——完整候选对象体积大且不重现业务状态（落库为准）。
@@ -910,6 +918,7 @@ export function defineFrontierExploreWorkflow(deps: DiscoveryFrontierDeps): Work
             countryCode: prospect.countryCode,
             buyerRole: prospect.buyerRole,
             matchScore: prospect.matchScore,
+            aiQualificationStage: prospect.aiQualificationStage,
             sliceLabel: prospect.sliceLabel,
             ...(prospect.snowballFrom ? { snowballFrom: prospect.snowballFrom } : {}),
           })),

@@ -109,9 +109,12 @@ export function intakeRows(
             ...(row.importStage ? { importStage: row.importStage } : {}),
             marketScope: row.marketScope || '',
             ...(row.linkedProducts?.length ? { linkedProducts: [...new Set(row.linkedProducts.filter(Boolean))] } : {}),
-            ...(row.aiDemandReason ? { aiDemandReason: row.aiDemandReason } : {}),
+            ...(row.aiDemandReason
+              ? { aiDemandReason: row.aiDemandReason, ...(row.aiEvidenceQuote ? { aiEvidenceQuote: row.aiEvidenceQuote } : {}) }
+              : {}),
             ...(row.aiOutreachAngle ? { aiOutreachAngle: row.aiOutreachAngle } : {}),
             ...(typeof row.matchScore === 'number' ? { matchScore: row.matchScore } : {}),
+            ...(row.aiQualificationStage ? { aiQualificationStage: row.aiQualificationStage } : {}),
           },
           contacts: [],
           createdAt: stamp,
@@ -128,7 +131,9 @@ export function intakeRows(
           profileUpdated = true;
         }
       }
-      if (row.aiDemandReason && nextProf.aiDemandReason !== row.aiDemandReason) {
+      if (row.aiDemandReason && (nextProf.aiDemandReason !== row.aiDemandReason || nextProf.aiEvidenceQuote !== row.aiEvidenceQuote)) {
+        if (row.aiEvidenceQuote) nextProf.aiEvidenceQuote = row.aiEvidenceQuote;
+        else delete nextProf.aiEvidenceQuote;
         nextProf.aiDemandReason = row.aiDemandReason;
         profileUpdated = true;
       }
@@ -138,6 +143,10 @@ export function intakeRows(
       }
       if (typeof row.matchScore === 'number' && nextProf.matchScore !== row.matchScore) {
         nextProf.matchScore = row.matchScore;
+        profileUpdated = true;
+      }
+      if (row.aiQualificationStage && nextProf.aiQualificationStage !== row.aiQualificationStage) {
+        nextProf.aiQualificationStage = row.aiQualificationStage;
         profileUpdated = true;
       }
       if (row.note && !nextProf.businessSummary) {

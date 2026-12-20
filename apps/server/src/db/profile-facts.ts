@@ -92,6 +92,35 @@ export function effectiveClaims(history: Claim[], today = new Date().toISOString
   return result;
 }
 
+/**
+ * 内部推理级事实集（信任模型倒置 · 重构计划 4.1）。
+ *
+ * 与 effectiveClaims（对外承诺级）的差异：放行 DRAFT/PENDING——内部推理（就绪判定/市场研究/
+ * 找客/资格研判）最坏代价是浪费算力，不应被摄入时确认阻塞；REJECTED 永远尊重（业主已否决）。
+ * 同文本冲突时 APPROVED 优先于未决版本；证据要求不下放——各消费点按自身判据
+ * （如 hasFactSource）继续把关，本函数只解决「审批状态不应阻塞内部理解」。
+ */
+export function workingClaims(history: Claim[], today = new Date().toISOString().slice(0, 10)): Claim[] {
+  const priority = (c: Claim) => (c.status === 'APPROVED' ? 0 : 1);
+  const ordered = [...history].sort((a, b) => priority(a) - priority(b));
+  const decided = new Set<string>();
+  const filled = new Set<string>();
+  const result: Claim[] = [];
+  for (const claim of ordered) {
+    if (!['APPROVED', 'REJECTED', 'SUPERSEDED', 'DRAFT', 'PENDING'].includes(claim.status)) continue;
+    const text = textKey(claim);
+    if (decided.has(text)) continue;
+    decided.add(text);
+    if (claim.status === 'REJECTED' || claim.status === 'SUPERSEDED') continue;
+    const slot = slotKey(claim);
+    if (slot && filled.has(slot)) continue;
+    if (slot) filled.add(slot);
+    if (claim.expiresOn && claim.expiresOn < today) continue;
+    result.push(claim);
+  }
+  return result;
+}
+
 export function applicableClaims(claims: Claim[], product?: string): Claim[] {
   return product ? claims.filter((claim) => !claim.product || normalizedFactText(claim.product) === normalizedFactText(product)) : claims;
 }
@@ -100,16 +129,19 @@ export function businessProfile(profile: ProfileVersion, claims: Claim[]): Profi
   return {
     ...profile,
     profile: {
-      approvedFacts: claims.map(({ id, category, product, claimText, evidenceSourceId, evidenceExcerpt, expiresOn, sensitive }) => ({
-        id,
-        category,
-        product,
-        claimText,
-        evidenceSourceId,
-        evidenceExcerpt,
-        expiresOn,
-        sensitive,
-      })),
+      approvedFacts: claims.map(
+        ({ id, category, product, claimText, evidenceSourceId, evidenceExcerpt, expiresOn, sensitive, status }) => ({
+          id,
+          category,
+          product,
+          claimText,
+          evidenceSourceId,
+          evidenceExcerpt,
+          expiresOn,
+          sensitive,
+          status,
+        }),
+      ),
     },
   };
 }
@@ -132,13 +164,22 @@ export function marketFactsFingerprint(claims: Claim[]): string {
   return createHash('sha256').update(JSON.stringify(values)).digest('hex');
 }
 
+/**
+ * 事实加载总闸（信任模型倒置 · 重构计划 4.1）。
+ * tier 语义：
+ *   commitment（缺省）——对外承诺级：仅 APPROVED。用于开发信引用/报价参数/客户可见内容。
+ *   working——内部推理级：证据事实不论审批状态。用于就绪判定/市场研究/找客/资格研判/澄清缺口分析。
+ * 迁移纪律：调用点不改 tier 则行为与重构前逐字节一致；内部点须显式声明 'working' 并留分类依据。
+ */
 export async function loadBusinessClaims(
   repository: Repository,
   principal: Principal,
   companyId: string,
   product?: string,
+  tier: 'commitment' | 'working' = 'commitment',
 ): Promise<Claim[]> {
-  return applicableClaims(effectiveClaims(await repository.listCompanyClaims(principal, companyId)), product);
+  const history = await repository.listCompanyClaims(principal, companyId);
+  return applicableClaims(tier === 'working' ? workingClaims(history) : effectiveClaims(history), product);
 }
 
 export function linkedProducts(customer: Pick<Customer, 'profile'>): string[] {
