@@ -317,7 +317,7 @@ skills/
 
 - **0.1a 已完成**：蜀宇基线记分卡落库（`docs/eval/`+`scripts/eval-*.mjs`）——方向覆盖率 4.8%、来源混淆 43%、评分倒挂 7/7、证据锚定 48%；16 户提取面板（383 事实/38 决策/蜀宇 12 种产品形态）。
 - **0.2 核心已完成**：`workingClaims` 推理级总闸落地（`profile-facts.ts`），内部消费点全部迁移（business-state/market-selection/buyer-plan/autopilot/supply-chain/definitions）；business-guide 复核闸门拆除；enterprise-brief `confirmedCount` 语义独立（证据支撑≠已核准）；**摄入期增益三问（certificate/delivery/value）切除**——澄清只问最小就绪（产品身份+用途），增益采集归位外联准备时（decision-driven）。生产仿真：就绪翻转诚实（用途事实户 51/51 就绪，零用途户仍零）。**残留 polish**：审批门锚定呈现——已实证起草层天然 commitment tier（outreach-batch/autopilot 的事实加载默认 approved-only），边界结构上完整，呈现层增强降级为 polish 不阻塞收尾。测试重编码两处：autopilot-hosting `profileReady` 倒置语义、automation-journey 就绪推进语义。
-- **提交状态**：未提交。纯重构文件与混杂文件（autopilot.ts/definitions.ts/buyer-plan.ts/supply-chain.ts 含用户在途 hunks）待用户拍板分拣策略。
+- **提交状态**：已清零。重构批次 `bca96d3`（27 文件，信任倒置+评分诚实化+产品指称归一）与用户在途批次 `fc7503c`（134 文件，邮件证据链+销售管控+供应商遴选+采购情报增强）分主题提交；混杂文件按主导主题归组+提交信息诚实标注。已推送 origin/main（异地备份落地）。
 - **下一刀**：0.4 按试点可见价值优先于 0.3——入户演示旅程中 ratsinfo-94 式垃圾评分是最刺眼破产点。最小诚实切候选：①排序倒挂修复（AI 研判候选永远先于未研判启发式高分）②未研判候选不显示匹配百分比（启发式分是搜索相关性非客户匹配）③信息源域名分类前置。评分计算真身在 `ai-demand-discovery.ts`（AI verdict 路径）与搜索启发式路径两处，展示经 `ui-blocks.ts` clampScore 透传。
 
 **0.4 最小诚实切已落地**（同会话后续实施，红绿循环实证）——定性升级：这不只是展示诚实，是**安全修复**（`AUTO_RELEASE_MATCH_SCORE`≥84 自动放行闸原以启发式噪声分为输入，ratsinfo 94 分足以触发对噪声域名自动发信）：
@@ -333,7 +333,9 @@ skills/
 2. **身份解析层**（`db/product-identity.ts`）：保守归一阶梯——去空白精确匹配→双语后缀（音译须字母开头+≥3连续字母，或括注缩写 (bmi)），CJK 后缀/型号变体码（`-18A`/`-NR`）保守不并。最长匹配优先，并列放弃。飞亚 `EA888-18A` 误并系克隆库验证逮到后规则精确化修复——**克隆先行验证的价值实证**。
 3. **三层落地**：①提取管道 validate-persist 接线（series 规范形优先/既存一致形次之，整合测试红绿+mutation 实证）；②用途族谱继承——`useFactsForProduct`/`profileReadiness`/`commercialReadiness` 可选 family 参数线程化（business-state/enterprise-brief/profile-buyers/profile-clarification），族级用途显式归属可信继承；③**澄清同族合并提问**——≥2 同族型号齐缺用途时一次族级提问取代逐型号轰炸（「用途一次挂载」的提问侧）。
 4. **存量迁移**：`scripts/backfill-product-identity.ts` dry-run/clone/write 三阶段验证后生产执行——144 户 680 条归属事实仅 10 条高置信归并（蜀宇 9+之江 1），飞亚变体零误并。备份表 `claims_backup_pre03`（963 行）在位可回滚。生产终验：蜀宇双语碎片清零、5 车型全部 `hasProduct=true hasUse=true`（族级「载货运输与出口整车销售」一次挂载经继承覆盖全部型号）、合法粒度（系列/品类/特款/公告型号）全保留。
-**0.3 残留决策点**：frontier/prospect 池 record_key 以碎片化产品名嵌入（`DE::蜀战1.2m shuzhan 1.2m`）——影响面小（14 记录/3 户），二选一：键迁移脚本或试点户池重置后重跑（DeepSeek 充值后）。池内存量信息源噪声（berlin.de/新闻媒体 9 条）同决策——0.4 拦截只防新增不溯存量。**0.3 残留**：系列→型号语义继承（`载货系列`用途→`蜀战1.2m`）未解——提取未编码该归属关系，猜测即错误合并风险，待 1.3 提取重设计的 product_nodes 完整层级；procurement-evidence/definitions load-context 两处族谱未线程化（低 stakes 残留）；标点级伪重复（`：`/`为` 结构变体）系语义级问题归 1.3。
+**0.3 frontier 键迁移已执行**（保全 AI 研判成果路径）：`DE::蜀战1.2m shuzhan 1.2m`→`DE::蜀战1.2m` 等碎片化 record_key 已规范化（DISCOVERY_FRONTIER/PROSPECT_POOL 两记录，备份后迁移，record_data 内嵌 productName 同步改写）。PROFILE_GAP 历史记录内嵌碎片名作为审计轨迹惰性保留（key 含哈希不影响复活逻辑）。池内存量信息源噪声（berlin.de/新闻媒体 9 条）仍存——0.4 拦截只防新增不溯存量，DeepSeek 充值后池重置重跑即出清。**0.3 残留**：系列→型号语义继承（`载货系列`用途→`蜀战1.2m`）未解——提取未编码该归属关系，猜测即错误合并风险，待 1.3 提取重设计的 product_nodes 完整层级；procurement-evidence/definitions load-context 两处族谱未线程化（低 stakes 残留）；标点级伪重复（`：`/`为` 结构变体）系语义级问题归 1.3。
+
+**生产部署已上线**（2026-02-21）：rsync 全树同步 dev tip→prod 仓（依赖零差异免 npm install，迁移已 up to date），杀树重启纪律执行（pkill 全树+launchctl kickstart，40s 就绪）。验证链全绿：8791 就绪 200/公网 firefly.maycran.com 200/新前端产物 `index-DpwALDjq.js` 生效/启动后零错误日志/请求状态码全 200。prod 仓 git 账面对齐（reset --hard origin/main，四重零损失验证：逐字节 diff 全零+待删 4 文件系计费重构有意删除且盘上本已缺席）——prod/dev/origin 三方一致于 `fc7503c`。**0.2/0.3/0.4 全部生产生效**。
 
 **试点决策点**：0.2/0.3/0.4 落地前不建议入户——现行流程入户是在业主面前演示已知破损。落地后入户流程改写：业主面对的是合作模式选择题+抽查式证据确认，不是 67 项流水线。任务包生成器须同步重写。
 
