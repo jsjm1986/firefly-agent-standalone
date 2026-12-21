@@ -604,7 +604,7 @@ AI-first 扩展不另建跨租户共享表：`COMPANY_AI_PROFILE`、`MARKET_AI_P
 ### 2026-12-21 Harness 后台调查循环（阶段 1.2）
 
 - 调查运行 = 后台持久化 harness 运行：`startInvestigationLoop` 建线程（kind=topic/category=market）→ 建 INVESTIGATION 工作区记录（**键=线程 id**）→ postMessage 发初始指令（run 即发即走，不占用户对话）。
-- systemPrompt 按线程装配：命中 INVESTIGATION 记录即切换**调查员人格**（计划-执行-评估-调整-终止循环纪律+证据铁律+反模式+步数预算意识），并注入企业工作级事实摘要作内部理解；常规对话人格不受影响。maxSteps 同机制按线程解析。
+- systemPrompt 按线程装配：命中 INVESTIGATION 记录即切换**调查员人格**（计划-执行-评估-调整-终止循环纪律+证据铁律+反模式+输出语言纪律+步数预算意识——叙述一律中文唯引文保原文语种，原则 8 外文阅读漂移防线），并注入企业工作级事实摘要作内部理解；常规对话人格不受影响。maxSteps 同机制按线程解析。
 - 循环本体不由编排代码驱动——agent 在调查员 system prompt 纪律下自主进行；steer 经既有 postMessage 语义现成（用户在调查线程插话即回合边界入列）。
 - 十三调查工具（`tools/investigate.ts`）：plan/web_search/fetch_page/deepdive/supply_chain/procurement/qualify/register_candidate/register_source/note_gap/sufficiency/assume/start。商业判断全归 agent，**机械约束全归后端**：候选登记强制逐字锚定（§evidence-anchor 复用，引文须为已抓取材料逐字切片≥8 字符）+登记前必经研判闸+信息源永久不入候选池；AI 衍生情报（供应链/深读）只是线索，登记时仍须一手原文锚定。
 - **资格研判持久化与闸零（批次 B · 执行方案 4.2）**：`investigate_qualify` 输出持久化为 `QualificationRecord`（绑定调查/主体/锚定状态/获取时间，嵌入 INVESTIGATION 记录 `qualifications` 数组）——「研判过」成为可验证事实。`register_candidate` 强制闸零：`qualificationId` 必填且主体一致（名称规范化+域名校对防张冠李戴），`verdict/matchScore/demandReason/outreachAngle` 一律取自研判记录——**调用方自报分数机械无效，零研判不能产生高分**。
