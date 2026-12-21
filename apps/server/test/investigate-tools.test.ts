@@ -364,6 +364,61 @@ describe('调查能力工具集', () => {
     expect((pool[0]!.data as { items: unknown[] }).items.length).toBe(1);
   });
 
+  it('批次 A-2：收尾计数以池中唯一企业为准，新增/去重/研判分别展示', async () => {
+    const f = await fixture({ webTools: fakeWebTools() });
+    await findTool(f.tools, 'investigate_fetch_page').execute(f.ctx, {
+      investigationKey: f.investigationKey,
+      url: 'https://wemott.example.de/',
+    });
+    const tool = findTool(f.tools, 'investigate_register_candidate');
+    const wemott = {
+      legalName: 'WeMott GmbH',
+      countryCode: 'DE',
+      domain: 'wemott.example.de',
+      summary: '德国电动商用车进口商',
+      sourceName: '官网',
+      sourceUrl: 'https://wemott.example.de/',
+      evidenceQuote: 'Importeur und Grosshaendler fuer elektrische Nutzfahrzeuge',
+      verdict: 'QUALIFIED_BUYER',
+      matchScore: 82,
+    };
+    const partner = {
+      legalName: 'WeMott Servicepartner GmbH',
+      countryCode: 'DE',
+      domain: 'wemott-service.example.de',
+      summary: '配套服务伙伴',
+      sourceName: '官网',
+      sourceUrl: 'https://wemott.example.de/',
+      evidenceQuote: 'Lastendreiräder und kleine Lieferwagen',
+      verdict: 'POTENTIAL_PARTNER',
+      matchScore: 55,
+    };
+    await tool.execute(f.ctx, { investigationKey: f.investigationKey, candidate: wemott });
+    await tool.execute(f.ctx, { investigationKey: f.investigationKey, candidate: partner });
+    // 重复登记 WeMott——去重拦截（应计入 deduped 而非新增）
+    const dup = await tool.execute(f.ctx, { investigationKey: f.investigationKey, candidate: wemott });
+    expect((dup.output as { duplicate: boolean }).duplicate).toBe(true);
+
+    const fin = await findTool(f.tools, 'investigate_sufficiency').execute(f.ctx, {
+      investigationKey: f.investigationKey,
+      checklist: {
+        directionsCoverage: '经销商方向完成',
+        evidenceQuality: '全部候选逐字锚定',
+        gapsDeclared: false,
+        deathRecorded: false,
+      },
+      summary: '计数口径验证收尾',
+    });
+    const counts = (fin.output as { finalCounts: Record<string, number> }).finalCounts;
+    // 方案纪律：以已提交的唯一记录计数——池中 2 家唯一企业（非「登记动作 2 次+报告写 3」式误判）
+    expect(counts['poolUnique']).toBe(2);
+    expect(counts['poolBuyers']).toBe(1);
+    expect(counts['poolPartners']).toBe(1);
+    // 分别展示：本调查新增 2、去重拦截 1
+    expect(counts['registered']).toBe(2);
+    expect(counts['deduped']).toBe(1);
+  });
+
   it('qualify 须先有一手材料——未抓取直接研判即拒', async () => {
     const f = await fixture({ webTools: fakeWebTools() });
     const tool = findTool(f.tools, 'investigate_qualify');

@@ -101,17 +101,35 @@ export function effectiveClaims(history: Claim[], today = new Date().toISOString
  * （如 hasFactSource）继续把关，本函数只解决「审批状态不应阻塞内部理解」。
  */
 export function workingClaims(history: Claim[], today = new Date().toISOString().slice(0, 10)): Claim[] {
-  const priority = (c: Claim) => (c.status === 'APPROVED' ? 0 : 1);
-  const ordered = [...history].sort((a, b) => priority(a) - priority(b));
+  // 批次 A-3：时间与撤销语义——同一事实按时间及审批历史确定当前有效状态。
+  // history 输入约定为按画像版本新到旧：同一文本最新终态（APPROVED/REJECTED）决定事实命运——
+  // REJECTED 最新即否决，旧批准版本不得复活（「先批准再驳回仍读旧值」的用户纠正失效缺陷即源于
+  // 此前 APPROVED 无条件优先的重排）；APPROVED 最新终态时未决新版本不覆盖批准值（继承语义）；
+  // 仅无终态记录的事实取最新未决版本（信任模型倒置：内部推理不被摄入确认阻塞）。
   const decided = new Set<string>();
   const filled = new Set<string>();
   const result: Claim[] = [];
-  for (const claim of ordered) {
-    if (!['APPROVED', 'REJECTED', 'SUPERSEDED', 'DRAFT', 'PENDING'].includes(claim.status)) continue;
+  // 第一遍：终态按时间序——同一文本最新版本占位即决定事实命运：
+  // 最新为 REJECTED 即否决（旧批准版本因占位被挡不得复活——用户纠正有效）；
+  // 最新为 APPROVED 即取批准版本（未决新版本在第二遍被 decided 挡——继承语义）。
+  for (const claim of history) {
+    if (!['APPROVED', 'REJECTED'].includes(claim.status)) continue;
     const text = textKey(claim);
     if (decided.has(text)) continue;
     decided.add(text);
-    if (claim.status === 'REJECTED' || claim.status === 'SUPERSEDED') continue;
+    if (claim.status !== 'APPROVED') continue;
+    const slot = slotKey(claim);
+    if (slot && filled.has(slot)) continue;
+    if (slot) filled.add(slot);
+    if (claim.expiresOn && claim.expiresOn < today) continue;
+    result.push(claim);
+  }
+  // 第二遍：无终态记录的事实取最新未决版本（DRAFT/PENDING）
+  for (const claim of history) {
+    if (!['DRAFT', 'PENDING'].includes(claim.status)) continue;
+    const text = textKey(claim);
+    if (decided.has(text)) continue;
+    decided.add(text);
     const slot = slotKey(claim);
     if (slot && filled.has(slot)) continue;
     if (slot) filled.add(slot);

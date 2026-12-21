@@ -67,41 +67,40 @@ export async function enterpriseBrief(repo: Repository, p: Principal, companyId:
     const row = priceCatalogItemSchema.safeParse(i);
     return row.success ? [row.data] : [];
   });
-  const products = profileProducts([...backed, ...pending.filter(isProductFact)], profile ?? undefined)
-    .filter(matches)
-    .map((name) => {
-      const { hasProduct, hasUse } = profileReadiness(backed, name, seriesFamilyOf(profile ?? undefined, name));
-      return {
+  const productNames = profileProducts([...backed, ...pending.filter(isProductFact)], profile ?? undefined).filter(matches);
+  const products = productNames.map((name) => {
+    const { hasProduct, hasUse } = profileReadiness(backed, name, seriesFamilyOf(profile ?? undefined, name));
+    return {
+      name,
+      confirmed: hasProduct,
+      readiness: commercialReadiness(
+        backed,
         name,
-        confirmed: hasProduct,
-        readiness: commercialReadiness(
-          backed,
-          name,
-          progress.markets.some((m) => normalizedFactText(m.product) === normalizedFactText(name) && m.active.length > 0),
-          (() => {
-            const matched = prices.filter((i) => normalizedFactText(i.productName) === normalizedFactText(name));
-            const item = matched[0];
-            return (
-              matched.length === 1 &&
-              !!item &&
-              Number(item.exwUnitPrice) > 0 &&
-              !!item.leadTime &&
-              !!item.paymentTerms &&
-              (!!item.loadingPort || /^(?:hours?|seats?|projects?|licenses?|months?|小时|席位|项目|月)$/i.test(item.unit)) &&
-              !!item.defaultMarginPct
-            );
-          })(),
-          seriesFamilyOf(profile ?? undefined, name),
-        ),
-        ready: hasProduct && hasUse,
-        uses: unique(
-          useFactsForProduct(backed, name, seriesFamilyOf(profile ?? undefined, name))
-            .filter((f) => !f.sensitive)
-            .map((f) => f.claimText.slice(0, 240)),
-        ).slice(0, 4),
-        pending: factsForProduct(pending, name).length,
-      };
-    });
+        progress.markets.some((m) => normalizedFactText(m.product) === normalizedFactText(name) && m.active.length > 0),
+        (() => {
+          const matched = prices.filter((i) => normalizedFactText(i.productName) === normalizedFactText(name));
+          const item = matched[0];
+          return (
+            matched.length === 1 &&
+            !!item &&
+            Number(item.exwUnitPrice) > 0 &&
+            !!item.leadTime &&
+            !!item.paymentTerms &&
+            (!!item.loadingPort || /^(?:hours?|seats?|projects?|licenses?|months?|小时|席位|项目|月)$/i.test(item.unit)) &&
+            !!item.defaultMarginPct
+          );
+        })(),
+        seriesFamilyOf(profile ?? undefined, name),
+      ),
+      ready: hasProduct && hasUse,
+      uses: unique(
+        useFactsForProduct(backed, name, seriesFamilyOf(profile ?? undefined, name), productNames)
+          .filter((f) => !f.sensitive)
+          .map((f) => f.claimText.slice(0, 240)),
+      ).slice(0, 4),
+      pending: factsForProduct(pending, name).length,
+    };
+  });
   const ready = new Set(products.filter((row) => row.ready).map((row) => normalizedFactText(row.name)));
   const markets = progress.markets
     .filter((m) => matches(m.product))

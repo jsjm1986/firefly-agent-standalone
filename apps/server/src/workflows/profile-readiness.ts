@@ -98,7 +98,10 @@ function isCompanyLevelFact(claim: Claim): boolean {
 function mentionsOtherKnownProduct(claim: Claim, productKey: string, otherProductKeys: string[]): boolean {
   const text = normalizedFactText(claim.claimText);
   if (!text || text.includes(productKey)) return false;
-  return otherProductKeys.some((other) => other.length >= 2 && text.includes(other));
+  // 自我指涉豁免：文本提及该事实自身挂载的产品/族名是自然行文（「载货系列适用于…」），
+  // 非「特指其他产品」的适用范围证据——claim.product 从判别词表排除。
+  const ownProduct = normalizedFactText(claim.product ?? '');
+  return otherProductKeys.some((other) => other.length >= 2 && other !== ownProduct && text.includes(other));
 }
 
 export function factsForProduct(facts: Claim[], product: string): Claim[] {
@@ -116,7 +119,7 @@ export function factsForProduct(facts: Claim[], product: string): Claim[] {
  * 2. 若无直接命中，则回落到企业通用级（`claim.product` 为空/通用）且未特指其他独立产品的用途主张，
  *    或以该产品所属品类前缀标注（且该前缀本身不是另一条独立核心产品线）的用途主张。
  */
-export function useFactsForProduct(facts: Claim[], product: string, family?: string): Claim[] {
+export function useFactsForProduct(facts: Claim[], product: string, family?: string, knownProducts?: readonly string[]): Claim[] {
   const key = normalizedFactText(product);
   if (!key) return [];
   const direct = factsForProduct(facts, product).filter(isUseFact);
@@ -129,18 +132,34 @@ export function useFactsForProduct(facts: Claim[], product: string, family?: str
       .map((claim) => normalizedFactText(claim.product!))
       .filter((k) => k && !GENERIC_PRODUCT_LABEL.test(k)),
   );
-  const otherProductKeys = [...new Set([...coreProductKeys, ...facts.map((c) => normalizedFactText(c.product ?? ''))])].filter(
-    (k) => k && k !== key && !GENERIC_PRODUCT_LABEL.test(k) && !key.startsWith(k),
-  );
+  // 批次 A-4 明列集合绑定（执行方案 5.2：「明确列举五款车型，绑定这五款」）——
+  // 文本提及守卫的词表扩至全量产品识别。蜀宇生产实样：用途文本明列五款载货型号，
+  // 型号无独立 core_product 事实则词表缺失致守卫落空，载货用途流向未列举的载人车型。
+  // 词表扩全后：文本提及的型号集合即适用范围——列举内产品继承（自查豁免），未列举不继承。
+  const knownKeys = (knownProducts ?? []).map((name) => normalizedFactText(name));
+  const otherProductKeys = [
+    ...new Set([...coreProductKeys, ...facts.map((c) => normalizedFactText(c.product ?? '')), ...knownKeys]),
+  ].filter((k) => k && k !== key && !GENERIC_PRODUCT_LABEL.test(k) && !key.startsWith(k));
 
+  // 批次 A-4 实证记录（2026-12-22）：曾尝试对空缺用途在多产品线企业一刀切拦截——
+  // 生产面板复测实证大面积误伤（利普芯 34/大英新代 47 等全就绪企业归零：同品类产品线
+  // 企业的空缺用途系真通用，文本自举多系列）。用途适用范围的正确解是显式 scope 数据建模
+  // （执行方案 5.2，归批次 C），机械近似在真实数据形态上不可行——撤回拦截，保留既有
+  // mentionsOtherKnownProduct 文本提及守卫（用途提及其他产品线名时拦截已在位）。
   return facts.filter((claim) => {
     if (!isUseFact(claim)) return false;
     if (isCompanyLevelFact(claim)) {
       return !mentionsOtherKnownProduct(claim, key, otherProductKeys);
     }
     // 族谱继承：用途显式挂在该产品的验证族（productSeries.family）上时，型号继承——
-    // 「用途一次挂载全部继承」的消费侧语义。族归属为提取期验证事实，不再施加他产品提及守卫。
-    if (familyKey && claim.product && normalizedFactText(claim.product) === familyKey) return true;
+    // 「用途一次挂载全部继承」的消费侧语义。族归属为提取期验证事实；
+    // 但文本明列型号集合是更强的适用范围证据（方案 5.2：明确列举即绑定，具体优先）——
+    // 企业总称作族时族过宽（蜀宇实证：全部三轮同族，载货用途流向未列举的载人车型），
+    // 明列提及守卫在族继承路径同样生效。
+    if (familyKey && claim.product && normalizedFactText(claim.product) === familyKey) {
+      if (mentionsOtherKnownProduct(claim, key, otherProductKeys)) return false;
+      return true;
+    }
     const claimProductKey = normalizedFactText(claim.product!);
     // 如用途主张标在品类总称（如「钢化玻璃绝缘子」），而主营产品拆成具体型号（如「钢化玻璃绝缘子 U120B」），
     // 且总称本身并非另一条独立主营产品时，视为该子型号的有效用途。

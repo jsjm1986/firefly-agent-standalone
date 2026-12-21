@@ -104,6 +104,7 @@ export function unresolvedGaps(facts: Claim[], profile: ProfileVersion | null, r
                 facts.filter((f) => !f.sensitive),
                 product,
                 seriesFamilyOf(profile ?? undefined, product),
+                products,
               ).length > 0
             : state.hasUse
           : field === 'certificate'

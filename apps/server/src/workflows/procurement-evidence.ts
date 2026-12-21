@@ -11,7 +11,15 @@ import { readProcurementFindings, type ProcurementFinding, type Principal } from
 import type { Claim, DiscoveryLeadInput, MarketEvidence, MarketEvidenceInput, Repository } from '../db/types.js';
 import { buyerIdentity } from './buyer-feedback.js';
 import { factsFingerprint } from '../db/profile-facts.js';
-import { factsForProduct, hasFactSource, isProductFact, isUseFact, seriesFamilyOf, useFactsForProduct } from './profile-readiness.js';
+import {
+  factsForProduct,
+  hasFactSource,
+  isProductFact,
+  isUseFact,
+  profileProducts,
+  seriesFamilyOf,
+  useFactsForProduct,
+} from './profile-readiness.js';
 
 export const PUBLIC_SEARCH_TERM = 'PROFILE_PUBLIC_SEARCH_TERM';
 
@@ -34,8 +42,13 @@ export async function approvedResearchTerms(repository: Repository, p: Principal
   ]);
   const termsByFact = new Map(records.map((record) => [record.recordKey, record.data['text'] ?? record.data['term']]));
   const family = product ? seriesFamilyOf(latestProfile, product) : undefined;
+  const knownProducts = profileProducts(facts, latestProfile);
   const selected = product
-    ? [...new Map([...factsForProduct(facts, product), ...useFactsForProduct(facts, product, family)].map((c) => [c.id, c])).values()]
+    ? [
+        ...new Map(
+          [...factsForProduct(facts, product), ...useFactsForProduct(facts, product, family, knownProducts)].map((c) => [c.id, c]),
+        ).values(),
+      ]
     : facts;
   const terms = selected.flatMap((claim): Array<PublicResearchTerm & { claimId: string }> => {
     const field = researchTermField(claim);

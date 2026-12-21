@@ -624,7 +624,7 @@ export async function listProductAiSpecs(
       productName: prod.name,
       companyIndustry: brief.company.industry ?? '',
       claims: factsForProduct(allClaims, prod.name),
-      useClaims: useFactsForProduct(allClaims, prod.name),
+      useClaims: useFactsForProduct(allClaims, prod.name, undefined, brief.products?.map((bp) => bp.name) ?? undefined),
       sourceTitleMap: sources,
       ...(catalogItem ? { catalogItem } : {}),
       authorizedTerms,

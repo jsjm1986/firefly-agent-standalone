@@ -126,15 +126,85 @@ async function loadProspectPool(repo: Repository, p: Principal, companyId: strin
   return Array.isArray(items) ? items : [];
 }
 
+/**
+ * 批次 A-1：候选操作与旧勘探图谱解耦（执行方案 4.1）。
+ * 调查循环（investigate_register_candidate）登记的候选共享 PROSPECT_POOL 但不创建图谱——
+ * 深挖/入池/排除/恢复不得再依赖图谱存在。图谱缺失时合成**瞬态最小视图**：
+ * 空 slices/空搜索历史/空排重锁，仅承载键解析出的国家与产品上下文；
+ * 瞬态视图永不持久化——不生成虚假的历史搜索记录是方案红线。
+ */
+function synthesizeTransientFrontier(frontierKey: string): MarketDiscoveryFrontier {
+  const sep = frontierKey.indexOf('::');
+  const countryCode = (sep > 0 ? frontierKey.slice(0, sep) : '').toUpperCase();
+  const productName = sep > 0 ? frontierKey.slice(sep + 2) : frontierKey;
+  return {
+    frontierKey,
+    productName,
+    offeringMode: 'STANDARD_GOODS',
+    industryLabel: '',
+    countryCode,
+    countryNameZh: '',
+    countryNameEn: '',
+    languageName: '',
+    totalRounds: 0,
+    totalUniqueProspects: 0,
+    verifiedDomainCount: 0,
+    enrichedCount: 0,
+    promotedCount: 0,
+    gleifPageCursor: 0,
+    slices: [],
+    seenDomains: [],
+    seenNames: [],
+    recentRounds: [],
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+type FrontierContext = {
+  frontier: MarketDiscoveryFrontier;
+  /** 图谱是否真实存在于存储——决定操作后是否回写图谱（瞬态视图永不落库）。 */
+  persisted: boolean;
+  prospects: ProspectPoolItem[];
+};
+
+async function loadFrontierContext(
+  repo: Repository,
+  p: Principal,
+  companyId: string,
+  frontierKey: string,
+): Promise<FrontierContext | null> {
+  const [frontierRows, prospects] = await Promise.all([
+    repo.listWorkspaceRecords(p, companyId, DISCOVERY_FRONTIER_KIND, frontierKey),
+    loadProspectPool(repo, p, companyId, frontierKey),
+  ]);
+  const frontierRec = frontierRows.find((r) => r.recordKey === frontierKey);
+  if (frontierRec) return { frontier: frontierRec.data as unknown as MarketDiscoveryFrontier, persisted: true, prospects };
+  // 图谱缺失但池中有候选——调查循环路径，合成瞬态视图承载操作
+  if (prospects.length > 0) return { frontier: synthesizeTransientFrontier(frontierKey), persisted: false, prospects };
+  return null;
+}
+
 async function saveFrontierAndPool(
   repo: Repository,
   p: Principal,
   companyId: string,
   frontier: MarketDiscoveryFrontier,
   prospects: ProspectPoolItem[],
+  opts?: { persistFrontier?: boolean },
 ): Promise<void> {
+  const persistFrontier = opts?.persistFrontier ?? true;
   await Promise.all([
-    repo.updateWorkspaceRecord(p, companyId, DISCOVERY_FRONTIER_KIND, frontier.frontierKey, frontier as unknown as Record<string, unknown>),
+    ...(persistFrontier
+      ? [
+          repo.updateWorkspaceRecord(
+            p,
+            companyId,
+            DISCOVERY_FRONTIER_KIND,
+            frontier.frontierKey,
+            frontier as unknown as Record<string, unknown>,
+          ),
+        ]
+      : []),
     repo.updateWorkspaceRecord(p, companyId, PROSPECT_POOL_KIND, frontier.frontierKey, {
       frontierKey: frontier.frontierKey,
       countryCode: frontier.countryCode,
@@ -429,13 +499,9 @@ export async function enrichFrontierPoolProspect(
   frontierKey: string,
   prospectId: string,
 ): Promise<{ prospect: ProspectPoolItem; frontier: MarketDiscoveryFrontier; prospects: ProspectPoolItem[] }> {
-  const [frontierRows, prospects] = await Promise.all([
-    deps.repository.listWorkspaceRecords(p, companyId, DISCOVERY_FRONTIER_KIND, frontierKey),
-    loadProspectPool(deps.repository, p, companyId, frontierKey),
-  ]);
-  const frontierRec = frontierRows.find((r) => r.recordKey === frontierKey);
-  if (!frontierRec) throw new AppError(404, 'FRONTIER_NOT_FOUND', '未找到对应的国家勘探图谱');
-  const frontier = frontierRec.data as unknown as MarketDiscoveryFrontier;
+  const ctx = await loadFrontierContext(deps.repository, p, companyId, frontierKey);
+  if (!ctx) throw new AppError(404, 'FRONTIER_NOT_FOUND', '未找到对应的国家勘探图谱');
+  const { frontier, prospects } = ctx;
   if ((await marketBlocks(deps.repository, p, companyId)).has(frontier.countryCode))
     throw new AppError(409, 'MARKET_BLOCKED', '该国家已暂停或排除，请核对市场设置');
 
@@ -467,7 +533,7 @@ export async function enrichFrontierPoolProspect(
   const nextProspects = prospects.slice();
   nextProspects[idx] = enriched;
   const nextFrontier = recomputeFrontierCounts(frontier, nextProspects);
-  await saveFrontierAndPool(deps.repository, p, companyId, nextFrontier, nextProspects);
+  await saveFrontierAndPool(deps.repository, p, companyId, nextFrontier, nextProspects, { persistFrontier: ctx.persisted });
   return { prospect: enriched, frontier: nextFrontier, prospects: nextProspects };
 }
 
@@ -486,13 +552,9 @@ export async function promoteFrontierPoolProspect(
   frontier: MarketDiscoveryFrontier;
   prospects: ProspectPoolItem[];
 }> {
-  const [frontierRows, prospects] = await Promise.all([
-    deps.repository.listWorkspaceRecords(p, companyId, DISCOVERY_FRONTIER_KIND, frontierKey),
-    loadProspectPool(deps.repository, p, companyId, frontierKey),
-  ]);
-  const frontierRec = frontierRows.find((r) => r.recordKey === frontierKey);
-  if (!frontierRec) throw new AppError(404, 'FRONTIER_NOT_FOUND', '未找到对应的国家勘探图谱');
-  const frontier = frontierRec.data as unknown as MarketDiscoveryFrontier;
+  const ctx = await loadFrontierContext(deps.repository, p, companyId, frontierKey);
+  if (!ctx) throw new AppError(404, 'FRONTIER_NOT_FOUND', '未找到对应的国家勘探图谱');
+  const { frontier, prospects } = ctx;
   if ((await marketBlocks(deps.repository, p, companyId)).has(frontier.countryCode))
     throw new AppError(409, 'MARKET_BLOCKED', '该国家已暂停或排除，请核对市场设置');
 
@@ -614,7 +676,7 @@ export async function promoteFrontierPoolProspect(
   const nextProspects = prospects.slice();
   nextProspects[idx] = promoted;
   const nextFrontier = recomputeFrontierCounts(frontier, nextProspects);
-  await saveFrontierAndPool(deps.repository, p, companyId, nextFrontier, nextProspects);
+  await saveFrontierAndPool(deps.repository, p, companyId, nextFrontier, nextProspects, { persistFrontier: ctx.persisted });
 
   // 异步编译单客 AI 档案 + 刷新完整权威档案（非单测模式）
   if (deps.env?.NODE_ENV !== 'test') {
@@ -657,13 +719,9 @@ export async function dismissFrontierPoolProspect(
   frontierKey: string,
   prospectId: string,
 ): Promise<{ prospect: ProspectPoolItem; frontier: MarketDiscoveryFrontier; prospects: ProspectPoolItem[] }> {
-  const [frontierRows, prospects] = await Promise.all([
-    repo.listWorkspaceRecords(p, companyId, DISCOVERY_FRONTIER_KIND, frontierKey),
-    loadProspectPool(repo, p, companyId, frontierKey),
-  ]);
-  const frontierRec = frontierRows.find((r) => r.recordKey === frontierKey);
-  if (!frontierRec) throw new AppError(404, 'FRONTIER_NOT_FOUND', '未找到对应的国家勘探图谱');
-  const frontier = frontierRec.data as unknown as MarketDiscoveryFrontier;
+  const ctx = await loadFrontierContext(repo, p, companyId, frontierKey);
+  if (!ctx) throw new AppError(404, 'FRONTIER_NOT_FOUND', '未找到对应的国家勘探图谱');
+  const { frontier, prospects } = ctx;
 
   const idx = prospects.findIndex((item) => item.id === prospectId);
   if (idx < 0) throw new AppError(404, 'PROSPECT_NOT_FOUND', '候选池中未找到该企业');
@@ -680,7 +738,9 @@ export async function dismissFrontierPoolProspect(
     },
     nextProspects,
   );
-  await saveFrontierAndPool(repo, p, companyId, nextFrontier, nextProspects);
+  // 排重锁（seenDomains/seenNames）随图谱持久化；图谱缺失的调查路径不创建虚假图谱——
+  // 调查循环自身的去重读 pool 内 DISMISSED 状态（闸三），语义闭环不依赖排重锁。
+  await saveFrontierAndPool(repo, p, companyId, nextFrontier, nextProspects, { persistFrontier: ctx.persisted });
   return { prospect: dismissed, frontier: nextFrontier, prospects: nextProspects };
 }
 
@@ -692,13 +752,9 @@ export async function restoreFrontierPoolProspect(
   frontierKey: string,
   prospectId: string,
 ): Promise<{ prospect: ProspectPoolItem; frontier: MarketDiscoveryFrontier; prospects: ProspectPoolItem[] }> {
-  const [frontierRows, prospects] = await Promise.all([
-    repo.listWorkspaceRecords(p, companyId, DISCOVERY_FRONTIER_KIND, frontierKey),
-    loadProspectPool(repo, p, companyId, frontierKey),
-  ]);
-  const frontierRec = frontierRows.find((r) => r.recordKey === frontierKey);
-  if (!frontierRec) throw new AppError(404, 'FRONTIER_NOT_FOUND', '未找到对应的国家勘探图谱');
-  const frontier = frontierRec.data as unknown as MarketDiscoveryFrontier;
+  const ctx = await loadFrontierContext(repo, p, companyId, frontierKey);
+  if (!ctx) throw new AppError(404, 'FRONTIER_NOT_FOUND', '未找到对应的国家勘探图谱');
+  const { frontier, prospects } = ctx;
 
   const idx = prospects.findIndex((item) => item.id === prospectId);
   if (idx < 0) throw new AppError(404, 'PROSPECT_NOT_FOUND', '候选池中未找到该企业');
@@ -719,7 +775,7 @@ export async function restoreFrontierPoolProspect(
     },
     nextProspects,
   );
-  await saveFrontierAndPool(repo, p, companyId, nextFrontier, nextProspects);
+  await saveFrontierAndPool(repo, p, companyId, nextFrontier, nextProspects, { persistFrontier: ctx.persisted });
   return { prospect: restored, frontier: nextFrontier, prospects: nextProspects };
 }
 
@@ -759,14 +815,10 @@ export async function batchFrontierProspectAction(
     }
   }
   if (!lastFrontier) {
-    const [frontierRows, prospects] = await Promise.all([
-      deps.repository.listWorkspaceRecords(p, companyId, DISCOVERY_FRONTIER_KIND, frontierKey),
-      loadProspectPool(deps.repository, p, companyId, frontierKey),
-    ]);
-    const rec = frontierRows.find((r) => r.recordKey === frontierKey);
-    if (!rec) throw new AppError(404, 'FRONTIER_NOT_FOUND', '未找到对应的国家勘探图谱');
-    lastFrontier = rec.data as unknown as MarketDiscoveryFrontier;
-    lastProspects = prospects;
+    const ctx = await loadFrontierContext(deps.repository, p, companyId, frontierKey);
+    if (!ctx) throw new AppError(404, 'FRONTIER_NOT_FOUND', '未找到对应的国家勘探图谱');
+    lastFrontier = ctx.frontier;
+    lastProspects = ctx.prospects;
   }
   return { succeeded, failed, frontier: lastFrontier, prospects: lastProspects };
 }

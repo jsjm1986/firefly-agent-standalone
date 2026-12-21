@@ -94,6 +94,8 @@ export type InvestigationData = {
     procurementCalls: number;
     qualifyCalls: number;
     candidatesRegistered: number;
+    /** 去重拦截次数（批次 A-2）——重复登记不入池但须可见，否则「登记 5+1 报告写 7」式口径失真无解。 */
+    candidatesDeduped: number;
     sourcesRegistered: number;
     /** 连续零产出消费动作计数（1.4 熔断）：搜索/抓取/采购/供应链连发而无登记/缺口/计划调整即递增。 */
     zeroYieldStreak: number;
@@ -111,6 +113,7 @@ const zeroCounters = (): InvestigationData['counters'] => ({
   procurementCalls: 0,
   qualifyCalls: 0,
   candidatesRegistered: 0,
+  candidatesDeduped: 0,
   sourcesRegistered: 0,
   zeroYieldStreak: 0,
 });
@@ -1084,7 +1087,9 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
           const itName = normalizeForAnchor(String(it['legalName'] ?? '')).replace(/[^a-z0-9一-鿿]/g, '');
           return itName && itName === nameKey;
         });
-        if (dup)
+        if (dup) {
+          data.counters.candidatesDeduped += 1;
+          await saveInvestigation(ctx.repository, ctx.principal, companyId, investigationKey, data);
           return {
             output: {
               ok: false,
@@ -1094,6 +1099,7 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
             },
             summary: `去重拦截：${c.legalName.slice(0, 20)} 已在池中`,
           };
+        }
 
         const stamp = new Date().toISOString();
         const item = {
@@ -1257,20 +1263,35 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
         data.status = 'COMPLETED';
         trackYield(data);
         await saveInvestigation(ctx.repository, ctx.principal, companyId, investigationKey, data);
+        // 批次 A-2：以已提交的唯一记录计数——池实况（非 DISMISSED 唯一企业按研判分类）为成果口径，
+        // 本调查动作（新增/去重/研判）分别展示。「登记 5+1 报告写 7」式误判即源于口径混同。
+        const poolRows = await ctx.repository.listWorkspaceRecords(ctx.principal, companyId, 'PROSPECT_POOL', data.frontierKey);
+        const poolItems =
+          ((poolRows.find((row) => row.recordKey === data.frontierKey)?.data as Record<string, unknown> | undefined)?.['items'] as
+            | Array<Record<string, unknown>>
+            | undefined) ?? [];
+        const active = poolItems.filter((it) => it['status'] !== 'DISMISSED');
+        const poolBuyers = active.filter((it) => it['aiVerdict'] === 'QUALIFIED_BUYER').length;
+        const poolPartners = active.filter((it) => it['aiVerdict'] === 'POTENTIAL_PARTNER').length;
         return {
           output: {
             ok: true,
             status: data.status,
             warnings,
             finalCounts: {
-              candidates: data.counters.candidatesRegistered,
+              poolUnique: active.length,
+              poolBuyers,
+              poolPartners,
+              registered: data.counters.candidatesRegistered,
+              deduped: data.counters.candidatesDeduped,
+              qualifyCalls: data.counters.qualifyCalls,
               sources: data.counters.sourcesRegistered,
               gaps: data.gaps.length,
               searches: data.counters.searches,
               fetches: data.counters.fetches,
             },
           },
-          summary: `调查收尾：候选 ${data.counters.candidatesRegistered} / 来源 ${data.counters.sourcesRegistered} / 缺口 ${data.gaps.length}`,
+          summary: `调查收尾：池内唯一企业 ${active.length}（买方 ${poolBuyers}/伙伴 ${poolPartners}），本调查新增 ${data.counters.candidatesRegistered}、去重 ${data.counters.candidatesDeduped}、来源 ${data.counters.sourcesRegistered}、缺口 ${data.gaps.length}`,
         };
       },
     },
