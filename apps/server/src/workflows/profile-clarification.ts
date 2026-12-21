@@ -67,7 +67,7 @@ export const profileReminderInput = z.object({
 type Question = {
   key: string;
   proposedUse?: string;
-  field: 'product' | 'application' | 'certificate' | 'delivery' | 'value';
+  field: 'product' | 'application' | 'certificate' | 'delivery' | 'value' | 'direction';
   product: string;
   question: string;
   impact: string;
@@ -176,6 +176,30 @@ export async function pendingProfileQuestion(
       impact: '族级用途一次挂载全部继承，用于匹配市场需求和识别买家的采购角色。',
     });
   }
+  // 方向级问题（1.3① 价值排序）：合作模式倾向——答案改变买方发现方向（整车直采/代理/OEM 代工
+  // 的靶标企业类型完全不同），属最高价值问题。触发：至少一款产品就绪可研究（enabling 缺口优先——
+  // 不可研究时问方向为空谈）；抑制：已答/不适用永不重问（方向级答案非 claim 可验证，
+  // 不得套用字段级 REVIEW_REQUIRED 重问循环）。
+  const DIRECTION_KEY = 'direction:cooperation-mode';
+  const directionRecord = records.find((item) => item.recordKey === DIRECTION_KEY);
+  const directionSettled = directionRecord && ['REVIEW_REQUIRED', 'NOT_APPLICABLE'].includes(String(directionRecord.data['status']));
+  const researchViable = productNames.some((name) => {
+    const ready = profileReadiness(facts, name, seriesFamilyOf(profile, name));
+    return ready.hasProduct && ready.hasUse;
+  });
+  if (researchViable && !directionSettled && !options.preferredProduct) {
+    // 方向级居首：一旦可研究，定向比补全次级产品细节更改变行为。
+    questions.unshift({
+      key: DIRECTION_KEY,
+      field: 'direction',
+      product: '',
+      question:
+        '贵司更希望以哪种方式与海外客户合作？可选：①整车/成品直接出口给进口商或经销商 ②发展海外代理或品牌分销 ③承接 OEM/ODM 代工订单 ④SKD/CKD 散件出口组装。可多选或补充说明。',
+      impact:
+        '合作模式决定买方发现的靶标企业类型——整车直采瞄准进口经销商，OEM 瞄准品牌方与组装厂，代理分销瞄准渠道商。答案直接改变调查方向。',
+    });
+  }
+
   const byKey = new Map(records.map((item) => [item.recordKey, item.data]));
   const candidates = options.resumeKey ? questions.filter((question) => question.key === options.resumeKey) : questions;
   const reviewed = new Map<string, Claim[]>();
@@ -328,9 +352,14 @@ export function defineProfileClarification(deps: Deps, profileAnalysis: ProfileA
                 : '企业画像对话补充 · ' +
                   (question.product || '主营产品') +
                   ' · ' +
-                  { product: '产品名称', application: '应用场景', certificate: '证书范围', delivery: '交付能力', value: '可公开的优势' }[
-                    question.field
-                  ];
+                  {
+                    product: '产品名称',
+                    application: '应用场景',
+                    certificate: '证书范围',
+                    delivery: '交付能力',
+                    value: '可公开的优势',
+                    direction: '合作模式倾向',
+                  }[question.field];
             const document = await deps.repository.createSource(
               p,
               {
@@ -379,6 +408,7 @@ export function defineProfileClarification(deps: Deps, profileAnalysis: ProfileA
             threadId: input.threadId,
             profileId: profileId ?? input.profileId,
             ...(sourceId ? { sourceId } : {}),
+            ...(answer.type === 'answer' ? { answerText: answer.text.slice(0, 600) } : {}),
             ...(answer.type === 'defer' ? { revisitAt: new Date(Date.now() + (answer.revisitDays ?? 7) * 86_400_000).toISOString() } : {}),
           });
           if (!record) {

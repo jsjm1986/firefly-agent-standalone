@@ -747,6 +747,17 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
         .slice(0, 10)
         .map((c) => `· ${c.claimText.replace(/[\r\n]+/g, ' ').slice(0, 110)}`)
         .join('\n');
+      // 方向级理解（1.3①）：合作模式倾向答案——调查定向的最高价值输入，确定性读取自澄清记录。
+      const gapRecords = await repository.listWorkspaceRecords(principal, companyId, 'PROFILE_GAP').catch(() => []);
+      const directionAnswers = gapRecords
+        .filter((row) => String(row.data['field'] ?? '') === 'direction' && typeof row.data['answerText'] === 'string')
+        .map(
+          (row) =>
+            `· 合作模式倾向（业主亲口）：${String(row.data['answerText'])
+              .replace(/[\r\n]+/g, ' ')
+              .slice(0, 200)}`,
+        )
+        .join('\n');
       const scopeBits = [investigation.scope.countryCode, investigation.scope.productName, investigation.scope.industryLabel]
         .filter(Boolean)
         .join(' · ');
@@ -755,7 +766,7 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
         goal: investigation.goal,
         investigationKey: thread.id,
         statusLine: `范围：${scopeBits || '不限'}。当前状态：${investigation.status}。已登记候选 ${investigation.counters.candidatesRegistered} / 来源 ${investigation.counters.sourcesRegistered} / 缺口 ${investigation.gaps.length}。`,
-        ...(digest ? { enterpriseContext: digest } : {}),
+        ...(digest || directionAnswers ? { enterpriseContext: [directionAnswers, digest].filter(Boolean).join('\n') } : {}),
       });
     }
     const [

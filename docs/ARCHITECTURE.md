@@ -594,6 +594,12 @@ AI-first 扩展不另建跨租户共享表：`COMPANY_AI_PROFILE`、`MARKET_AI_P
 
 沟通中心状态返回 mailbox.simulation。模拟发送时请求必须声明 simulateOnly，服务端模式与客户端不一致时中止。核对联系人、停联、急停和附件后返回 simulated=true、sent=false，不创建外发占位或真实送达证据。用户如需保留正文可单独保存草稿。
 
+### 2026-12-21 澄清价值排序：方向级问题（1.3①）
+
+- PROFILE_GAP 问题生成扩 `direction` 字段：合作模式选择题（整车/代理/OEM-ODM/SKD-CKD）——答案改变买方发现方向的靶标企业类型，属最高价值问题，就绪可研究后即首问（居首于一切字段级）。
+- 触发/抑制规则：至少一款产品就绪（hasProduct+hasUse）才问——不可研究时 enabling 缺口优先；`preferredProduct` 任务作用域流豁免（战略问题不脱轨产品级任务）；已答（REVIEW_REQUIRED）/不适用永不重问——方向级答案非 claim 可验证，豁免字段级重问循环。
+- 答案确定性消费通道：reply 答案文本直存澄清记录（answerText 加性字段）——调查员人格装配读取注入 enterpriseContext，合作模式倾向直接定向自主调查。提问即改变行为，非摆设。
+
 ### 2026-12-21 Harness 后台调查循环（阶段 1.2）
 
 - 调查运行 = 后台持久化 harness 运行：`startInvestigationLoop` 建线程（kind=topic/category=market）→ 建 INVESTIGATION 工作区记录（**键=线程 id**）→ postMessage 发初始指令（run 即发即走，不占用户对话）。

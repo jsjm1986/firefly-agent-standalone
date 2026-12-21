@@ -543,6 +543,14 @@ describe.skipIf(!reachable)('外贸自动化旅程与持久化写入', () => {
       },
       { tenantId: principal.tenantId },
     );
+    // 方向级首问预结清（1.3①）：本旅程验证市场引导链而非方向流——合作模式已答记录直接落库，
+    // 抑制 direction 提问使链路聚焦（方向流端到端验证在 profile-clarification-direction.test.ts）。
+    await repository.writeWorkspaceRevision(principal, company.id, 'PROFILE_GAP', 'direction:cooperation-mode', 0, {
+      key: 'direction:cooperation-mode',
+      field: 'direction',
+      status: 'REVIEW_REQUIRED',
+      answerText: '以整车出口为主，也可承接OEM代工。',
+    } as never);
     expect((await terminal(app, hasSources.runId)).output).toMatchObject({ status: 'no_question' });
     const approve = async (claimId: string) =>
       app.inject({ method: 'POST', url: '/api/v1/ui-actions', headers, payload: { action: 'approve-claim', payload: { claimId } } });
