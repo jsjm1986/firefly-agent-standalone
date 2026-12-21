@@ -92,7 +92,11 @@ export function TaskList({ refreshKey }: { refreshKey?: number }) {
   const active = tasks.filter((t) => t.active);
   // 死信（重试耗尽）优先进视图——自动机制已放弃，必须人工介入；其余终态按时间补位。
   const deadLetters = tasks.filter((t) => !t.active && t.deadLetter);
-  const terminal = tasks.filter((t) => !t.active && !t.deadLetter).slice(0, Math.max(0, 5 - deadLetters.length));
+  // 终态补位内失败（含护栏拦截）优先于已完成——完成是无需关注的既成事实，失败是需要知晓的事件。
+  const terminalPool = tasks.filter((t) => !t.active && !t.deadLetter);
+  const terminal = [...terminalPool]
+    .sort((a, b) => (a.status === 'completed' ? 1 : 0) - (b.status === 'completed' ? 1 : 0))
+    .slice(0, Math.max(0, 5 - deadLetters.length));
   const shown = [...active, ...deadLetters, ...terminal];
 
   return (

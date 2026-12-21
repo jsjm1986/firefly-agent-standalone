@@ -31,6 +31,10 @@ const stepSeqOf = (seq: number) => (seq > 0 ? seq : 0);
  */
 const GUARDRAIL_ERROR_SIGNATURES = [
   '客户已有沟通记录',
+  '该客户已有最新往来',
+  '已有活跃商机',
+  '已有同渠道草稿',
+  '拟稿期间收到新消息',
   '已被排除，不能生成',
   '尚未通过工作库核验',
   '渠道尚未确认',
