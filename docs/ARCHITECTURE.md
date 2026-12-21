@@ -625,6 +625,13 @@ AI-first 扩展不另建跨租户共享表：`COMPANY_AI_PROFILE`、`MARKET_AI_P
 - **连锁修复**：前端 `isAiReviewed` 补认两攀升态（否则证据更完备的候选反被判未研判）。
 - 采购链深度六模块（purchase-trails/decision-chain/contact-assurance/procurement-watch 等）能力本在案——批次 E 接通的是**状态派生与视图透出**层；联系方式分层核实（7.3）/跟进倒排（7.4）/反馈学习（7.5）系既有深度实现继续服役。
 
+**批次 C 增强层·推测用途机制（执行方案 5.1/5.3）**：
+- `workflows/use-hypotheses.ts`：缺用途产品的应用场景推测生成器——chatProvider 通用通道（不扩 ModelGateway 接口），产品名幻觉过滤（输出产品必须来自输入集防张冠李戴）+非法输出诚实降级空集；`confidence` 永久 `speculative` 一级——不存在"高置信推测"的语义逃逸。
+- **隔离红线**：推测持久化于独立 workspace kind `HYPOTHESIZED_USE`——与 claims 事实层机械隔离，`loadBusinessClaims` 永不可达，就绪判定/对外承诺天然不消费（机制隔离非自律，测试实证零感染）。用户确认是推测升级为正式事实的唯一路径。
+- **澄清变形**：推测在案时用途问题从开放式（「主要用于什么场景？」）转确认式（「推测用途 X（推测用途，依据 Y）——对吗？」）——方案 5.3 负担形态：组织描述降为确认/修改/稍后三选一；无推测保持开放式不编造。族谱合并在变形之后继续生效。
+- **触发装配**：`profile_analysis` 完成后对缺用途产品生成推测（有缺口且 chatProvider 可用才执行的成本门控）；生成失败静默——推测只是提问弹药非必需产物，不阻断摄入主流程。
+- 摄入差异摘要前端可见化（方案 5.2 收官）：重复摄入时完成卡片前置 Notice「新增 X 条/继承 Y 条无需重复审批」；首次摄入（全新增）不赘述。
+
 **成本刹车（1.4，后端确定性强制）**：
 - 查询类动作（web_search/procurement/supply_chain）与抓取类动作（fetch_page/deepdive）各有次数硬顶（AGENT_INVESTIGATION_MAX_QUERIES 默认 15 / AGENT_INVESTIGATION_MAX_FETCHES 默认 30）——耗尽即拒并指引「缺口声明+充分性收尾」，软返回非错误（避免触发失败熔断器语义混淆）。
 - 零产出熔断：连续 5 次消费动作无产出（登记/缺口/计划调整）即硬拒，3 次起输出警告；产出动作重置连击。
