@@ -719,6 +719,7 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
     chatProvider,
     ...(invocation ? { invocation } : {}),
     modelGateway,
+    ...(deepseekWebTools ? { deepseekWebTools } : {}),
   });
   const systemPrompt = async (thread: Thread): Promise<string> => {
     const principal = await resolveThreadPrincipal(thread);

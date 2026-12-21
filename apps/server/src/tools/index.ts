@@ -1,3 +1,5 @@
+import { createInvestigateTools } from './investigate.js';
+import type { DeepSeekWebTools, ProcurementLookup } from '@firefly/domain';
 import { batchReviewIds, conflictingClaimIds } from '../db/fact-conflicts.js';
 import { customerSalesPlan, salesContext } from '../workflows/sales-decision.js';
 import { salesLoop } from '../workflows/sales-loop.js';
@@ -220,6 +222,12 @@ export type ServerToolContext = {
   autopilotDeps?: AutopilotDeps;
   chatProvider?: ChatProvider;
   modelGateway: ModelGateway;
+  /** 调查工具能力：联网搜索/抓取（生产装配，测试注入桩）。 */
+  deepseekWebTools?: DeepSeekWebTools;
+  /** 调查工具能力：政府采购通道阅读器（生产装配，测试注入桩）。 */
+  publicProcurement?: {
+    inspect?(input: { countryCode: string; product: string; cpvCode?: string; procurementKeyword?: string }): Promise<ProcurementLookup>;
+  };
 };
 
 const id = z.string().min(1);
@@ -6901,6 +6909,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
         };
       },
     },
+    ...createInvestigateTools(),
   ];
 }
 

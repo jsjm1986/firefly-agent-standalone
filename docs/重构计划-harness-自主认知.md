@@ -339,6 +339,16 @@ skills/
 
 **生产部署已上线**（2026-02-21）：rsync 全树同步 dev tip→prod 仓（依赖零差异免 npm install，迁移已 up to date），杀树重启纪律执行（pkill 全树+launchctl kickstart，40s 就绪）。验证链全绿：8791 就绪 200/公网 firefly.maycran.com 200/新前端产物 `index-DpwALDjq.js` 生效/启动后零错误日志/请求状态码全 200。prod 仓 git 账面对齐（reset --hard origin/main，四重零损失验证：逐字节 diff 全零+待删 4 文件系计费重构有意删除且盘上本已缺席）——prod/dev/origin 三方一致于 `fc7503c`。**0.2/0.3/0.4 全部生产生效**。
 
+**1.1 调查工具抽提已落地**（2026-02-21，`apps/server/src/tools/investigate.ts` 1136 行+19 测试绿+双 mutation 红绿实证）——4.5 表全 12 工具+`investigate_start`（工具族自洽补全，共 13 个）：
+1. **状态模型**：`INVESTIGATION` workspace 记录——目标/范围/计划/来源/缺口/充分性/计数器/**证据缓存**（搜索摘要与抓取正文分 kind 环缓冲 40 条），全程留痕可追溯。
+2. **三道后端强制闸**（register_candidate）：①信息源机械拦截（ratsinfo/gremien 议事系统、新闻、目录、政府门户、学术——分类器输出 MUNICIPAL_SYSTEM/NEWS_MEDIA/DIRECTORY/GOV_PORTAL/ACADEMIC 子类）②**证据逐字锚定实证强化**：quote 须为本调查实际检索/抓取材料的逐字切片（证据缓存比对，凭空/转述/篡改/无抓取记录四形态全拒——比旧管道「输入材料校验」更强，因材料本身须先行落账）③域名/名称规范形去重。资格研判是入池必经闸（verdict+分数须随登记提交）。
+3. **双 mutation 实证**：停用锚定校验→套件红；停用信息源拦截→套件红；恢复双绿。
+4. **诚实退化全覆盖**：无 web tools/无 AI/无采购通道/无供应链能力——全部显式报错或全未知维度返回，零编造路径。qualify 无 AI 时九维全「未知」、证据质量维标注原因。
+5. **枚举兼容修复**：`FrontierSliceDimension` 扩 `INVESTIGATION`（ Harness 自主调查）；`sourceTier` 按证据出处推导（官网深读→T2_FIRST_PARTY/搜索摘要→T4_WEB_SIGNAL），闭枚举零越界。
+6. **证据纪律分层**：supply_chain 产出标注「AI 衍生情报·线索非证据」不入证据缓存——候选引文只能锚定一手材料（搜索摘要/抓取原文/采购公告）；procurement 公告摘要入缓存可作锚。
+
+**1.1 残留**：①deepdive 系路径猜测式系统阅读（root+常规路径探测），非链接跟随的真 sitemap 阅读——websiteReader 深挖链整合归 1.2；②procurement 生产态为懒加载裸阅读器，未含 licensed/商业数据层——阅读器装配统一归 1.2；③调查计量维度（4.7 预算刹车）归 1.4；④frontier seenDomains 不随调查登记更新（旧管道去重簿记缺口——绞杀期共存残留）；⑤qualify 维度输出 zod 严格化 polish。
+
 **试点决策点**：0.2/0.3/0.4 落地前不建议入户——现行流程入户是在业主面前演示已知破损。落地后入户流程改写：业主面对的是合作模式选择题+抽查式证据确认，不是 67 项流水线。任务包生成器须同步重写。
 
 ### 阶段 1 —— Harness 自主调查核心（与试点并行）

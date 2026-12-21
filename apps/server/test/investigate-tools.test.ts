@@ -1,0 +1,516 @@
+/**
+ * 调查能力工具集测试（重构计划 1.1 验收：工具级单测+证据强制锚定负例测试）。
+ *
+ * 核心守卫行为：
+ * - register_candidate 三道闸：信息源机械拦截/证据逐字锚定/去重——任一破位候选即不得入池；
+ * - qualify 须先有一手材料，无 AI 时维度全未知（诚实缺口非伪造评估）；
+ * - 计划死亡假设必须带死因；sufficiency 清单校验。
+ */
+import { describe, expect, it } from 'vitest';
+import { FakeModelGateway, seedAnboDemo } from '@firefly/domain';
+import type { ChatProvider } from '@firefly/harness';
+import { createServerTools, type ServerToolContext } from '../src/tools/index.js';
+import { createInvestigation, INVESTIGATION_KIND } from '../src/tools/investigate.js';
+import { createMemoryMeteringStore } from '../src/model/metering.js';
+import { testEnv } from '../src/env.js';
+import { createTestApp, registerUser } from './helpers/app.js';
+
+function findTool(tools: ReturnType<typeof createServerTools>, name: string) {
+  const tool = tools.find((t) => t.name === name);
+  if (!tool) throw new Error(`工具未注册：${name}`);
+  return tool;
+}
+
+const MATERIAL =
+  'WeMott GmbH ist ein deutscher Importeur und Grosshaendler fuer elektrische Nutzfahrzeuge. ' +
+  'Das Unternehmen vertreibt Lastendreiräder und kleine Lieferwagen an Kommunen und Logistikbetriebe in ganz Deutschland.';
+
+function fakeWebTools() {
+  return {
+    async searchWeb(opts: { query: string }) {
+      return [
+        {
+          title: 'WeMott GmbH – Elektro-Nutzfahrzeuge Importeur',
+          url: 'https://wemott.example.de/',
+          snippet: MATERIAL,
+          summary: MATERIAL,
+          rerankScore: 0.9,
+          authority: 5,
+        },
+        {
+          title: 'Beschluss der Sitzung des Gemeinderats',
+          url: 'https://ratsinfo.lauchringen.de/session/123',
+          snippet: 'Der Gemeinderat beschließt die Beschaffung von Fahrzeugen fuer den Bauhof.',
+          summary: 'Gemeinderat Beschluss',
+          rerankScore: 0.8,
+          authority: 6,
+        },
+      ];
+    },
+    async fetchUrl(url: string) {
+      if (url.includes('wemott')) return { title: 'WeMott GmbH', content: MATERIAL.repeat(3) };
+      if (url.includes('empty')) return { title: 'leer', content: '' };
+      return { title: 'Seite', content: 'irrelevant content without useful information but long enough to pass minimum length checks' };
+    },
+  };
+}
+
+/** 非 FakeChatProvider 实例的脚本化 provider——isRealProvider 判定为真，用于走通 AI 路径。 */
+function scriptedProvider(content: string): ChatProvider {
+  return {
+    name: 'scripted-test',
+    async chat() {
+      return { content };
+    },
+  } as unknown as ChatProvider;
+}
+
+async function fixture(opts?: { webTools?: ReturnType<typeof fakeWebTools>; chatProvider?: ChatProvider }) {
+  const app = await createTestApp();
+  const user = await registerUser(app.app);
+  const principal = { ...user.principal, role: 'OWNER' as const };
+  const seeded = await seedAnboDemo(app.repository as never, principal as never);
+  const ctx: ServerToolContext = {
+    principal,
+    companyId: seeded.company.id,
+    threadId: 'investigate-test',
+    env: testEnv(),
+    repository: app.repository,
+    metering: createMemoryMeteringStore(),
+    workflowRunner: app.workflowRunner,
+    modelGateway: new FakeModelGateway(),
+    ...(opts?.webTools ? { deepseekWebTools: opts.webTools as never } : {}),
+    ...(opts?.chatProvider ? { chatProvider: opts.chatProvider } : {}),
+  };
+  const tools = createServerTools();
+  const inv = await createInvestigation(app.repository, principal, seeded.company.id, {
+    goal: '德国市场找电动三轮车买家',
+    scope: { countryCode: 'DE', productName: '电动三轮车' },
+  });
+  return { ...app, principal, seeded, ctx, tools, investigationKey: inv.investigationKey };
+}
+
+describe('调查能力工具集', () => {
+  it('十二工具全部注册进 server 工具表', async () => {
+    const tools = createServerTools();
+    for (const name of [
+      'investigate_start',
+      'investigate_plan',
+      'investigate_web_search',
+      'investigate_fetch_page',
+      'investigate_classify_source',
+      'investigate_company_deepdive',
+      'investigate_supply_chain',
+      'investigate_procurement',
+      'investigate_qualify',
+      'investigate_register_candidate',
+      'investigate_register_source',
+      'investigate_note_gap',
+      'investigate_sufficiency',
+    ])
+      expect(findTool(tools, name).name).toBe(name);
+  });
+
+  it('investigate_start 创建调查记录并返回可用键', async () => {
+    const f = await fixture({ webTools: fakeWebTools() });
+    const tool = findTool(f.tools, 'investigate_start');
+    const result = await tool.execute(f.ctx, { goal: '法国市场找叉车经销商', countryCode: 'FR', productName: '叉车' });
+    const out = result.output as { investigationKey: string; frontierKey: string };
+    expect(out.investigationKey).toMatch(/^inv-/);
+    expect(out.frontierKey).toBe('FR::叉车');
+    const rows = await f.repository.listWorkspaceRecords(f.principal, f.seeded.company.id, INVESTIGATION_KIND, out.investigationKey);
+    expect(rows.length).toBe(1);
+    expect((rows[0]!.data as unknown as { status: string }).status).toBe('RUNNING');
+  });
+
+  it('web_search 结果入证据缓存且信息源带机械判别提示', async () => {
+    const f = await fixture({ webTools: fakeWebTools() });
+    const tool = findTool(f.tools, 'investigate_web_search');
+    const result = await tool.execute(f.ctx, {
+      investigationKey: f.investigationKey,
+      query: 'elektrische Lastendreiräder Importeur Deutschland',
+      count: 5,
+    });
+    const out = result.output as { results: { url: string; blockedAsSource: boolean }[] };
+    expect(out.results.length).toBe(2);
+    const ratsinfo = out.results.find((r) => r.url.includes('ratsinfo'));
+    expect(ratsinfo?.blockedAsSource).toBe(true);
+    const wemott = out.results.find((r) => r.url.includes('wemott'));
+    expect(wemott?.blockedAsSource).toBe(false);
+    // 证据缓存落库
+    const rows = await f.repository.listWorkspaceRecords(f.principal, f.seeded.company.id, INVESTIGATION_KIND, f.investigationKey);
+    const data = rows[0]!.data as unknown as { evidenceCache: { url: string; kind: string }[]; counters: { searches: number } };
+    expect(data.evidenceCache.length).toBe(2);
+    expect(data.evidenceCache.every((e) => e.kind === 'search_snippet')).toBe(true);
+    expect(data.counters.searches).toBe(1);
+  });
+
+  it('fetch_page 抓取正文入缓存为 page 类；空页如实不报证据', async () => {
+    const f = await fixture({ webTools: fakeWebTools() });
+    const tool = findTool(f.tools, 'investigate_fetch_page');
+    const ok = await tool.execute(f.ctx, { investigationKey: f.investigationKey, url: 'https://wemott.example.de/' });
+    expect((ok.output as { ok: boolean }).ok).toBe(true);
+    const empty = await tool.execute(f.ctx, { investigationKey: f.investigationKey, url: 'https://empty.example.de/' });
+    expect((empty.output as { ok: boolean }).ok).toBe(false);
+    const rows = await f.repository.listWorkspaceRecords(f.principal, f.seeded.company.id, INVESTIGATION_KIND, f.investigationKey);
+    const data = rows[0]!.data as unknown as { evidenceCache: { url: string; kind: string }[] };
+    expect(data.evidenceCache.filter((e) => e.kind === 'page').length).toBe(1);
+    expect(data.evidenceCache.some((e) => e.url.includes('empty'))).toBe(false);
+  });
+
+  it('锚定负例一：证据缓存无该来源抓取记录——拒绝登记（禁止凭记忆编造）', async () => {
+    const f = await fixture({ webTools: fakeWebTools() });
+    const tool = findTool(f.tools, 'investigate_register_candidate');
+    await expect(
+      tool.execute(f.ctx, {
+        investigationKey: f.investigationKey,
+        candidate: {
+          legalName: 'WeMott GmbH',
+          countryCode: 'DE',
+          domain: 'wemott.example.de',
+          summary: '德国电动车进口商',
+          sourceName: '官网',
+          sourceUrl: 'https://wemott.example.de/',
+          evidenceQuote: 'Importeur und Grosshaendler fuer elektrische Nutzfahrzeuge',
+          verdict: 'QUALIFIED_BUYER',
+          matchScore: 80,
+        },
+      }),
+    ).rejects.toThrow(/证据缓存中没有/);
+  });
+
+  it('锚定负例二：quote 非材料逐字切片（转述/编造/翻译）——拒绝登记', async () => {
+    const f = await fixture({ webTools: fakeWebTools() });
+    await findTool(f.tools, 'investigate_fetch_page').execute(f.ctx, {
+      investigationKey: f.investigationKey,
+      url: 'https://wemott.example.de/',
+    });
+    const tool = findTool(f.tools, 'investigate_register_candidate');
+    // 编造（材料中不存在的中文转述）
+    await expect(
+      tool.execute(f.ctx, {
+        investigationKey: f.investigationKey,
+        candidate: {
+          legalName: 'WeMott GmbH',
+          countryCode: 'DE',
+          domain: 'wemott.example.de',
+          summary: '德国电动车进口商',
+          sourceName: '官网',
+          sourceUrl: 'https://wemott.example.de/',
+          evidenceQuote: '该公司是德国最大的电动三轮车进口商',
+          verdict: 'QUALIFIED_BUYER',
+          matchScore: 80,
+        },
+      }),
+    ).rejects.toThrow(/逐字切片/);
+    // 近真但篡改（材料原词被改写）
+    await expect(
+      tool.execute(f.ctx, {
+        investigationKey: f.investigationKey,
+        candidate: {
+          legalName: 'WeMott GmbH',
+          countryCode: 'DE',
+          domain: 'wemott.example.de',
+          summary: '德国电动车进口商',
+          sourceName: '官网',
+          sourceUrl: 'https://wemott.example.de/',
+          evidenceQuote: 'Importeur und Grosshaendler fuer elektrische Luxusfahrzeuge',
+          verdict: 'QUALIFIED_BUYER',
+          matchScore: 80,
+        },
+      }),
+    ).rejects.toThrow(/逐字切片/);
+  });
+
+  it('信息源机械拦截：ratsinfo 议事系统域名拒绝入候选池', async () => {
+    const f = await fixture({ webTools: fakeWebTools() });
+    await findTool(f.tools, 'investigate_web_search').execute(f.ctx, { investigationKey: f.investigationKey, query: 'test', count: 3 });
+    const tool = findTool(f.tools, 'investigate_register_candidate');
+    await expect(
+      tool.execute(f.ctx, {
+        investigationKey: f.investigationKey,
+        candidate: {
+          legalName: 'Gemeinde Lauchringen',
+          countryCode: 'DE',
+          domain: 'ratsinfo.lauchringen.de',
+          summary: '市政议事记录提到采购车辆',
+          sourceName: '议事系统',
+          sourceUrl: 'https://ratsinfo.lauchringen.de/session/123',
+          evidenceQuote: 'Der Gemeinderat beschließt die Beschaffung',
+          verdict: 'QUALIFIED_BUYER',
+          matchScore: 75,
+        },
+      }),
+    ).rejects.toThrow(/MUNICIPAL_SYSTEM|信息源/);
+  });
+
+  it('正道全通：抓取→逐字引文→登记入池，stage 按材料性质推导为 WEBSITE_DEEP_AI', async () => {
+    const f = await fixture({ webTools: fakeWebTools() });
+    await findTool(f.tools, 'investigate_fetch_page').execute(f.ctx, {
+      investigationKey: f.investigationKey,
+      url: 'https://wemott.example.de/',
+    });
+    const tool = findTool(f.tools, 'investigate_register_candidate');
+    const result = await tool.execute(f.ctx, {
+      investigationKey: f.investigationKey,
+      candidate: {
+        legalName: 'WeMott GmbH',
+        countryCode: 'DE',
+        domain: 'wemott.example.de',
+        summary: '德国电动商用车进口商，服务市政与物流',
+        sourceName: '官网',
+        sourceUrl: 'https://wemott.example.de/',
+        evidenceQuote: 'Importeur und Grosshaendler fuer elektrische Nutzfahrzeuge',
+        verdict: 'QUALIFIED_BUYER',
+        matchScore: 82,
+        demandReason: '进口销售电动商用车，与我方产品直接对口',
+      },
+    });
+    const out = result.output as { ok: boolean; stage: string };
+    expect(out.ok).toBe(true);
+    expect(out.stage).toBe('WEBSITE_DEEP_AI');
+    // pool 落库验证
+    const pool = await f.repository.listWorkspaceRecords(f.principal, f.seeded.company.id, 'PROSPECT_POOL', 'DE::电动三轮车');
+    const items = (pool[0]!.data as { items: { legalName: string; aiEvidenceQuote: string }[] }).items;
+    expect(items.length).toBe(1);
+    expect(items[0]!.legalName).toBe('WeMott GmbH');
+    expect(items[0]!.aiEvidenceQuote).toContain('Importeur und Grosshaendler');
+  });
+
+  it('去重闸：同域名二次登记返回 duplicate 不入池', async () => {
+    const f = await fixture({ webTools: fakeWebTools() });
+    await findTool(f.tools, 'investigate_fetch_page').execute(f.ctx, {
+      investigationKey: f.investigationKey,
+      url: 'https://wemott.example.de/',
+    });
+    const tool = findTool(f.tools, 'investigate_register_candidate');
+    const candidate = {
+      legalName: 'WeMott GmbH',
+      countryCode: 'DE',
+      domain: 'wemott.example.de',
+      summary: '德国电动商用车进口商',
+      sourceName: '官网',
+      sourceUrl: 'https://wemott.example.de/',
+      evidenceQuote: 'Importeur und Grosshaendler fuer elektrische Nutzfahrzeuge',
+      verdict: 'QUALIFIED_BUYER',
+      matchScore: 82,
+    };
+    await tool.execute(f.ctx, { investigationKey: f.investigationKey, candidate });
+    const second = await tool.execute(f.ctx, { investigationKey: f.investigationKey, candidate });
+    expect((second.output as { duplicate: boolean }).duplicate).toBe(true);
+    const pool = await f.repository.listWorkspaceRecords(f.principal, f.seeded.company.id, 'PROSPECT_POOL', 'DE::电动三轮车');
+    expect((pool[0]!.data as { items: unknown[] }).items.length).toBe(1);
+  });
+
+  it('qualify 须先有一手材料——未抓取直接研判即拒', async () => {
+    const f = await fixture({ webTools: fakeWebTools() });
+    const tool = findTool(f.tools, 'investigate_qualify');
+    await expect(
+      tool.execute(f.ctx, { investigationKey: f.investigationKey, candidate: { legalName: 'WeMott GmbH', domain: 'wemott.example.de' } }),
+    ).rejects.toThrow(/先 investigate_fetch_page|研判不得凭空/);
+  });
+
+  it('qualify 无 AI 时维度全未知（诚实缺口），不伪造评估', async () => {
+    const f = await fixture({ webTools: fakeWebTools() });
+    await findTool(f.tools, 'investigate_fetch_page').execute(f.ctx, {
+      investigationKey: f.investigationKey,
+      url: 'https://wemott.example.de/',
+    });
+    const tool = findTool(f.tools, 'investigate_qualify');
+    const result = await tool.execute(f.ctx, {
+      investigationKey: f.investigationKey,
+      candidate: { legalName: 'WeMott GmbH', domain: 'wemott.example.de' },
+    });
+    const out = result.output as { usedAi: boolean; verdict: string; dimensions: Record<string, { value: string }> };
+    expect(out.usedAi).toBe(false);
+    expect(out.verdict).toBe('UNVERIFIED');
+    expect(out.dimensions['entityReal']!.value).toBe('未知');
+  });
+
+  it('qualify AI 路径：逐字引文保留，编造引文作废依据（诚实空缺）', async () => {
+    const goodJson = JSON.stringify({
+      verdict: 'QUALIFIED_BUYER',
+      dimensions: {},
+      matchScore: 85,
+      demandReason: '电动商用车进口商直接对口',
+      evidenceQuote: 'Importeur und Grosshaendler fuer elektrische Nutzfahrzeuge',
+      outreachAngle: '以载货三轮补齐其轻型配送线',
+    });
+    const badJson = JSON.stringify({
+      verdict: 'QUALIFIED_BUYER',
+      dimensions: {},
+      matchScore: 85,
+      demandReason: '编造的依据',
+      evidenceQuote: '逐字不存在的虚构引文abcdefgh',
+      outreachAngle: '',
+    });
+    const f = await fixture({ webTools: fakeWebTools(), chatProvider: scriptedProvider(goodJson) });
+    await findTool(f.tools, 'investigate_fetch_page').execute(f.ctx, {
+      investigationKey: f.investigationKey,
+      url: 'https://wemott.example.de/',
+    });
+    const tool = findTool(f.tools, 'investigate_qualify');
+    const good = await tool.execute(f.ctx, {
+      investigationKey: f.investigationKey,
+      candidate: { legalName: 'WeMott GmbH', domain: 'wemott.example.de' },
+    });
+    const goodOut = good.output as { anchorVerdict: string; demandReason: string; evidenceQuote: string };
+    expect(goodOut.anchorVerdict).toBe('ok');
+    expect(goodOut.demandReason).toContain('进口商');
+
+    const f2 = await fixture({ webTools: fakeWebTools(), chatProvider: scriptedProvider(badJson) });
+    await findTool(f2.tools, 'investigate_fetch_page').execute(f2.ctx, {
+      investigationKey: f2.investigationKey,
+      url: 'https://wemott.example.de/',
+    });
+    const bad = await findTool(f2.tools, 'investigate_qualify').execute(f2.ctx, {
+      investigationKey: f2.investigationKey,
+      candidate: { legalName: 'WeMott GmbH', domain: 'wemott.example.de' },
+    });
+    const badOut = bad.output as { anchorVerdict: string; demandReason: string; evidenceQuote: string };
+    expect(badOut.anchorVerdict).toContain('作废');
+    expect(badOut.demandReason).toBe('');
+    expect(badOut.evidenceQuote).toBe('');
+  });
+
+  it('plan 死亡假设必须带死因；正常计划落库', async () => {
+    const f = await fixture({ webTools: fakeWebTools() });
+    const tool = findTool(f.tools, 'investigate_plan');
+    await expect(
+      tool.execute(f.ctx, {
+        investigationKey: f.investigationKey,
+        hypotheses: [{ statement: '市政是主要买方', rationale: '三轮适用清扫', status: 'ABANDONED' }],
+        directions: [{ label: '经销商方向', rationale: '进口商网络', priority: 1 }],
+      }),
+    ).rejects.toThrow(/死因/);
+    const ok = await tool.execute(f.ctx, {
+      investigationKey: f.investigationKey,
+      hypotheses: [
+        { statement: '市政是主要买方', rationale: '三轮适用清扫', status: 'ABANDONED', deathReason: '市政采购须投标资质，周期超一年' },
+      ],
+      directions: [{ label: '经销商方向', rationale: '进口商网络', priority: 1 }],
+    });
+    expect((ok.output as { ok: boolean }).ok).toBe(true);
+    const rows = await f.repository.listWorkspaceRecords(f.principal, f.seeded.company.id, INVESTIGATION_KIND, f.investigationKey);
+    const data = rows[0]!.data as unknown as { plan: { hypotheses: { deathReason?: string }[] } };
+    expect(data.plan.hypotheses[0]!.deathReason).toContain('投标资质');
+  });
+
+  it('register_source 登记来源与线索，同 url 去重', async () => {
+    const f = await fixture({ webTools: fakeWebTools() });
+    const tool = findTool(f.tools, 'investigate_register_source');
+    const first = await tool.execute(f.ctx, {
+      investigationKey: f.investigationKey,
+      url: 'https://ratsinfo.lauchringen.de/session/123',
+      title: 'Gemeinderat Beschluss',
+      sourceType: 'MUNICIPAL_SYSTEM',
+      leads: ['中标供应商是谁', 'Bauhof 车队规模'],
+    });
+    expect((first.output as { ok: boolean }).ok).toBe(true);
+    const dup = await tool.execute(f.ctx, {
+      investigationKey: f.investigationKey,
+      url: 'https://ratsinfo.lauchringen.de/session/123',
+      title: 'Gemeinderat Beschluss',
+      sourceType: 'MUNICIPAL_SYSTEM',
+      leads: ['x'],
+    });
+    expect((dup.output as { duplicate: boolean }).duplicate).toBe(true);
+  });
+
+  it('note_gap 声明缺口；sufficiency 校验清单并收尾 COMPLETED', async () => {
+    const f = await fixture({ webTools: fakeWebTools() });
+    await findTool(f.tools, 'investigate_note_gap').execute(f.ctx, {
+      investigationKey: f.investigationKey,
+      statement: '德国进口商付费海关数据不可访问',
+      reason: 'Panjiva 许可未配置',
+    });
+    const tool = findTool(f.tools, 'investigate_sufficiency');
+    const result = await tool.execute(f.ctx, {
+      investigationKey: f.investigationKey,
+      checklist: {
+        directionsCoverage: '经销商方向完成检索与深挖，市政方向经评估放弃',
+        evidenceQuality: '全部候选带逐字锚定，两条来源于官网一手',
+        gapsDeclared: true,
+        deathRecorded: true,
+      },
+      summary: '德国方向调查充分：2 候选入池 1 来源登记',
+    });
+    const out = result.output as { ok: boolean; warnings: string[]; finalCounts: { gaps: number } };
+    expect(out.ok).toBe(true);
+    expect(out.warnings.length).toBe(0);
+    expect(out.finalCounts.gaps).toBe(1);
+    const rows = await f.repository.listWorkspaceRecords(f.principal, f.seeded.company.id, INVESTIGATION_KIND, f.investigationKey);
+    expect((rows[0]!.data as unknown as { status: string }).status).toBe('COMPLETED');
+  });
+
+  it('classify_source 机械高置信直出；未命中无 AI 时诚实未知', async () => {
+    const f = await fixture();
+    const tool = findTool(f.tools, 'investigate_classify_source');
+    const rats = await tool.execute(f.ctx, { domain: 'ratsinfo.hellenthal.de' });
+    const ratsOut = rats.output as { kind: string; subtype: string; usedAi: boolean };
+    expect(ratsOut.kind).toBe('INFO_SOURCE');
+    expect(ratsOut.subtype).toBe('MUNICIPAL_SYSTEM');
+    const unknown = await tool.execute(f.ctx, { domain: 'wemott.example.de' });
+    expect((unknown.output as { kind: string }).kind).toBe('UNKNOWN');
+  });
+
+  it('procurement 注入桩阅读器：公告入证据缓存并返回买方信息', async () => {
+    const f = await fixture({ webTools: fakeWebTools() });
+    f.ctx.publicProcurement = {
+      async inspect() {
+        return {
+          countryCode: 'DE',
+          provider: 'TED' as const,
+          status: 'FOUND' as const,
+          notices: [
+            {
+              provider: 'TED' as const,
+              id: 'n1',
+              countryCode: 'DE',
+              title: 'Lieferung von Elektrofahrzeugen',
+              buyerName: 'Stadtwerke München',
+              sourceUrl: 'https://ted.europa.eu/notice/1',
+              sourceExcerpt: 'Die Stadtwerke München schreiben die Lieferung von Elektrofahrzeugen aus.',
+              publishedAt: '2026-01-01',
+              checkedAt: '2026-01-02',
+              stage: 'NOTICE' as const,
+              relevance: 'PRODUCT' as const,
+            },
+          ],
+        };
+      },
+    };
+    const tool = findTool(f.tools, 'investigate_procurement');
+    const result = await tool.execute(f.ctx, { investigationKey: f.investigationKey, countryCode: 'DE', product: '电动三轮车' });
+    const out = result.output as { count: number; notices: { buyerName: string }[] };
+    expect(out.count).toBe(1);
+    expect(out.notices[0]!.buyerName).toContain('Stadtwerke');
+    const rows = await f.repository.listWorkspaceRecords(f.principal, f.seeded.company.id, INVESTIGATION_KIND, f.investigationKey);
+    const data = rows[0]!.data as unknown as { evidenceCache: { url: string }[] };
+    expect(data.evidenceCache.some((e) => e.url.includes('ted.europa.eu'))).toBe(true);
+  });
+
+  it('supply_chain 无能力时诚实报错，不编造情报', async () => {
+    const f = await fixture({ webTools: fakeWebTools() });
+    const tool = findTool(f.tools, 'investigate_supply_chain');
+    await expect(
+      tool.execute(f.ctx, {
+        investigationKey: f.investigationKey,
+        product: '电动三轮车',
+        project: { country: 'DE', buyer: 'Stadtwerke München', companies: [] },
+      }),
+    ).rejects.toThrow(/供应链调查能力未配置/);
+  });
+
+  it('deepdive 多页抓取入缓存并报告覆盖', async () => {
+    const f = await fixture({ webTools: fakeWebTools() });
+    const tool = findTool(f.tools, 'investigate_company_deepdive');
+    const result = await tool.execute(f.ctx, { investigationKey: f.investigationKey, url: 'https://wemott.example.de/' });
+    const out = result.output as { ok: boolean; pagesRead: { url: string }[]; coverage: string };
+    expect(out.ok).toBe(true);
+    expect(out.pagesRead.length).toBeGreaterThan(0);
+    const rows = await f.repository.listWorkspaceRecords(f.principal, f.seeded.company.id, INVESTIGATION_KIND, f.investigationKey);
+    const data = rows[0]!.data as unknown as { counters: { deepdives: number } };
+    expect(data.counters.deepdives).toBe(1);
+  });
+});

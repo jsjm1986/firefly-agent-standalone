@@ -21,6 +21,7 @@ export const FRONTIER_SLICE_DIMENSIONS = [
   'SNOWBALL_BRAND',
   'SNOWBALL_AWARD',
   'SNOWBALL_LOOKALIKE',
+  'INVESTIGATION',
 ] as const;
 
 export type FrontierSliceDimension = (typeof FRONTIER_SLICE_DIMENSIONS)[number];
@@ -35,6 +36,7 @@ export const FRONTIER_SLICE_DIMENSION_LABELS: Record<FrontierSliceDimension, str
   SNOWBALL_BRAND: '雪球·同品牌代理',
   SNOWBALL_AWARD: '雪球·中标分包链',
   SNOWBALL_LOOKALIKE: '雪球·同类买方扩展',
+  INVESTIGATION: 'Harness 自主调查',
 };
 
 export const FRONTIER_SLICE_STATUSES = ['PENDING', 'EXPLORED', 'EXHAUSTED'] as const;
