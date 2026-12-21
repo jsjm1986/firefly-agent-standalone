@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { inflateSync } from 'node:zlib';
 import {
   classifyInboundIntent,
   effectiveDailySendCap,
@@ -119,5 +120,66 @@ describe('全自动外贸托管领域纯逻辑（时区 / 预热 / 熔断 / 意�
     });
     expect(pdf.byteLength).toBeGreaterThan(800);
     expect(Buffer.from(pdf.slice(0, 5)).toString('ascii')).toBe('%PDF-');
+  });
+
+  it('中文公司名与品名在正式单证 PDF 中零丢失（内嵌 CJK 字体）', async () => {
+    const pdf = await renderTradeDocumentPdf({
+      document: {
+        id: 'doc-cjk00001',
+        type: 'QUOTATION',
+        createdAt: '2026-12-22T08:00:00Z',
+        items: [{ description: '钢化玻璃绝缘子 U120B·标准产品', quantity: '600', unit: 'pcs', unitPrice: '13.795533', amount: '8277.32' }],
+      },
+      version: {
+        revision: 6,
+        seller: { name: '四川安玻电力科技有限公司' },
+        customer: { name: 'Java Grid EPC' },
+        input: {
+          simulation: true,
+          currency: 'USD',
+          term: 'CIF',
+          validUntil: '2027-01-09',
+          route: { destinationPort: '目的港B（示例）' },
+          conditions: { payment: '30% 预付款，发货前付清', leadTime: '确认图纸后 30 天' },
+        },
+        result: { computedTotal: '8277.32' },
+      },
+    });
+    expect(Buffer.from(pdf.slice(0, 5)).toString('ascii')).toBe('%PDF-');
+    // pdf-lib 默认压缩对象流——解压全部 FlateDecode 流后检索内嵌字体证据
+    const raw = Buffer.from(pdf);
+    const streams = [...raw.toString('latin1').matchAll(/stream\r?\n([\s\S]*?)endstream/g)].map((m) => m[1]);
+    const inflated = streams
+      .map((s) => {
+        try {
+          return inflateSync(Buffer.from(s, 'latin1')).toString('latin1');
+        } catch {
+          return '';
+        }
+      })
+      .join('\n');
+    // 内嵌 TrueType 字体证据：FontFile2 字库必须随文档嵌入，否则中文无从渲染
+    expect(inflated).toContain('/FontFile2');
+    // 子集化嵌入：字体应当显著小于完整的 9.9MB 字库
+    expect(pdf.byteLength).toBeLessThan(3_000_000);
+  });
+
+  it('纯英文载荷仍走 Helvetica 轻量路径（不嵌入 CJK 字库）', async () => {
+    const pdf = await renderTradeDocumentPdf({
+      document: { id: 'doc-pure001', type: 'QUOTATION', createdAt: '2026-12-22T08:00:00Z' },
+      version: {
+        revision: 1,
+        seller: { name: 'Anbo Power' },
+        customer: { name: 'Grid Energy' },
+        input: { currency: 'USD', term: 'EXW', route: { origin: 'Shanghai' } },
+        result: {
+          computedTotal: '100.00',
+          items: [{ description: 'Insulator', quantity: '10', unit: 'pcs', unitPrice: '10', amount: '100.00' }],
+        },
+      },
+    });
+    const raw = Buffer.from(pdf).toString('latin1');
+    expect(raw).not.toContain('/FontFile2');
+    expect(pdf.byteLength).toBeLessThan(20_000);
   });
 });

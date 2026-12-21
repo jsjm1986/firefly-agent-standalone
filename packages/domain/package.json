@@ -11,6 +11,22 @@
   "scripts": {
     "build": "tsc -b"
   },
-  "dependencies": { "@firefly/shared": "*", "entities": "^6.0.1", "zod": "^4.1.11", "fast-xml-parser": "^5.3.0", "fflate": "^0.8.2", "mammoth": "^1.11.0", "pdf-lib": "^1.17.1", "tldts": "^7.6.6", "pdfjs-dist": "^6.2.108" },
-  "devDependencies": { "docx": "^9.5.1", "jsdom": "^27.0.0", "@types/jsdom": "^21.1.7" }
+  "dependencies": {
+    "@firefly/shared": "*",
+    "@pdf-lib/fontkit": "^1.1.1",
+    "entities": "^6.0.1",
+    "fast-xml-parser": "^5.3.0",
+    "fflate": "^0.8.2",
+    "fonteditor-core": "^2.6.3",
+    "mammoth": "^1.11.0",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^6.2.108",
+    "tldts": "^7.6.6",
+    "zod": "^4.1.11"
+  },
+  "devDependencies": {
+    "@types/jsdom": "^21.1.7",
+    "docx": "^9.5.1",
+    "jsdom": "^27.0.0"
+  }
 }
