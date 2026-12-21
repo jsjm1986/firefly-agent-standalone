@@ -97,6 +97,7 @@ export function GlobalProspectExplorer({
   const [loadError, setLoadError] = useState('');
   const [exploringKey, setExploringKey] = useState<string | null>(null);
   const [replanning, setReplanning] = useState(false);
+  const [launchingInvestigation, setLaunchingInvestigation] = useState(false);
   const [recommending, setRecommending] = useState(false);
   const [blueprintOpen, setBlueprintOpen] = useState(true);
   const [editingBlueprint, setEditingBlueprint] = useState(false);
@@ -461,6 +462,47 @@ export function GlobalProspectExplorer({
     });
   };
 
+  // 批次 D 统一入口（方案 6.1）：自主深度调查——真实进入新调查循环（计划-执行-评估-调整），
+  // 与对话入口同一启动服务；相同目标复用由后端保证。调查进度在对话线程中实时可见。
+  const handleLaunchInvestigation = async () => {
+    if (!canWrite || launchingInvestigation) return;
+    setLaunchingInvestigation(true);
+    try {
+      const prodLabel = productName.trim() || frontier?.productName || '';
+      const res = await apiRequest<{ threadId: string; investigationKey: string; reused?: boolean }>(
+        `/companies/${encodeURIComponent(companyId)}/investigations`,
+        {
+          method: 'POST',
+          body: {
+            goal: `${frontier?.countryNameZh || countryCode}市场找${prodLabel || '主营产品'}买家`,
+            countryCode,
+            ...(prodLabel ? { productName: prodLabel } : {}),
+          },
+        },
+      );
+      message.success(
+        res.reused ? '相同目标的调查正在进行中——已为你接入，进度见对话线程' : '自主调查已启动——调查员正在规划方向，进度见对话线程',
+      );
+    } catch (cause) {
+      message.error(cause instanceof Error ? cause.message : '启动自主调查失败');
+    } finally {
+      setLaunchingInvestigation(false);
+    }
+  };
+
+  const confirmLaunchInvestigation = () => {
+    if (!canWrite || launchingInvestigation) return;
+    const countryLabel = frontier?.countryNameZh || countryCode;
+    const prodLabel = productName.trim() || frontier?.productName || '主营产品';
+    modal.confirm({
+      title: `确认启动「${countryLabel}」自主深度调查？`,
+      content: `调查员将围绕「${prodLabel}」自主规划商业方向、检索取证、深挖线索并研判候选——全程在对话线程实时可见。相同目标正在执行时会自动接入而非重复开启。`,
+      okText: '确认启动调查',
+      cancelText: '取消',
+      onOk: () => handleLaunchInvestigation(),
+    });
+  };
+
   const confirmReplanBlueprint = () => {
     if (!canWrite || replanning || Boolean(exploringKey) || loading) return;
     const countryLabel = frontier?.countryNameZh || countryCode;
@@ -785,6 +827,15 @@ export function GlobalProspectExplorer({
                   : frontier && frontier.totalRounds > 0
                     ? '探索下一批新切片'
                     : '开始第 1 轮 AI 勘探'}
+              </button>
+              <button
+                type="button"
+                className="rg-btn rg-btn-sm rg-btn-primary"
+                disabled={launchingInvestigation}
+                onClick={confirmLaunchInvestigation}
+                title="新调查循环：调查员自主规划-取证-深挖-研判，进度实时可见"
+              >
+                {launchingInvestigation ? '正在启动…' : '自主深度调查'}
               </button>
             </>
           ) : null}

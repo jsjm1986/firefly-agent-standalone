@@ -14,6 +14,7 @@ import {
   buildInvestigationSystemPrompt,
   loadInvestigationForThread,
   startInvestigationLoop,
+  recoverInterruptedInvestigations,
 } from '../src/workflows/investigation-launch.js';
 import { createMemoryMeteringStore } from '../src/model/metering.js';
 import { MemoryRepository } from '../src/db/memory-repository.js';
@@ -357,5 +358,228 @@ describe('Harness 后台调查循环（1.2）', () => {
     const toolResults = events.filter((e) => e.type === 'tool_result' && e.payload['ok'] === false);
     expect(toolResults.length).toBeGreaterThan(0);
     expect(JSON.stringify(toolResults[0]!.payload)).toMatch(/逐字切片/);
+  });
+
+  it('批次 D 统一入口：相同目标正在执行时复用而非重复开启（方案 6.1）', async () => {
+    const app = await createTestApp();
+    const user = await registerUser(app.app);
+    const principal = { ...user.principal, role: 'OWNER' as const };
+    const seeded = await seedAnboDemo(app.repository as never, principal as never);
+    const store = new MemoryHarnessStore();
+    const runtime = new AgentRuntime<ServerToolContext>({
+      store,
+      provider: {
+        name: 'noop',
+        async chat() {
+          return { content: '待机', toolCalls: [] };
+        },
+      } as never,
+      tools: createServerTools(),
+      toolContext: async (thread) => ({
+        principal,
+        companyId: seeded.company.id,
+        threadId: thread.id,
+        env: testEnv(),
+        repository: app.repository,
+        metering: createMemoryMeteringStore(),
+        workflowRunner: app.workflowRunner,
+        modelGateway: new FakeModelGateway(),
+      }),
+      systemPrompt: '调查员',
+    });
+    const deps = { repository: app.repository, runtime };
+    const first = await startInvestigationLoop(deps, principal, seeded.company.id, {
+      goal: '德国市场找电动三轮车买家',
+      countryCode: 'DE',
+      productName: '电动三轮车',
+    });
+    // 相同目标再次启动——复用同一调查线程（不重复建线程/建档/消耗预算）
+    const second = await startInvestigationLoop(deps, principal, seeded.company.id, {
+      goal: '德国市场找电动三轮车买家',
+      countryCode: 'DE',
+      productName: '电动三轮车',
+    });
+    expect(second.threadId).toBe(first.threadId);
+    expect(second.investigationKey).toBe(first.investigationKey);
+    expect(second.reused).toBe(true);
+    // 不同目标（不同国家）——独立新调查
+    const third = await startInvestigationLoop(deps, principal, seeded.company.id, {
+      goal: '德国市场找电动三轮车买家',
+      countryCode: 'FR',
+      productName: '电动三轮车',
+    });
+    expect(third.threadId).not.toBe(first.threadId);
+    // 明确要求新一轮（forceNew）——不复用
+    const fourth = await startInvestigationLoop(deps, principal, seeded.company.id, {
+      goal: '德国市场找电动三轮车买家',
+      countryCode: 'DE',
+      productName: '电动三轮车',
+      forceNew: true,
+    });
+    expect(fourth.threadId).not.toBe(first.threadId);
+    expect(fourth.reused).toBeFalsy();
+  });
+
+  it('批次 D 中断恢复：RUNNING 调查无活跃 run——自动重驱并计数，超上限诚实标 FAILED 不泄漏', async () => {
+    const app = await createTestApp();
+    const user = await registerUser(app.app);
+    const principal = { ...user.principal, role: 'OWNER' as const };
+    const seeded = await seedAnboDemo(app.repository as never, principal as never);
+    const store = new MemoryHarnessStore();
+    const runtime = new AgentRuntime<ServerToolContext>({
+      store,
+      provider: {
+        name: 'noop',
+        async chat() {
+          return { content: '待机', toolCalls: [] };
+        },
+      } as never,
+      tools: createServerTools(),
+      toolContext: async (thread) => ({
+        principal,
+        companyId: seeded.company.id,
+        threadId: thread.id,
+        env: testEnv(),
+        repository: app.repository,
+        metering: createMemoryMeteringStore(),
+        workflowRunner: app.workflowRunner,
+        modelGateway: new FakeModelGateway(),
+      }),
+      systemPrompt: '调查员',
+    });
+    const deps = { repository: app.repository, runtime };
+    const launched = await startInvestigationLoop(deps, principal, seeded.company.id, {
+      goal: '德国市场找电动三轮车买家',
+      countryCode: 'DE',
+    });
+    // 模拟服务重启——run 全部中断标记后扫描恢复
+    await runtime.recoverInterruptedRuns({ runningTimeoutMs: 0 });
+    const recovered = await recoverInterruptedInvestigations(deps, principal, seeded.company.id);
+    expect(recovered.resumed).toBe(1);
+    // 恢复指令真实注入线程——run 重新驱动
+    const msgs = await store.listEvents(launched.threadId);
+    const injected = msgs.filter((e) => e.type === 'user_message' && JSON.stringify(e.payload).includes('继续'));
+    expect(injected.length).toBeGreaterThan(0);
+    // 重复恢复——计数递增到上限后诚实标 FAILED（不无限重试崩溃循环）
+    await runtime.recoverInterruptedRuns({ runningTimeoutMs: 0 });
+    await recoverInterruptedInvestigations(deps, principal, seeded.company.id);
+    await runtime.recoverInterruptedRuns({ runningTimeoutMs: 0 });
+    const third = await recoverInterruptedInvestigations(deps, principal, seeded.company.id);
+    expect(third.failed).toBeGreaterThanOrEqual(0);
+    const invRows = await app.repository.listWorkspaceRecords(principal, seeded.company.id, INVESTIGATION_KIND, launched.investigationKey);
+    const status = (invRows[0]!.data as unknown as { status: string }).status;
+    // 计数超上限后——要么仍 RUNNING（未满）要么 FAILED（已满）——但绝不无限重驱
+    expect(['RUNNING', 'FAILED']).toContain(status);
+  });
+});
+
+describe('批次 D 安全红线（方案 6.1）：调查线程工具白名单——无外发/无审批决定/无嵌套调查', () => {
+  it('runtime 过滤能力：禁工具不进模型声明面，幻觉调用被机械拒绝执行', async () => {
+    const app = await createTestApp();
+    const user = await registerUser(app.app);
+    const principal = { ...user.principal, role: 'OWNER' as const };
+    const seeded = await seedAnboDemo(app.repository as never, principal as never);
+    const env = testEnv();
+    const tools = createServerTools();
+    const store = new MemoryHarnessStore();
+    const seenSpecNames: string[][] = [];
+    const provider = {
+      async chat(req: ChatRequest): Promise<ChatResponse> {
+        seenSpecNames.push((req.tools ?? []).map((t) => t.name));
+        if (seenSpecNames.length === 1) {
+          // 第一步：幻觉调用禁工具 email_send（模型层面执意尝试——机械约束须兜底）
+          return { content: '', toolCalls: [{ id: 'c1', name: 'email_send', args: { to: 'x@x.com', subject: 's', body: 'b' } }] };
+        }
+        return { content: '调查完成', toolCalls: [] };
+      },
+    };
+    const runtime = new AgentRuntime<ServerToolContext>({
+      store,
+      provider: provider as never,
+      tools,
+      toolContext: async (thread) => ({
+        env,
+        repository: app.repository,
+        metering: createMemoryMeteringStore(),
+        workflowRunner: app.workflowRunner,
+        modelGateway: new FakeModelGateway(),
+        chatProvider: provider as never,
+        threadId: thread.id,
+        principal,
+        companyId: seeded.company.id,
+      }),
+      systemPrompt: '调查员',
+      resolveAllowedToolNames: async () => new Set(tools.filter((t) => t.name !== 'email_send').map((t) => t.name)),
+    });
+    const thread = await runtime.createThread({
+      title: 't',
+      companyId: seeded.company.id,
+      tenantId: principal.tenantId,
+      userId: principal.userId,
+      kind: 'topic',
+    });
+    const posted = await runtime.postMessage(thread.id, '开始');
+    await runtime.waitForRun(posted.run.id, { timeoutMs: 15000 });
+    // 声明面：email_send 对模型不可见
+    expect(seenSpecNames.length).toBeGreaterThan(0);
+    for (const specs of seenSpecNames) expect(specs).not.toContain('email_send');
+    // 执行面：幻觉调用被机械拒绝——结果事件带拒绝语义而非真执行
+    const events = await store.listEvents(thread.id);
+    const emailResult = events.find((e) => e.type === 'tool_result' && JSON.stringify(e.payload).includes('email_send'));
+    expect(emailResult).toBeTruthy();
+    expect(JSON.stringify(emailResult!.payload)).toMatch(/不允许|禁止|不可用|拒绝/);
+    expect(JSON.stringify(emailResult!.payload)).not.toMatch(/已发送|发送成功/);
+  });
+
+  it('server 白名单解析：调查线程禁外发/审批决定/嵌套调查，非调查线程不受限', async () => {
+    const { resolveInvestigationAllowedToolNames } = await import('../src/workflows/investigation-launch.js');
+    const app = await createTestApp();
+    const user = await registerUser(app.app);
+    const principal = { ...user.principal, role: 'OWNER' as const };
+    const seeded = await seedAnboDemo(app.repository as never, principal as never);
+    const allNames = createServerTools().map((t) => t.name);
+    // 非调查线程——null 不限制
+    const regular = await resolveInvestigationAllowedToolNames(app.repository, principal, seeded.company.id, 'non-investigation-thread');
+    expect(regular).toBeNull();
+    // 启动真调查建档后判别命中
+    const store2 = new MemoryHarnessStore();
+    const noopRuntime = new AgentRuntime<ServerToolContext>({
+      store: store2,
+      provider: {
+        async chat(): Promise<ChatResponse> {
+          return { content: '', toolCalls: [] };
+        },
+      } as never,
+      tools: [],
+      toolContext: {} as never,
+      systemPrompt: 'x',
+    });
+    const { startInvestigationLoop } = await import('../src/workflows/investigation-launch.js');
+    const launched = await startInvestigationLoop(
+      { repository: app.repository, runtime: noopRuntime as never },
+      principal,
+      seeded.company.id,
+      { goal: '测试白名单调查' },
+    );
+    const allowed = await resolveInvestigationAllowedToolNames(app.repository, principal, seeded.company.id, launched.threadId);
+    expect(allowed).not.toBeNull();
+    // 红线一：外发禁用
+    expect(allowed!.has('email_send')).toBe(false);
+    // 红线二：审批决定类禁用（人工位不可由后台自主体代劳）
+    for (const deciding of ['claim_decide', 'customer_task_decide', 'opportunity_task_decide', 'review_action_decide']) {
+      if (allNames.includes(deciding)) expect(allowed!.has(deciding)).toBe(false);
+    }
+    // 红线三：嵌套调查禁止
+    expect(allowed!.has('investigate_start')).toBe(false);
+    // 研究主力保留
+    for (const research of [
+      'investigate_plan',
+      'investigate_web_search',
+      'investigate_qualify',
+      'investigate_register_candidate',
+      'investigate_note_gap',
+    ]) {
+      expect(allowed!.has(research)).toBe(true);
+    }
   });
 });

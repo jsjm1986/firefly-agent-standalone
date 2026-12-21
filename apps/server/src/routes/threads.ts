@@ -42,6 +42,7 @@ import {
   uiBlock,
 } from '../tools/ui-blocks.js';
 import { resumableResearchWorkflows, type WorkflowRunner } from '../workflows/runner.js';
+import { startInvestigationLoop } from '../workflows/investigation-launch.js';
 
 export type ThreadRoutesContext = {
   repository: Repository;
@@ -1082,6 +1083,34 @@ export async function registerThreadRoutes(app: FastifyInstance, ctx: ThreadRout
     });
     const updated = await ctx.runtime.getThread(thread.id);
     return { thread: updated ?? thread };
+  });
+
+  // 批次 D 统一调查入口（方案 6.1）：对话/市场页/托管共用同一启动服务——
+  // 按钮入口真实进入新调查循环（非旧勘探管道），相同目标复用语义跨入口一致。
+  app.post('/api/v1/companies/:companyId/investigations', { preHandler: requireRole(...writeRoles) }, async (request, reply) => {
+    const { companyId } = z.object({ companyId: z.string().uuid() }).parse(request.params);
+    const company = await ctx.repository.getCompany(request.user, companyId);
+    if (!company) throw new AppError(404, 'COMPANY_NOT_FOUND', '企业不存在');
+    const body = z
+      .object({
+        goal: z.string().trim().min(4).max(300),
+        countryCode: z.string().trim().min(2).max(3).optional(),
+        productName: z.string().trim().max(160).optional(),
+        industryLabel: z.string().trim().max(100).optional(),
+        forceNew: z.boolean().optional(),
+        additionalConstraint: z.string().trim().max(400).optional(),
+      })
+      .parse(request.body ?? {});
+    const launched = await startInvestigationLoop({ repository: ctx.repository, runtime: ctx.runtime }, request.user, companyId, {
+      goal: body.goal,
+      ...(body.countryCode ? { countryCode: body.countryCode } : {}),
+      ...(body.productName ? { productName: body.productName } : {}),
+      ...(body.industryLabel ? { industryLabel: body.industryLabel } : {}),
+      ...(body.forceNew ? { forceNew: body.forceNew } : {}),
+      ...(body.additionalConstraint ? { additionalConstraint: body.additionalConstraint } : {}),
+    });
+    reply.code(201);
+    return launched;
   });
 
   app.post('/api/v1/threads/:threadId/compact', { preHandler: requireRole(...writeRoles) }, async (request) => {

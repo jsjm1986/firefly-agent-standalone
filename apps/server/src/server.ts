@@ -143,7 +143,13 @@ import {
   type AutopilotDeps,
 } from './workflows/autopilot.js';
 import type { DiscoveryFrontierDeps } from './workflows/discovery-frontier.js';
-import { buildInvestigationSystemPrompt, loadInvestigationForThread, startInvestigationLoop } from './workflows/investigation-launch.js';
+import {
+  buildInvestigationSystemPrompt,
+  loadInvestigationForThread,
+  startInvestigationLoop,
+  recoverInterruptedInvestigations,
+  resolveInvestigationAllowedToolNames,
+} from './workflows/investigation-launch.js';
 import { loadBusinessClaims } from './db/profile-facts.js';
 import { isProductFact, isUseFact } from './workflows/profile-readiness.js';
 
@@ -547,6 +553,16 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
       );
       return !started.alreadyExisted;
     },
+    // 批次 D 托管入口：低水位补池启动新调查循环——闭包引用运行时装配的 runtime（TDZ 安全：
+    // 托管执行晚于装配完成）。investigationLoopEnabled 政策开关按企业启用，默认走旧勘探管道。
+    startInvestigation: async (principal, input) => {
+      const launched = await startInvestigationLoop({ repository, runtime }, principal, input.companyId, {
+        goal: input.goal,
+        ...(input.countryCode ? { countryCode: input.countryCode } : {}),
+        ...(input.productName ? { productName: input.productName } : {}),
+      });
+      return { threadId: launched.threadId, ...(launched.reused ? { reused: launched.reused } : {}) };
+    },
     syncZohoInbox: (principal, companyId, requestId) => syncCompanyInbox(emailContext, principal, companyId, requestId),
     sendZohoEmail: (principal, draftId, kind, companyId, expected) =>
       sendReviewedCompanyEmail(emailContext, principal, draftId, kind, undefined, companyId, expected),
@@ -943,6 +959,14 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
       await flushMemoryFromEvents(repository, principal, thread.companyId, eventsToCompact, realCompactionProvider);
     },
     tools: createServerTools(),
+    // 批次 D 安全红线（方案 6.1）：调查线程（后台无人监督自主体）工具白名单——
+    // 无外发/无审批决定/无嵌套调查；常规线程有人在场不限制（null）。
+    resolveAllowedToolNames: async (thread) => {
+      if (!thread.companyId) return null;
+      const principal = await resolveThreadPrincipal(thread).catch(() => null);
+      if (!principal) return null;
+      return resolveInvestigationAllowedToolNames(repository, principal, thread.companyId, thread.id);
+    },
     toolContext,
     systemPrompt,
     resolveDeferredTool: (thread, runId) =>
@@ -1241,6 +1265,39 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
   const initialRecovery = runtime.recoverInterruptedRuns({ runningTimeoutMs: 0 }).catch((error) => {
     if (!closing) app.log.warn({ err: error }, 'harness 中断运行恢复失败');
   });
+  // 批次 D 中断恢复：run 标记后扫描 RUNNING 调查——无活跃 run 的自动重驱（限次数防崩溃循环），
+  // 超上限诚实标 FAILED 不假 RUNNING 泄漏。跨租户扫描对齐托管看门狗模式，异步执行不阻塞启动。
+  if (env.NODE_ENV !== 'test' && pool) {
+    void (async () => {
+      await initialRecovery;
+      try {
+        const rows = await pool.query(
+          `SELECT DISTINCT tenant_id, company_id FROM workspace_business_records WHERE kind = 'INVESTIGATION' AND record_data->>'status' = 'RUNNING'`,
+        );
+        for (const row of rows.rows as Array<{ tenant_id: string; company_id: string }>) {
+          const systemPrincipal = {
+            tenantId: row.tenant_id,
+            userId: '00000000-0000-4000-8000-000000000000',
+            email: 'watchdog@firefly.local',
+            role: 'OWNER' as const,
+          };
+          if (await repository.getTenantEmergencyStop(systemPrincipal).then(Boolean, () => true)) continue;
+          const members = await repository.listTenantMembers(systemPrincipal).catch(() => []);
+          const owner =
+            members.find((m) => m.status === 'ACTIVE' && m.role === 'OWNER') ??
+            members.find((m) => m.status === 'ACTIVE' && ['ADMIN', 'OPERATOR'].includes(m.role));
+          if (!owner) continue;
+          const principal = { tenantId: row.tenant_id, userId: owner.id, email: owner.email, role: owner.role };
+          const res = await recoverInterruptedInvestigations({ repository, runtime }, principal, row.company_id).catch(() => null);
+          if (res && (res.resumed > 0 || res.failed > 0)) {
+            app.log.info({ companyId: row.company_id, ...res }, '调查中断恢复执行');
+          }
+        }
+      } catch (error) {
+        app.log.warn({ err: error }, '调查中断恢复扫描失败');
+      }
+    })();
+  }
   // 启动幂等收尾：清理历史重复/已失效的 profile_clarification waiting 工作流（每家企业最多保留最新 1 条仍处于 OPEN 的待补追问）
   if (pool && env.NODE_ENV !== 'test') {
     void pool

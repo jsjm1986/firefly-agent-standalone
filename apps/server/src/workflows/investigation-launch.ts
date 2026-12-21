@@ -13,7 +13,7 @@ import type { Principal, Repository } from '../db/types.js';
 import { createInvestigation, INVESTIGATION_KIND, type InvestigationData } from '../tools/investigate.js';
 
 /** 启动器对运行时的最小结构需求——泛型方差安全（不涉工具上下文）。 */
-type InvestigationRuntime = Pick<AgentRuntime<never>, 'createThread' | 'postMessage'>;
+type InvestigationRuntime = Pick<AgentRuntime<never>, 'createThread' | 'postMessage' | 'getThread' | 'getActiveRun'>;
 
 export type InvestigationLaunchDeps = {
   repository: Repository;
@@ -25,6 +25,10 @@ export type InvestigationLaunchInput = {
   countryCode?: string;
   productName?: string;
   industryLabel?: string;
+  /** 批次 D（方案 6.1）：明确要求新一轮——跳过相同目标复用（默认复用正在执行的相同目标）。 */
+  forceNew?: boolean;
+  /** 复用时追加的限制/补充说明——作为新消息注入正在执行的调查线程。 */
+  additionalConstraint?: string;
 };
 
 /** 启动一个后台调查循环：建线程→建调查记录（键=线程 id）→发初始指令（run 即发即走）。 */
@@ -33,7 +37,28 @@ export async function startInvestigationLoop(
   principal: Principal,
   companyId: string,
   input: InvestigationLaunchInput,
-): Promise<{ threadId: string; investigationKey: string; runId: string }> {
+): Promise<{ threadId: string; investigationKey: string; runId: string; reused?: boolean }> {
+  // 批次 D（方案 6.1）：相同目标正在执行时优先复用——对话/市场页/托管三入口重复发起
+  // 不得平行开多个同目标调查（预算浪费+成果分散）。判定：同企业+同目标+同范围+RUNNING。
+  if (!input.forceNew) {
+    const rows = await deps.repository.listWorkspaceRecords(principal, companyId, INVESTIGATION_KIND).catch(() => []);
+    const country = input.countryCode?.toUpperCase();
+    const match = rows.find((row) => {
+      const data = row.data as unknown as InvestigationData;
+      if (data.status !== 'RUNNING') return false;
+      if (data.goal !== input.goal) return false;
+      if ((data.scope.countryCode ?? undefined) !== (country ?? undefined)) return false;
+      if ((data.scope.productName ?? undefined) !== (input.productName ?? undefined)) return false;
+      return true;
+    });
+    if (match) {
+      // 复用——用户追加限制时注入正在执行的线程（不另起炉灶）
+      if (input.additionalConstraint?.trim()) {
+        await deps.runtime.postMessage(match.recordKey, `用户追加限制：${input.additionalConstraint.trim()}`).catch(() => undefined);
+      }
+      return { threadId: match.recordKey, investigationKey: match.recordKey, runId: '', reused: true };
+    }
+  }
   const scopeBits = [input.countryCode, input.productName, input.industryLabel].filter(Boolean).join(' · ');
   const thread = await deps.runtime.createThread({
     title: `调查：${input.goal.slice(0, 40)}`,
@@ -64,6 +89,59 @@ export async function startInvestigationLoop(
     .join('\n');
   const posted = await deps.runtime.postMessage(thread.id, initial);
   return { threadId: thread.id, investigationKey: inv.investigationKey, runId: posted.run.id };
+}
+
+/**
+ * 批次 D 中断恢复（方案「预算与中断恢复」）：服务重启后扫描 RUNNING 调查——
+ * run 已被 recoverInterruptedRuns 标记失败的调查不能永远泄漏在 RUNNING 状态：
+ * 重驱上限内自动注入「继续」指令重新驱动（预算计数器在案，续跑不重置预算）；
+ * 超上限诚实标 FAILED——宁可如实交代中断，不可假 running 泄漏。
+ */
+export async function recoverInterruptedInvestigations(
+  deps: InvestigationLaunchDeps,
+  principal: Principal,
+  companyId: string,
+  opts?: { maxAttempts?: number },
+): Promise<{ resumed: number; failed: number }> {
+  const maxAttempts = opts?.maxAttempts ?? 2;
+  const rows = await deps.repository.listWorkspaceRecords(principal, companyId, INVESTIGATION_KIND).catch(() => []);
+  let resumed = 0;
+  let failed = 0;
+  for (const row of rows) {
+    const data = row.data as unknown as InvestigationData & { recoveryAttempts?: number };
+    if (data.status !== 'RUNNING') continue;
+    // 线程有活跃 run 即仍在执行——无需恢复（活跃判定：run 未 failed/completed）
+    const thread = await deps.runtime.getThread(row.recordKey).catch(() => null);
+    if (!thread) continue;
+    const activeRun = await deps.runtime.getActiveRun(row.recordKey).catch(() => null);
+    if (activeRun) continue;
+    const attempts = Number(data.recoveryAttempts ?? 0);
+    if (attempts >= maxAttempts) {
+      // 超上限——诚实标 FAILED：中断如实交代，不假 RUNNING 泄漏
+      await deps.repository.updateWorkspaceRecord(principal, companyId, INVESTIGATION_KIND, row.recordKey, {
+        ...(data as unknown as Record<string, unknown>),
+        status: 'FAILED',
+        recoveryAttempts: attempts,
+        updatedAt: new Date().toISOString(),
+      });
+      failed += 1;
+      continue;
+    }
+    // 重驱——注入继续指令；计数递增防崩溃循环
+    await deps.repository.updateWorkspaceRecord(principal, companyId, INVESTIGATION_KIND, row.recordKey, {
+      ...(data as unknown as Record<string, unknown>),
+      recoveryAttempts: attempts + 1,
+      updatedAt: new Date().toISOString(),
+    });
+    await deps.runtime
+      .postMessage(
+        row.recordKey,
+        '服务重启导致上次执行中断。请继续调查：先用 investigate_plan 检查当前方向状态，从中断点继续执行未完成的调查动作——预算消耗记录在案，不得重复已完成的搜索。',
+      )
+      .catch(() => null);
+    resumed += 1;
+  }
+  return { resumed, failed };
 }
 
 /** 按线程解析调查记录——命中即该线程为调查运行（systemPrompt 装配用）。 */
@@ -127,4 +205,72 @@ export function buildInvestigationSystemPrompt(input: {
   ]
     .filter((line) => line !== undefined)
     .join('\n');
+}
+
+/**
+ * 批次 D 安全红线（方案 6.1）：调查线程工具白名单解析。
+ * 后台无人监督自主体只允许研究与内部记录工具——红线三件：
+ *   一、无外发（email_send 等对外通信——触达是「对外承诺级」必须经人）；
+ *   二、无审批决定（claim_decide/customer_task_decide/opportunity_task_decide/review_action_decide——人工位不可由自主体代劳）；
+ *   三、无嵌套调查（investigate_start——后台线程不得自行开启新调查或扩大市场范围）。
+ * 白名单宜紧不宜松：漏加内部工具是保守方向失败（少做），漏禁外发是做错——发现缺失按需增补。
+ * 非调查线程返回 null（不限制——常规对话有人在场，工具可达性由人格与审批流治理）。
+ */
+export async function resolveInvestigationAllowedToolNames(
+  repository: Repository,
+  principal: Principal,
+  companyId: string,
+  threadId: string,
+): Promise<Set<string> | null> {
+  const inv = await loadInvestigationForThread(repository, principal, companyId, threadId).catch(() => null);
+  if (!inv) return null;
+  return new Set([
+    // 调查十二件（minus investigate_start——嵌套禁止）
+    'investigate_plan',
+    'investigate_web_search',
+    'investigate_fetch_page',
+    'investigate_classify_source',
+    'investigate_company_deepdive',
+    'investigate_supply_chain',
+    'investigate_procurement',
+    'investigate_qualify',
+    'investigate_register_candidate',
+    'investigate_register_source',
+    'investigate_note_gap',
+    'investigate_sufficiency',
+    // 企业内部语境读取（范围锚定与缺口分析）
+    'workspace_get_overview',
+    'workspace_list_companies',
+    'profile_get',
+    'claims_list',
+    'enterprise_brief',
+    'market_get_latest',
+    'market_list_versions',
+    'target_market_list',
+    'product_spec_get',
+    'price_catalog_list',
+    'company_memory_list',
+    'business_next_step',
+    // 供应链/采购研究
+    'enterprise_search_sources',
+    'procurement_supply_chain',
+    'procurement_opportunities',
+    'procurement_buyer_history',
+    'procurement_watch_list',
+    // 池与客户现状读取（判重/去重决策）
+    'customer_list',
+    'customer_search',
+    'customer_get_detail',
+    'buyer_files',
+    'buyer_plan_list',
+    // 贸易能力与资产读取
+    'trade_assessment_get',
+    'trade_document_list',
+    'trade_orders_list',
+    'digital_asset_list',
+    'content_list',
+    'content_asset_list',
+    'discovery_get_latest',
+    'memory_suggest',
+  ]);
 }

@@ -712,3 +712,62 @@ describe('线程归属精确化（多成员租户）', () => {
     await fixture.app.close();
   });
 });
+
+describe('批次 D 统一调查入口（方案 6.1）', () => {
+  it('POST /companies/:id/investigations——按钮入口真实进入新调查循环，返回任务 ID', async () => {
+    const fixture = await createTestApp();
+    const user = await registerUser(fixture.app);
+    const principal = {
+      tenantId: user.principal.tenantId,
+      userId: user.principal.userId,
+      email: user.principal.email,
+      role: 'OWNER' as const,
+    };
+    const company = await fixture.repository.createCompany(principal, { legalName: '测试制造有限公司', displayName: '测试制造' });
+    const res = await fixture.app.inject({
+      method: 'POST',
+      url: `/api/v1/companies/${company.id}/investigations`,
+      headers: auth(user.token),
+      payload: { goal: '德国市场找电动三轮车买家', countryCode: 'DE', productName: '电动三轮车' },
+    });
+    expect(res.statusCode).toBe(201);
+    const body = res.json();
+    expect(body.threadId).toBeTruthy();
+    expect(body.investigationKey).toBeTruthy();
+    // 调查记录真实落库——新循环而非旧勘探管道
+    const inv = await fixture.repository.listWorkspaceRecords(principal, company.id, 'INVESTIGATION', body.investigationKey);
+    expect(inv.length).toBe(1);
+    expect((inv[0]!.data as { goal: string }).goal).toBe('德国市场找电动三轮车买家');
+    // 相同目标重复启动——复用而非重开（统一入口语义跨入口一致）
+    const dup = await fixture.app.inject({
+      method: 'POST',
+      url: `/api/v1/companies/${company.id}/investigations`,
+      headers: auth(user.token),
+      payload: { goal: '德国市场找电动三轮车买家', countryCode: 'DE', productName: '电动三轮车' },
+    });
+    expect(dup.statusCode).toBe(201);
+    expect(dup.json().threadId).toBe(body.threadId);
+    expect(dup.json().reused).toBe(true);
+    await fixture.app.close();
+  });
+
+  it('缺少调查目标——400 校验', async () => {
+    const fixture = await createTestApp();
+    const user = await registerUser(fixture.app);
+    const principal = {
+      tenantId: user.principal.tenantId,
+      userId: user.principal.userId,
+      email: user.principal.email,
+      role: 'OWNER' as const,
+    };
+    const company = await fixture.repository.createCompany(principal, { legalName: '测试制造有限公司', displayName: '测试制造' });
+    const res = await fixture.app.inject({
+      method: 'POST',
+      url: `/api/v1/companies/${company.id}/investigations`,
+      headers: auth(user.token),
+      payload: { countryCode: 'DE' },
+    });
+    expect(res.statusCode).toBe(400);
+    await fixture.app.close();
+  });
+});

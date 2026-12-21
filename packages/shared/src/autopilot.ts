@@ -45,6 +45,9 @@ export const autopilotPolicySchema = z.object({
   whitelistSkus: z.array(z.string().min(1).max(120)).max(200).default([]),
   /** L1：达标候选自动补全联系方式并入池核验。 */
   autoEnrichAndImport: z.boolean().default(true),
+  /** 批次 D（方案 6.1 按企业切换）：低水位补池改用新调查循环（调查员自主计划-取证-研判）
+      替代旧切片勘探轮。默认 false 走旧管道——先影子对比后按企业显式开启。 */
+  investigationLoopEnabled: z.boolean().default(false),
   /** L1：多步跟进序列（D0/D4/D10/D21）自动推进起草（FULL_AUTOPILOT 下可直发）。 */
   autoFollowUpSequence: z.boolean().default(true),
   /** L1：常规要资料/目录类询盘允许在 FULL_AUTOPILOT 下自动回复。 */

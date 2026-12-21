@@ -62,6 +62,13 @@ export type AgentRuntimeOptions<C> = {
   cancelDeferredTool?: (thread: Thread, ref: string) => Promise<void>;
   /** system prompt：固定字符串或按线程装配（可异步，可用 buildSystemPrompt 产物）。 */
   systemPrompt: string | ((thread: Thread) => string | Promise<string>);
+  /**
+   * 批次 D 安全红线（方案 6.1）：按线程解析允许的工具名集合——
+   * 返回 null/undefined 表示不限制（默认）；返回集合则两面过滤：
+   * 声明面——模型看不到集合外工具；执行面——集合外调用被机械拒绝（人格是软约束，装载是硬约束）。
+   * 后台无人监督自主体（调查线程）必须收敛至研究/内部记录工具，无外发、无审批决定、无嵌套调查。
+   */
+  resolveAllowedToolNames?: (thread: Thread) => Promise<Set<string> | null> | Set<string> | null;
   /** 模型调用步数上限，默认 12。可按线程解析（调查循环等后台长任务需要更大预算）。 */
   maxSteps?: number | ((thread: Thread) => number | Promise<number>);
   /**
@@ -112,6 +119,7 @@ export class AgentRuntime<C = unknown> {
   private readonly beforeCompact: AgentRuntimeOptions<C>['beforeCompact'];
   private readonly toolsByName: Map<string, ToolDefinition<C>>;
   private readonly toolSpecs: ChatToolSpec[];
+  private readonly resolveAllowedToolNames?: (thread: Thread) => Promise<Set<string> | null> | Set<string> | null;
   private readonly toolContextOption: AgentRuntimeOptions<C>['toolContext'];
   private readonly resolveDeferredTool: AgentRuntimeOptions<C>['resolveDeferredTool'];
   private readonly cancelDeferredTool: AgentRuntimeOptions<C>['cancelDeferredTool'];
@@ -153,6 +161,7 @@ export class AgentRuntime<C = unknown> {
     this.slimToolResultMaxChars = options.slimToolResultMaxChars ?? 2_000;
     this.runningTimeoutMs = options.runningTimeoutMs ?? 10 * 60_000;
     this.instrumentRunLoop = options.instrumentRunLoop;
+    this.resolveAllowedToolNames = options.resolveAllowedToolNames;
     this.generateId = options.generateId ?? (() => randomUUID());
     this.now = options.now ?? (() => new Date());
 
@@ -826,7 +835,7 @@ export class AgentRuntime<C = unknown> {
       try {
         response = await this.provider.chat({
           messages: [{ role: 'system', content: systemPrompt }, ...truncated],
-          tools: this.toolSpecs,
+          tools: await this.allowedToolSpecs(thread),
           invocation: {
             thread,
             // 惰性解析：只有本地规则型 provider 需要时才会真正装配工具上下文，
@@ -891,6 +900,17 @@ export class AgentRuntime<C = unknown> {
         args: call.args,
         argsSummary: summarizeArgs(call.args),
       });
+    }
+
+    // 批次 D 安全红线执行面：集合外调用机械拒绝——即使模型幻觉出工具名也不可执行（无人监督线程的硬约束兜底）
+    const allowedNames = (await this.resolveAllowedToolNames?.(thread)) ?? null;
+    if (allowedNames && !allowedNames.has(call.name)) {
+      await this.recordToolResult(thread.id, run.id, call, {
+        ok: false,
+        content: toolResultContent({ ok: false, error: `工具「${call.name}」在本线程不允许使用——请从可用工具中选择` }),
+        summary: '工具不在线程允许集内',
+      });
+      return 'done';
     }
 
     const tool = this.toolsByName.get(call.name);
@@ -1247,6 +1267,12 @@ export class AgentRuntime<C = unknown> {
   private async resolveSystemPrompt(thread: Thread): Promise<string> {
     if (typeof this.systemPromptOption === 'string') return this.systemPromptOption;
     return this.systemPromptOption(thread);
+  }
+
+  private async allowedToolSpecs(thread: Thread): Promise<ChatToolSpec[]> {
+    const allowedNames = (await this.resolveAllowedToolNames?.(thread)) ?? null;
+    if (!allowedNames) return this.toolSpecs;
+    return this.toolSpecs.filter((spec) => allowedNames.has(spec.name));
   }
 
   private async resolveToolContext(thread: Thread, invocation?: ToolInvocation): Promise<C> {

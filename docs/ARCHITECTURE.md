@@ -612,6 +612,12 @@ AI-first 扩展不另建跨租户共享表：`COMPANY_AI_PROFILE`、`MARKET_AI_P
 - INVESTIGATION 记录即调查事实源：假设集（含死因）/方向/候选/来源/缺口/充分性收尾全量留痕，counters 支撑进度可视与后续审计。
 - `investigate_start` 为主对话 agent 入口：装配态（server 注入启动器）开后台循环，退化态（测试夹具无启动器）仅建档。
 
+**批次 D 统一自主调查（执行方案 6.1）**：
+- **目标复用**：`startInvestigationLoop` 对相同 goal+scope（countryCode/productName/industryLabel）的 RUNNING 调查复用既有线程不重复建档（`forceNew` 显式跳过）；`additionalConstraint` 注入追加限制。
+- **三入口统一**：对话（investigate_start）/市场页（`POST /companies/:companyId/investigations`+Explorer「自主调查」按钮）/托管（`autopilotPolicy.investigationLoopEnabled` 显式 true 时低水位补池走调查循环替代旧勘探——默认 false 行为不变，schema 安全默认）。
+- **中断恢复**：`recoverInterruptedInvestigations` 在服务启动时（initialRecovery 后）跨租户扫描 RUNNING 调查——无活跃 run 者注入「继续」指令重驱（预算计数器在案续跑不重置），重驱上限 2 次防崩溃循环，超上限诚实标 FAILED 不假 RUNNING 泄漏。扫描按托管看门狗模式（systemPrincipal+成员归属，急停尊重）。
+- **安全红线·工具白名单**：`runtime.resolveAllowedToolNames` 按线程解析允许工具集——**声明面**（模型看不到集合外工具）+**执行面**（幻觉调用机械拒绝）双重过滤。调查线程白名单=调查十二件（minus investigate_start——嵌套禁止）+内部研究读取件；红线三件：无外发（email_send——触达系对外承诺级必经人）、无审批决定（claim_decide 等人工位不可代劳）、无嵌套调查。人格是软约束，装载是硬约束。非调查线程返回 null 不限制（有人在场，由人格与审批流治理）。
+
 **成本刹车（1.4，后端确定性强制）**：
 - 查询类动作（web_search/procurement/supply_chain）与抓取类动作（fetch_page/deepdive）各有次数硬顶（AGENT_INVESTIGATION_MAX_QUERIES 默认 15 / AGENT_INVESTIGATION_MAX_FETCHES 默认 30）——耗尽即拒并指引「缺口声明+充分性收尾」，软返回非错误（避免触发失败熔断器语义混淆）。
 - 零产出熔断：连续 5 次消费动作无产出（登记/缺口/计划调整）即硬拒，3 次起输出警告；产出动作重置连击。

@@ -163,6 +163,11 @@ export type AutopilotDeps = {
   ) => Promise<void>;
   /** 当已选目标市场尚无未处理获客批次时，自动发起一轮买家发现任务。 */
   startBuyerDiscovery?: (principal: Principal, input: { companyId: string; targetId: string }) => Promise<boolean>;
+  /** 批次 D：低水位补池启动新调查循环（policy.investigationLoopEnabled 按企业开启时替代旧勘探轮）。 */
+  startInvestigation?: (
+    principal: Principal,
+    input: { companyId: string; goal: string; countryCode?: string; productName?: string },
+  ) => Promise<{ threadId: string; reused?: boolean }>;
   syncZohoInbox?: (principal: Principal, companyId: string, requestId: string) => ReturnType<typeof syncCompanyInbox>;
   sendZohoEmail?: (
     principal: Principal,
@@ -2071,7 +2076,47 @@ async function runAutopilotCycleInner(
       // 低水位自动补池：当待核验高潜候选 <= 2 家时，按「全球目标市场组合（优先级 + 排除名单 + 全球自动滚动拓展开关）」自动推进非重复 3D 勘探（每天最多 2 轮），并即时核验入池
       // 低水位补池本质是「自动补全+自动入池」的连续动作，必须与主入池闸同开同关——
       // 否则 enabled 闸/autoEnrichAndImport 关闭时仍能经此路径静默入池（BE-00 旁路）。
-      if (remainingUncollectedLeads <= 2 && policy.autoEnrichAndImport && allowFreeWebProbe && (deps.deepseekWebTools || deps.fetchFn)) {
+      // 批次 D（方案 6.1 按企业切换）：investigationLoopEnabled 开启且注入在位时——
+      // 低水位补池改由新调查循环承担（调查员自主计划-取证-研判的完整循环），
+      // 复用语义保证同目标不重复开启；旧勘探轮不再并行（无双倍成本，该企业的补池路径整体切换）。
+      const useInvestigationLoop = Boolean(policy.investigationLoopEnabled && deps.startInvestigation);
+      if (useInvestigationLoop && remainingUncollectedLeads <= 2 && policy.autoEnrichAndImport) {
+        const autoInvKey = `${AUTO_DISCOVERY_PREFIX}investigation`;
+        const prevInv = await repo.listWorkspaceRecords(p, companyId, POLICY_KIND, autoInvKey).catch(() => []);
+        const prevInvData = prevInv[0]?.data ?? {};
+        const invToday = String(prevInvData['date'] ?? '') === today ? Number(prevInvData['rounds'] ?? 0) : 0;
+        if (invToday < 1) {
+          const picked = await pickNextCountryForAutopilotExplore(repo, p, companyId, {
+            ...(deps.compactionProvider ? { chatProvider: deps.compactionProvider } : {}),
+          }).catch(() => null);
+          if (picked) {
+            const matchedFr = eligibleFrontiers.find((f) => f.countryCode.toUpperCase() === picked.countryCode.toUpperCase());
+            const launched = await deps.startInvestigation!(p, {
+              companyId,
+              goal: `${picked.countryCode}市场自主调查：寻找${matchedFr?.productName ?? '主营产品'}的真实买方与渠道`,
+              countryCode: picked.countryCode,
+              ...(matchedFr?.productName ? { productName: matchedFr.productName } : {}),
+            }).catch(() => null);
+            if (launched) {
+              await repo
+                .updateWorkspaceRecord(p, companyId, POLICY_KIND, autoInvKey, { date: today, rounds: invToday + 1 })
+                .catch(() => undefined);
+              summary.notes.push(
+                launched.reused
+                  ? `低水位补池：接入进行中的${picked.countryCode}调查循环（线程 ${launched.threadId.slice(0, 8)}）`
+                  : `低水位补池：已启动${picked.countryCode}新调查循环（线程 ${launched.threadId.slice(0, 8)}，进度见对话）`,
+              );
+            }
+          }
+        }
+      }
+      if (
+        !useInvestigationLoop &&
+        remainingUncollectedLeads <= 2 &&
+        policy.autoEnrichAndImport &&
+        allowFreeWebProbe &&
+        (deps.deepseekWebTools || deps.fetchFn)
+      ) {
         const autoFrontierKey = `${AUTO_DISCOVERY_PREFIX}frontier`;
         const prevAuto = await repo.listWorkspaceRecords(p, companyId, POLICY_KIND, autoFrontierKey).catch(() => []);
         const prevData = prevAuto[0]?.data ?? {};
