@@ -29,6 +29,7 @@ import {
 } from './procurement-evidence.js';
 import { defineProfileClarification, defineProfileGapReminder } from './profile-clarification.js';
 import { profileProducts, profileReadiness } from './profile-readiness.js';
+import { isTautologicalUseFact } from './use-fact-quality.js';
 import { getPriceCatalog } from './autopilot.js';
 import { PRODUCT_AI_SPEC_KIND } from './product-ai-spec.js';
 import {
@@ -667,6 +668,7 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
         } as never),
       );
       const persisted = await ctx.step('validate-persist', async () => {
+        let tautologicalUsesDropped = 0;
         const m = modelMeta(generated);
         const allowedSources = new Set(loaded.sources.map((source) => source.id));
         const generatedProfile = obj(obj(generated)['profile']);
@@ -690,6 +692,12 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
           claims: arr(obj(generated)['claims']).flatMap((claim) => {
             const claimText = String(claim['claimText'] ?? claim['text'] ?? '').trim();
             if (!claimText) return [];
+            // 零信息重言式质量闸（联恺案防线）：「X 用于 X 场景」类事实携带零商业信息，
+            // 机械切除不入库——守卫比提示词长寿，提取管道无论如何演进此闸不退化。
+            if (String(claim['category'] ?? '').toLowerCase() === 'application' && isTautologicalUseFact(claimText)) {
+              tautologicalUsesDropped += 1;
+              return [];
+            }
             const sourceId =
               typeof claim['evidenceSourceId'] === 'string' && allowedSources.has(claim['evidenceSourceId'])
                 ? claim['evidenceSourceId']
@@ -760,7 +768,11 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
           entityType: 'profile_version',
           entityId: result.profile.id,
           requestId: ctx.stepIdempotencyKey('validate-persist'),
-          after: { version: result.profile.version, claimCount: result.claims.length },
+          after: {
+            version: result.profile.version,
+            claimCount: result.claims.length,
+            ...(tautologicalUsesDropped ? { tautologicalUsesDropped } : {}),
+          },
         });
         return result;
       });
