@@ -1271,26 +1271,43 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
     void (async () => {
       await initialRecovery;
       try {
-        const rows = await pool.query(
-          `SELECT DISTINCT tenant_id, company_id FROM workspace_business_records WHERE kind = 'INVESTIGATION' AND record_data->>'status' = 'RUNNING'`,
-        );
-        for (const row of rows.rows as Array<{ tenant_id: string; company_id: string }>) {
-          const systemPrincipal = {
-            tenantId: row.tenant_id,
-            userId: '00000000-0000-4000-8000-000000000000',
-            email: 'watchdog@firefly.local',
-            role: 'OWNER' as const,
-          };
-          if (await repository.getTenantEmergencyStop(systemPrincipal).then(Boolean, () => true)) continue;
-          const members = await repository.listTenantMembers(systemPrincipal).catch(() => []);
-          const owner =
-            members.find((m) => m.status === 'ACTIVE' && m.role === 'OWNER') ??
-            members.find((m) => m.status === 'ACTIVE' && ['ADMIN', 'OPERATOR'].includes(m.role));
-          if (!owner) continue;
-          const principal = { tenantId: row.tenant_id, userId: owner.id, email: owner.email, role: owner.role };
-          const res = await recoverInterruptedInvestigations({ repository, runtime }, principal, row.company_id).catch(() => null);
-          if (res && (res.resumed > 0 || res.failed > 0)) {
-            app.log.info({ companyId: row.company_id, ...res }, '调查中断恢复执行');
+        // RLS FORCE 启用——workspace_business_records 裸查零行（生产实证逮到的静默失效）；
+        // 对齐托管看门狗模式：tenants 无 RLS 先枚举，逐租户事务内注入 app.tenant_id 上下文再扫描。
+        const tenantRows = await pool.query(`SELECT id FROM tenants WHERE COALESCE(status,'ACTIVE')='ACTIVE'`);
+        for (const tenant of tenantRows.rows as Array<{ id: string }>) {
+          const client = await pool.connect();
+          let rows: Array<{ tenant_id: string; company_id: string }> = [];
+          try {
+            await client.query('BEGIN');
+            await client.query("SELECT set_config('app.tenant_id', $1, true)", [tenant.id]);
+            const result = await client.query(
+              `SELECT DISTINCT tenant_id, company_id FROM workspace_business_records WHERE kind = 'INVESTIGATION' AND record_data->>'status' = 'RUNNING'`,
+            );
+            rows = result.rows as Array<{ tenant_id: string; company_id: string }>;
+            await client.query('COMMIT');
+          } catch {
+            await client.query('ROLLBACK').catch(() => undefined);
+          } finally {
+            client.release();
+          }
+          for (const row of rows) {
+            const systemPrincipal = {
+              tenantId: row.tenant_id,
+              userId: '00000000-0000-4000-8000-000000000000',
+              email: 'watchdog@firefly.local',
+              role: 'OWNER' as const,
+            };
+            if (await repository.getTenantEmergencyStop(systemPrincipal).then(Boolean, () => true)) continue;
+            const members = await repository.listTenantMembers(systemPrincipal).catch(() => []);
+            const owner =
+              members.find((m) => m.status === 'ACTIVE' && m.role === 'OWNER') ??
+              members.find((m) => m.status === 'ACTIVE' && ['ADMIN', 'OPERATOR'].includes(m.role));
+            if (!owner) continue;
+            const principal = { tenantId: row.tenant_id, userId: owner.id, email: owner.email, role: owner.role };
+            const res = await recoverInterruptedInvestigations({ repository, runtime }, principal, row.company_id).catch(() => null);
+            if (res && (res.resumed > 0 || res.failed > 0)) {
+              app.log.info({ companyId: row.company_id, ...res }, '调查中断恢复执行');
+            }
           }
         }
       } catch (error) {
