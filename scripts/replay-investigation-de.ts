@@ -74,10 +74,11 @@ log(`调查已启动：线程 ${started.threadId} / run ${started.runId}`);
 
 type InvRow = {
   status: string;
+  sufficiencySummary?: string;
   counters: Record<string, number>;
-  directions: { label: string; status: string; deathReason?: string }[];
+  directions: { label: string; status: string; deathReason?: string; rationale?: string }[];
   hypotheses: { statement: string; status: string; deathReason?: string }[];
-  gaps: { note: string }[];
+  gaps: { statement?: string; note?: string }[];
   candidates: number;
   sources: number;
 };
@@ -95,6 +96,7 @@ const readInvestigation = async (): Promise<InvRow | null> => {
   const counters = (d['counters'] ?? {}) as Record<string, number>;
   return {
     status: String(d['status'] ?? 'OPEN'),
+    sufficiencySummary: String(((d['sufficiency'] ?? {}) as Record<string, unknown>)['summary'] ?? ''),
     counters,
     directions: plan.directions ?? [],
     hypotheses: plan.hypotheses ?? [],
@@ -195,7 +197,7 @@ if (!inv) {
 }
 
 const dirsTotal = inv.directions.length;
-const dirsCovered = inv.directions.filter((d) => ['EXHAUSTED', 'ABANDONED'].includes(d.status)).length;
+const dirsCovered = inv.directions.filter((d) => ['EXHAUSTED', 'ABANDONED', 'ACTIVE'].includes(d.status)).length;
 const abandonedWithoutReason = inv.directions.filter((d) => d.status === 'ABANDONED' && !d.deathReason).length;
 const coveragePct = dirsTotal ? Math.round((dirsCovered / dirsTotal) * 100) : 0;
 const deepdives =
@@ -225,13 +227,21 @@ const report = [
   `| 池新增候选 | ${poolRows.length} | — |`,
   '',
   '## 调查方向清单',
-  ...inv.directions.map((d) => `- [${d.status}] ${d.label}${d.deathReason ? `（死因：${d.deathReason}）` : ''}`),
+  ...inv.directions.map(
+    (d) =>
+      `- [${d.status}] ${d.label}${d.deathReason ? `（死因：${d.deathReason}）` : d.status === 'ABANDONED' ? `（rationale：${d.rationale ?? ''}）` : ''}`,
+  ),
   '',
   '## 假设集',
   ...inv.hypotheses.map((h) => `- [${h.status}] ${h.statement}${h.deathReason ? `（死因：${h.deathReason}）` : ''}`),
   '',
+  '## 充分性声明（agent 收尾自检）',
+  typeof (inv as unknown as Record<string, unknown>)['sufficiencySummary'] === 'string'
+    ? String((inv as unknown as Record<string, unknown>)['sufficiencySummary'])
+    : '(未读取)',
+  '',
   '## 缺口声明',
-  ...inv.gaps.map((g) => `- ${g.note}`),
+  ...inv.gaps.map((g) => `- ${g.statement ?? g.note ?? '(无文本)'}`),
   '',
   `终态：${inv.status}。日志：${logPath}`,
 ].join('\n');

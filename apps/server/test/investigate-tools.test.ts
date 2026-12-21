@@ -123,6 +123,36 @@ describe('调查能力工具集', () => {
     expect((rows[0]!.data as unknown as { status: string }).status).toBe('RUNNING');
   });
 
+  it('investigationKey 省略时自动回填线程 id（生产回放实证：冗余参数即故障源）', async () => {
+    const f = await fixture({ webTools: fakeWebTools() });
+    // 生产形态：调查记录键 = 线程 id。构造键=ctx.threadId 的调查记录模拟调查线程内执行。
+    const threadKey = f.ctx.threadId!;
+    const inv = await createInvestigation(f.repository, f.principal, f.seeded.company.id, {
+      goal: '德国市场找电动三轮车买家',
+      scope: { countryCode: 'DE' },
+      investigationKey: threadKey,
+    });
+    expect(inv.investigationKey).toBe(threadKey);
+    const plan = findTool(f.tools, 'investigate_plan');
+    // 不传 investigationKey——应自动回填 ctx.threadId 归账成功（非校验失败）。
+    const result = await plan.execute(f.ctx, {
+      hypotheses: [{ statement: '德国存在电动三轮进口商', rationale: 'D1 验证对象', status: 'OPEN' }],
+      directions: [{ label: '经销商方向', rationale: '最短成交路径', status: 'ACTIVE', priority: 1 }],
+    });
+    expect((result.output as { error?: string }).error).toBeUndefined();
+    const rows = await f.repository.listWorkspaceRecords(f.principal, f.seeded.company.id, INVESTIGATION_KIND, threadKey);
+    expect((rows[0]!.data as unknown as { plan?: { directions?: unknown[] } }).plan?.directions?.length).toBe(1);
+    // 显式传 key 仍优先（跨调查归账兼容路径）。
+    const result2 = await plan.execute(f.ctx, {
+      investigationKey: f.investigationKey,
+      hypotheses: [{ statement: '显式键归账', rationale: '兼容验证', status: 'OPEN' }],
+      directions: [{ label: '显式方向', rationale: '兼容验证', status: 'OPEN', priority: 2 }],
+    });
+    expect((result2.output as { error?: string }).error).toBeUndefined();
+    const rows2 = await f.repository.listWorkspaceRecords(f.principal, f.seeded.company.id, INVESTIGATION_KIND, f.investigationKey);
+    expect((rows2[0]!.data as unknown as { plan?: { directions?: unknown[] } }).plan?.directions?.length).toBe(1);
+  });
+
   it('web_search 结果入证据缓存且信息源带机械判别提示', async () => {
     const f = await fixture({ webTools: fakeWebTools() });
     const tool = findTool(f.tools, 'investigate_web_search');

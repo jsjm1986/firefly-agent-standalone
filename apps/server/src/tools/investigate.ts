@@ -342,7 +342,9 @@ const isRealProvider = (provider?: ChatProvider): provider is ChatProvider => Bo
 
 // ---------- 输入 schema ----------
 
-const keyInput = z.string().trim().min(1).max(80);
+// investigationKey 可省略：调查线程内执行时恒等于 thread.id（1.2 启动器键设计），执行时自动回填。
+// 生产回放实证：plan 全量重写 JSON 巨大，模型键遗漏率上升——冗余参数即故障源。
+const keyInput = z.string().trim().min(1).max(80).optional();
 const hypothesisInput = z.object({
   id: z.string().trim().max(40).optional(),
   statement: z.string().trim().min(2).max(300),
@@ -462,7 +464,9 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
         };
         const companyId = ctx.companyId;
         if (!companyId) throw new Error('调查须在企业作用域内执行');
-        const data = await loadInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey);
+        const investigationKey = args.investigationKey ?? ctx.threadId;
+        if (!investigationKey) throw new Error('调查键缺失且当前无线程上下文——无法归账');
+        const data = await loadInvestigation(ctx.repository, ctx.principal, companyId, investigationKey);
         const abandonedNoReason = args.hypotheses.filter(
           (h) => (h.status === 'ABANDONED' || h.status === 'REFUTED') && !h.deathReason?.trim(),
         );
@@ -487,7 +491,7 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
           updatedAt: new Date().toISOString(),
         };
         trackYield(data);
-        await saveInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey, data);
+        await saveInvestigation(ctx.repository, ctx.principal, companyId, investigationKey, data);
         return {
           output: {
             ok: true,
@@ -515,9 +519,11 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
         const args = input as { investigationKey: string; query: string; count?: number };
         const companyId = ctx.companyId;
         if (!companyId) throw new Error('调查须在企业作用域内执行');
+        const investigationKey = args.investigationKey ?? ctx.threadId;
+        if (!investigationKey) throw new Error('调查键缺失且当前无线程上下文——无法归账');
         const tools = deepseekTools(ctx);
         if (!tools) throw new Error('联网搜索能力未配置（DeepSeek web tools 缺失）——如实声明缺口，不要编造搜索结果');
-        const data = await loadInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey);
+        const data = await loadInvestigation(ctx.repository, ctx.principal, companyId, investigationKey);
         const gate = consumptionGate(ctx, data, 'query');
         if (gate.blocked) return { output: { blocked: true, reason: gate.blocked }, summary: '预算约束拦截——须收尾或调整' };
         const results = await tools.searchWeb({ query: args.query, count: args.count ?? 8, oriQuestion: data.goal });
@@ -544,7 +550,7 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
         });
         data.counters.searches += 1;
         trackConsumption(data);
-        await saveInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey, data);
+        await saveInvestigation(ctx.repository, ctx.principal, companyId, investigationKey, data);
         return {
           output: { results: rows, count: rows.length, query: args.query, ...(gate.warning ? { budgetWarning: gate.warning } : {}) },
           summary: `搜索「${args.query.slice(0, 30)}」返回 ${rows.length} 条`,
@@ -566,23 +572,25 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
         const args = input as { investigationKey: string; url: string };
         const companyId = ctx.companyId;
         if (!companyId) throw new Error('调查须在企业作用域内执行');
+        const investigationKey = args.investigationKey ?? ctx.threadId;
+        if (!investigationKey) throw new Error('调查键缺失且当前无线程上下文——无法归账');
         const tools = deepseekTools(ctx);
         if (!tools) throw new Error('网页抓取能力未配置——如实声明缺口');
-        const data = await loadInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey);
+        const data = await loadInvestigation(ctx.repository, ctx.principal, companyId, investigationKey);
         const gate = consumptionGate(ctx, data, 'fetch');
         if (gate.blocked) return { output: { blocked: true, reason: gate.blocked }, summary: '预算约束拦截——须收尾或调整' };
         const page = await tools.fetchUrl(args.url);
         data.counters.fetches += 1;
         trackConsumption(data);
         if (!page || page.content.trim().length < 40) {
-          await saveInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey, data);
+          await saveInvestigation(ctx.repository, ctx.principal, companyId, investigationKey, data);
           return {
             output: { ok: false, url: args.url, reason: '抓取为空或正文过短——该来源不可用作证据' },
             summary: `抓取失败或正文过短：${domainOf(args.url)}`,
           };
         }
         logEvidence(data, { url: args.url, title: page.title, excerpt: page.content, kind: 'page', fetchedAt: new Date().toISOString() });
-        await saveInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey, data);
+        await saveInvestigation(ctx.repository, ctx.principal, companyId, investigationKey, data);
         const excerpt = page.content.slice(0, PAGE_EXCERPT_LIMIT);
         return {
           output: {
@@ -675,9 +683,11 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
         const args = input as { investigationKey: string; url: string; extraPaths?: string[] };
         const companyId = ctx.companyId;
         if (!companyId) throw new Error('调查须在企业作用域内执行');
+        const investigationKey = args.investigationKey ?? ctx.threadId;
+        if (!investigationKey) throw new Error('调查键缺失且当前无线程上下文——无法归账');
         const tools = deepseekTools(ctx);
         if (!tools) throw new Error('网页抓取能力未配置——如实声明缺口');
-        const data = await loadInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey);
+        const data = await loadInvestigation(ctx.repository, ctx.principal, companyId, investigationKey);
         const gate = consumptionGate(ctx, data, 'fetch');
         if (gate.blocked) return { output: { blocked: true, reason: gate.blocked }, summary: '预算约束拦截——须收尾或调整' };
         const base = new URL(args.url);
@@ -702,7 +712,7 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
         data.counters.deepdives += 1;
         data.counters.fetches += pages.length;
         trackConsumption(data);
-        await saveInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey, data);
+        await saveInvestigation(ctx.repository, ctx.principal, companyId, investigationKey, data);
         return {
           output: {
             ok: pages.length > 0,
@@ -743,8 +753,10 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
         };
         const companyId = ctx.companyId;
         if (!companyId) throw new Error('调查须在企业作用域内执行');
+        const investigationKey = args.investigationKey ?? ctx.threadId;
+        if (!investigationKey) throw new Error('调查键缺失且当前无线程上下文——无法归账');
         if (!ctx.modelGateway.searchSupply) throw new Error('供应链调查能力未配置——用 investigate_note_gap 如实声明');
-        const data = await loadInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey);
+        const data = await loadInvestigation(ctx.repository, ctx.principal, companyId, investigationKey);
         const gate = consumptionGate(ctx, data, 'query');
         if (gate.blocked) return { output: { blocked: true, reason: gate.blocked }, summary: '预算约束拦截——须收尾或调整' };
         const result = await ctx.modelGateway.searchSupply({
@@ -761,7 +773,7 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
         });
         data.counters.supplyChainCalls += 1;
         trackConsumption(data);
-        await saveInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey, data);
+        await saveInvestigation(ctx.repository, ctx.principal, companyId, investigationKey, data);
         return {
           output: {
             intelligence: result.outputText.slice(0, 4000),
@@ -789,7 +801,9 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
         const args = input as { investigationKey: string; countryCode: string; product: string; keyword?: string };
         const companyId = ctx.companyId;
         if (!companyId) throw new Error('调查须在企业作用域内执行');
-        const data = await loadInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey);
+        const investigationKey = args.investigationKey ?? ctx.threadId;
+        if (!investigationKey) throw new Error('调查键缺失且当前无线程上下文——无法归账');
+        const data = await loadInvestigation(ctx.repository, ctx.principal, companyId, investigationKey);
         const gate = consumptionGate(ctx, data, 'query');
         if (gate.blocked) return { output: { blocked: true, reason: gate.blocked }, summary: '预算约束拦截——须收尾或调整' };
         const country = args.countryCode.toUpperCase();
@@ -834,7 +848,7 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
               fetchedAt: stamp,
             });
         }
-        await saveInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey, data);
+        await saveInvestigation(ctx.repository, ctx.principal, companyId, investigationKey, data);
         return {
           output: {
             status: lookup.status,
@@ -881,7 +895,9 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
         };
         const companyId = ctx.companyId;
         if (!companyId) throw new Error('调查须在企业作用域内执行');
-        const data = await loadInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey);
+        const investigationKey = args.investigationKey ?? ctx.threadId;
+        if (!investigationKey) throw new Error('调查键缺失且当前无线程上下文——无法归账');
+        const data = await loadInvestigation(ctx.repository, ctx.principal, companyId, investigationKey);
         const domain = (args.candidate.domain ?? (args.candidate.url ? domainOf(args.candidate.url) : '')).toLowerCase();
         const material = data.evidenceCache
           .filter((e) => (domain && domainOf(e.url) === domain) || (args.candidate.url && e.url === args.candidate.url))
@@ -894,7 +910,7 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
           );
         data.counters.qualifyCalls += 1;
         if (!isRealProvider(ctx.chatProvider)) {
-          await saveInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey, data);
+          await saveInvestigation(ctx.repository, ctx.principal, companyId, investigationKey, data);
           return {
             output: {
               usedAi: false,
@@ -942,7 +958,7 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
           ],
           tools: [],
         });
-        await saveInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey, data);
+        await saveInvestigation(ctx.repository, ctx.principal, companyId, investigationKey, data);
         const parsed = extractJsonObject(res.content ?? '');
         if (!parsed) {
           return {
@@ -1025,7 +1041,9 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
         };
         const companyId = ctx.companyId;
         if (!companyId) throw new Error('调查须在企业作用域内执行');
-        const data = await loadInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey);
+        const investigationKey = args.investigationKey ?? ctx.threadId;
+        if (!investigationKey) throw new Error('调查键缺失且当前无线程上下文——无法归账');
+        const data = await loadInvestigation(ctx.repository, ctx.principal, companyId, investigationKey);
         const c = args.candidate;
         const domain = (c.domain ?? domainOf(c.websiteUrl ?? c.sourceUrl)).toLowerCase();
 
@@ -1098,7 +1116,7 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
           aiQualificationStage: cacheEntry.kind === 'page' ? 'WEBSITE_DEEP_AI' : 'SNIPPET_AI',
           status: 'NEW',
           discoveredAt: stamp,
-          investigationKey: args.investigationKey,
+          investigationKey: investigationKey,
         };
         items.push(item as unknown as Record<string, unknown>);
         await ctx.repository.updateWorkspaceRecord(ctx.principal, companyId, 'PROSPECT_POOL', data.frontierKey, {
@@ -1110,7 +1128,7 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
         } as unknown as Record<string, unknown>);
         data.counters.candidatesRegistered += 1;
         trackYield(data);
-        await saveInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey, data);
+        await saveInvestigation(ctx.repository, ctx.principal, companyId, investigationKey, data);
         return {
           output: { ok: true, prospectId: item.id, stage: item.aiQualificationStage, poolSize: items.length },
           summary: `候选入池：${c.legalName.slice(0, 24)}（${c.verdict}，锚定✓）`,
@@ -1136,7 +1154,9 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
         const args = input as { investigationKey: string; url: string; title: string; sourceType: string; leads: string[]; note?: string };
         const companyId = ctx.companyId;
         if (!companyId) throw new Error('调查须在企业作用域内执行');
-        const data = await loadInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey);
+        const investigationKey = args.investigationKey ?? ctx.threadId;
+        if (!investigationKey) throw new Error('调查键缺失且当前无线程上下文——无法归账');
+        const data = await loadInvestigation(ctx.repository, ctx.principal, companyId, investigationKey);
         if (data.sources.some((s) => s.url === args.url)) return { output: { ok: false, duplicate: true }, summary: '该来源已登记' };
         data.sources.push({
           id: `src-${randomUUID().slice(0, 8)}`,
@@ -1150,7 +1170,7 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
         });
         data.counters.sourcesRegistered += 1;
         trackYield(data);
-        await saveInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey, data);
+        await saveInvestigation(ctx.repository, ctx.principal, companyId, investigationKey, data);
         return {
           output: { ok: true, sourceCount: data.sources.length, leadsRegistered: args.leads.length },
           summary: `信息源已登记：${args.title.slice(0, 24)}（${args.leads.length} 条线索）`,
@@ -1173,7 +1193,9 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
         const args = input as { investigationKey: string; statement: string; reason: string };
         const companyId = ctx.companyId;
         if (!companyId) throw new Error('调查须在企业作用域内执行');
-        const data = await loadInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey);
+        const investigationKey = args.investigationKey ?? ctx.threadId;
+        if (!investigationKey) throw new Error('调查键缺失且当前无线程上下文——无法归账');
+        const data = await loadInvestigation(ctx.repository, ctx.principal, companyId, investigationKey);
         data.gaps.push({
           id: `gap-${randomUUID().slice(0, 8)}`,
           statement: args.statement,
@@ -1181,7 +1203,7 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
           registeredAt: new Date().toISOString(),
         });
         trackYield(data);
-        await saveInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey, data);
+        await saveInvestigation(ctx.repository, ctx.principal, companyId, investigationKey, data);
         return {
           output: { ok: true, gapCount: data.gaps.length },
           summary: `缺口已声明：${args.statement.slice(0, 30)}`,
@@ -1213,7 +1235,9 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
         };
         const companyId = ctx.companyId;
         if (!companyId) throw new Error('调查须在企业作用域内执行');
-        const data = await loadInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey);
+        const investigationKey = args.investigationKey ?? ctx.threadId;
+        if (!investigationKey) throw new Error('调查键缺失且当前无线程上下文——无法归账');
+        const data = await loadInvestigation(ctx.repository, ctx.principal, companyId, investigationKey);
         const warnings: string[] = [];
         if (args.checklist.gapsDeclared && data.gaps.length === 0)
           warnings.push('清单声称已声明缺口但记录中无缺口——若确实无缺口请将 gapsDeclared 置否');
@@ -1225,7 +1249,7 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
         data.sufficiency = { checklist: args.checklist, summary: args.summary, declaredAt: new Date().toISOString() };
         data.status = 'COMPLETED';
         trackYield(data);
-        await saveInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey, data);
+        await saveInvestigation(ctx.repository, ctx.principal, companyId, investigationKey, data);
         return {
           output: {
             ok: true,
