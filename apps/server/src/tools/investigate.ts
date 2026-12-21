@@ -95,6 +95,8 @@ export type InvestigationData = {
     qualifyCalls: number;
     candidatesRegistered: number;
     sourcesRegistered: number;
+    /** 连续零产出消费动作计数（1.4 熔断）：搜索/抓取/采购/供应链连发而无登记/缺口/计划调整即递增。 */
+    zeroYieldStreak: number;
   };
   evidenceCache: EvidenceCacheEntry[];
   createdAt: string;
@@ -110,7 +112,63 @@ const zeroCounters = (): InvestigationData['counters'] => ({
   qualifyCalls: 0,
   candidatesRegistered: 0,
   sourcesRegistered: 0,
+  zeroYieldStreak: 0,
 });
+
+/**
+ * 1.4 成本刹车：消费动作确定性守门。
+ * - 查询/抓取次数硬顶——耗尽即拒并指引收尾，零例外；
+ * - 零产出熔断——连发消费动作而无登记/缺口/计划调整，warn 阈值提示、breaker 阈值硬拒；
+ * - 80% 水位收敛提示——注入输出引导 agent 收尾。
+ * 全部确定性后端强制：预算是约束不是建议。
+ */
+const ZERO_YIELD_WARN = 3;
+const ZERO_YIELD_BREAKER = 5;
+
+type ConsumptionKind = 'query' | 'fetch';
+
+function consumptionGate(
+  ctx: { env?: { AGENT_INVESTIGATION_MAX_QUERIES?: number; AGENT_INVESTIGATION_MAX_FETCHES?: number } },
+  data: InvestigationData,
+  kind: ConsumptionKind,
+): { blocked?: string; warning?: string } {
+  const maxQueries = ctx.env?.AGENT_INVESTIGATION_MAX_QUERIES ?? 15;
+  const maxFetches = ctx.env?.AGENT_INVESTIGATION_MAX_FETCHES ?? 30;
+  const used =
+    kind === 'query' ? data.counters.searches + data.counters.procurementCalls + data.counters.supplyChainCalls : data.counters.fetches;
+  const cap = kind === 'query' ? maxQueries : maxFetches;
+  const label = kind === 'query' ? '查询类动作（搜索/采购/供应链）' : '抓取类动作（抓页/深挖）';
+  if (used >= cap) {
+    return {
+      blocked: `${label}预算已耗尽（${used}/${cap}）——不得继续消耗。正确做法：用 investigate_note_gap 声明未覆盖方向，investigate_sufficiency 如实总结覆盖度收尾。诚实缺口优于超支硬撑。`,
+    };
+  }
+  if ((data.counters.zeroYieldStreak ?? 0) >= ZERO_YIELD_BREAKER) {
+    return {
+      blocked: `连续 ${data.counters.zeroYieldStreak} 次消费动作零产出（无候选/来源登记、无缺口声明、无计划调整）——熔断强制反思。必须先用 investigate_plan 更新假设与方向（死方向记录死因）或 investigate_note_gap 声明缺口，之后方可继续消费。`,
+    };
+  }
+  const warnings: string[] = [];
+  if (used >= Math.floor(cap * 0.8)) {
+    warnings.push(`预算水位 ${used}/${cap}——开始收敛：优先把最有价值的发现登记完整，声明未覆盖缺口，准备收尾。`);
+  }
+  if ((data.counters.zeroYieldStreak ?? 0) >= ZERO_YIELD_WARN) {
+    warnings.push(
+      `连续 ${data.counters.zeroYieldStreak} 次消费零产出——评估当前方向是否已死：若是，用 investigate_plan 记录死因并转向；若接近突破，说明理由后继续。`,
+    );
+  }
+  return warnings.length ? { warning: warnings.join(' ') } : {};
+}
+
+/** 消费动作计数：预算计数+零产出连击递增。 */
+function trackConsumption(data: InvestigationData): void {
+  data.counters.zeroYieldStreak = (data.counters.zeroYieldStreak ?? 0) + 1;
+}
+
+/** 产出动作计数：登记/缺口/计划调整即打破零产出连击。 */
+function trackYield(data: InvestigationData): void {
+  data.counters.zeroYieldStreak = 0;
+}
 
 export function newInvestigationKey(): string {
   return `inv-${randomUUID().slice(0, 12)}`;
@@ -428,6 +486,7 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
           ...(args.note ? { note: args.note } : {}),
           updatedAt: new Date().toISOString(),
         };
+        trackYield(data);
         await saveInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey, data);
         return {
           output: {
@@ -459,6 +518,8 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
         const tools = deepseekTools(ctx);
         if (!tools) throw new Error('联网搜索能力未配置（DeepSeek web tools 缺失）——如实声明缺口，不要编造搜索结果');
         const data = await loadInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey);
+        const gate = consumptionGate(ctx, data, 'query');
+        if (gate.blocked) return { output: { blocked: true, reason: gate.blocked }, summary: '预算约束拦截——须收尾或调整' };
         const results = await tools.searchWeb({ query: args.query, count: args.count ?? 8, oriQuestion: data.goal });
         const stamp = new Date().toISOString();
         const rows = results.map((item) => {
@@ -482,9 +543,10 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
           };
         });
         data.counters.searches += 1;
+        trackConsumption(data);
         await saveInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey, data);
         return {
-          output: { results: rows, count: rows.length, query: args.query },
+          output: { results: rows, count: rows.length, query: args.query, ...(gate.warning ? { budgetWarning: gate.warning } : {}) },
           summary: `搜索「${args.query.slice(0, 30)}」返回 ${rows.length} 条`,
         };
       },
@@ -507,8 +569,11 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
         const tools = deepseekTools(ctx);
         if (!tools) throw new Error('网页抓取能力未配置——如实声明缺口');
         const data = await loadInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey);
+        const gate = consumptionGate(ctx, data, 'fetch');
+        if (gate.blocked) return { output: { blocked: true, reason: gate.blocked }, summary: '预算约束拦截——须收尾或调整' };
         const page = await tools.fetchUrl(args.url);
         data.counters.fetches += 1;
+        trackConsumption(data);
         if (!page || page.content.trim().length < 40) {
           await saveInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey, data);
           return {
@@ -527,6 +592,7 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
             content: excerpt,
             truncated: page.content.length > PAGE_EXCERPT_LIMIT,
             chars: page.content.length,
+            ...(gate.warning ? { budgetWarning: gate.warning } : {}),
           },
           summary: `已抓取 ${domainOf(args.url)}（${page.content.length} 字符）`,
         };
@@ -612,6 +678,8 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
         const tools = deepseekTools(ctx);
         if (!tools) throw new Error('网页抓取能力未配置——如实声明缺口');
         const data = await loadInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey);
+        const gate = consumptionGate(ctx, data, 'fetch');
+        if (gate.blocked) return { output: { blocked: true, reason: gate.blocked }, summary: '预算约束拦截——须收尾或调整' };
         const base = new URL(args.url);
         const root = `${base.protocol}//${base.host}`;
         const standardPaths = ['/about', '/about-us', '/products', '/services', '/contact', '/en/about', '/en/products', '/en/contact'];
@@ -633,6 +701,7 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
         }
         data.counters.deepdives += 1;
         data.counters.fetches += pages.length;
+        trackConsumption(data);
         await saveInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey, data);
         return {
           output: {
@@ -640,6 +709,7 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
             domain: domainOf(args.url),
             pagesRead: pages,
             failedCount: failed.length,
+            ...(gate.warning ? { budgetWarning: gate.warning } : {}),
             coverage:
               pages.length === 0 ? '官网不可达或无正文——如实记录缺口' : `已系统阅读 ${pages.length} 页，正文已入证据缓存，可逐字引用`,
           },
@@ -675,6 +745,8 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
         if (!companyId) throw new Error('调查须在企业作用域内执行');
         if (!ctx.modelGateway.searchSupply) throw new Error('供应链调查能力未配置——用 investigate_note_gap 如实声明');
         const data = await loadInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey);
+        const gate = consumptionGate(ctx, data, 'query');
+        if (gate.blocked) return { output: { blocked: true, reason: gate.blocked }, summary: '预算约束拦截——须收尾或调整' };
         const result = await ctx.modelGateway.searchSupply({
           product: args.product,
           projects: [
@@ -688,6 +760,7 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
           ],
         });
         data.counters.supplyChainCalls += 1;
+        trackConsumption(data);
         await saveInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey, data);
         return {
           output: {
@@ -717,6 +790,8 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
         const companyId = ctx.companyId;
         if (!companyId) throw new Error('调查须在企业作用域内执行');
         const data = await loadInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey);
+        const gate = consumptionGate(ctx, data, 'query');
+        if (gate.blocked) return { output: { blocked: true, reason: gate.blocked }, summary: '预算约束拦截——须收尾或调整' };
         const country = args.countryCode.toUpperCase();
         const reader = ctx.publicProcurement ?? lazyProcurementReader();
         if (!reader) {
@@ -747,6 +822,7 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
           lookup = { countryCode: country, provider: null, status: 'UNAVAILABLE', notices: [] };
         }
         data.counters.procurementCalls += 1;
+        trackConsumption(data);
         const stamp = new Date().toISOString();
         for (const notice of lookup.notices.slice(0, 10)) {
           if (notice.sourceExcerpt)
@@ -1033,6 +1109,7 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
           updatedAt: stamp,
         } as unknown as Record<string, unknown>);
         data.counters.candidatesRegistered += 1;
+        trackYield(data);
         await saveInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey, data);
         return {
           output: { ok: true, prospectId: item.id, stage: item.aiQualificationStage, poolSize: items.length },
@@ -1072,6 +1149,7 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
           registeredAt: new Date().toISOString(),
         });
         data.counters.sourcesRegistered += 1;
+        trackYield(data);
         await saveInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey, data);
         return {
           output: { ok: true, sourceCount: data.sources.length, leadsRegistered: args.leads.length },
@@ -1102,6 +1180,7 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
           reason: args.reason,
           registeredAt: new Date().toISOString(),
         });
+        trackYield(data);
         await saveInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey, data);
         return {
           output: { ok: true, gapCount: data.gaps.length },
@@ -1145,6 +1224,7 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
         }
         data.sufficiency = { checklist: args.checklist, summary: args.summary, declaredAt: new Date().toISOString() };
         data.status = 'COMPLETED';
+        trackYield(data);
         await saveInvestigation(ctx.repository, ctx.principal, companyId, args.investigationKey, data);
         return {
           output: {

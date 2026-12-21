@@ -85,6 +85,9 @@ const envSchema = z
     AGENT_MAX_STEPS: z.coerce.number().int().min(4).max(60).default(20),
     /** 调查运行（后台 harness 循环）的模型步数预算——1.4 精细化前的基础配额。 */
     AGENT_INVESTIGATION_MAX_STEPS: z.coerce.number().int().min(8).max(200).default(50),
+    /** 调查级动作预算（1.4 成本刹车）：查询类动作（搜索/采购/供应链）与抓取类动作（抓页/深挖）的确定性硬顶。 */
+    AGENT_INVESTIGATION_MAX_QUERIES: z.coerce.number().int().min(3).max(100).default(15),
+    AGENT_INVESTIGATION_MAX_FETCHES: z.coerce.number().int().min(5).max(200).default(30),
     AGENT_MAX_TRANSCRIPT_MESSAGES: z.coerce.number().int().min(40).max(2000).default(300),
     AGENT_COMPACTION_TRIGGER_MESSAGES: z.coerce.number().int().min(16).max(1000).default(140),
     AGENT_COMPACTION_TRIGGER_CHARS: z.coerce.number().int().min(8_000).max(2_000_000).default(160_000),
@@ -165,6 +168,8 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
     'MAX_UPLOAD_BYTES',
     'AGENT_MAX_STEPS',
     'AGENT_INVESTIGATION_MAX_STEPS',
+    'AGENT_INVESTIGATION_MAX_QUERIES',
+    'AGENT_INVESTIGATION_MAX_FETCHES',
     'AGENT_MAX_TRANSCRIPT_MESSAGES',
     'AGENT_COMPACTION_TRIGGER_MESSAGES',
     'AGENT_COMPACTION_TRIGGER_CHARS',
@@ -227,6 +232,8 @@ export function testEnv(overrides: Partial<ServerEnv> = {}): ServerEnv {
     MAX_UPLOAD_BYTES: 25 * 1024 * 1024,
     AGENT_MAX_STEPS: 20,
     AGENT_INVESTIGATION_MAX_STEPS: 50,
+    AGENT_INVESTIGATION_MAX_QUERIES: 15,
+    AGENT_INVESTIGATION_MAX_FETCHES: 30,
     AGENT_MAX_TRANSCRIPT_MESSAGES: 300,
     AGENT_COMPACTION_TRIGGER_MESSAGES: 140,
     AGENT_COMPACTION_TRIGGER_CHARS: 160_000,

@@ -514,3 +514,125 @@ describe('调查能力工具集', () => {
     expect(data.counters.deepdives).toBe(1);
   });
 });
+
+describe('1.4 成本刹车（调查级预算确定性强制）', () => {
+  async function budgetFixture() {
+    const app = await createTestApp();
+    const user = await registerUser(app.app);
+    const principal = { ...user.principal, role: 'OWNER' as const };
+    const seeded = await seedAnboDemo(app.repository as never, principal as never);
+    const ctx: ServerToolContext = {
+      principal,
+      companyId: seeded.company.id,
+      threadId: 'budget-test',
+      env: testEnv(),
+      repository: app.repository,
+      metering: createMemoryMeteringStore(),
+      workflowRunner: app.workflowRunner,
+      modelGateway: new FakeModelGateway(),
+      deepseekWebTools: fakeWebTools() as never,
+    };
+    const inv = await createInvestigation(app.repository, principal, seeded.company.id, {
+      goal: '德国市场调查',
+      scope: { countryCode: 'DE' },
+    });
+    return { app, ctx, inv, companyId: seeded.company.id, principal };
+  }
+
+  it('查询预算耗尽即硬拒并指引收尾（诚实缺口优于超支）', async () => {
+    const { ctx, inv } = await budgetFixture();
+    const tools = createServerTools();
+    const search = findTool(tools, 'investigate_web_search');
+    // testEnv 配额 15——连续搜索至耗尽
+    let lastOut: { blocked?: boolean; reason?: string } = {};
+    for (let i = 0; i < 15; i++) {
+      // 每次搜索前穿插产出动作避免熔断干扰（隔离验证纯预算维度）
+      const plan = findTool(tools, 'investigate_plan');
+      await plan.execute(ctx, {
+        investigationKey: inv.investigationKey,
+        hypotheses: [{ statement: '假设', rationale: '理由', status: 'OPEN' }],
+        directions: [{ label: '方向', rationale: '理由', priority: 1 }],
+      });
+      const res = (await search.execute(ctx, { investigationKey: inv.investigationKey, query: `q${i}`, count: 3 })) as {
+        output: typeof lastOut;
+      };
+      lastOut = res.output;
+      expect(lastOut.blocked).toBeUndefined();
+    }
+    const plan = findTool(tools, 'investigate_plan');
+    await plan.execute(ctx, {
+      investigationKey: inv.investigationKey,
+      hypotheses: [{ statement: '假设', rationale: '理由', status: 'OPEN' }],
+      directions: [{ label: '方向', rationale: '理由', priority: 1 }],
+    });
+    const blocked = (await search.execute(ctx, { investigationKey: inv.investigationKey, query: 'q-over', count: 3 })) as {
+      output: typeof lastOut;
+    };
+    expect(blocked.output.blocked).toBe(true);
+    expect(blocked.output.reason).toContain('预算已耗尽');
+    expect(blocked.output.reason).toContain('investigate_sufficiency');
+  });
+
+  it('零产出熔断：连续 5 次消费无产出即硬拒，计划调整（死因）后解禁', async () => {
+    const { ctx, inv } = await budgetFixture();
+    const tools = createServerTools();
+    const search = findTool(tools, 'investigate_web_search');
+    // 连续 5 次纯消费
+    for (let i = 0; i < 5; i++) {
+      await search.execute(ctx, { investigationKey: inv.investigationKey, query: `burn-${i}`, count: 3 });
+    }
+    const blocked = (await search.execute(ctx, { investigationKey: inv.investigationKey, query: 'burn-6', count: 3 })) as {
+      output: { blocked?: boolean; reason?: string };
+    };
+    expect(blocked.output.blocked).toBe(true);
+    expect(blocked.output.reason).toContain('零产出');
+    expect(blocked.output.reason).toContain('investigate_plan');
+    // 计划调整（带死因）→ 解禁
+    const plan = findTool(tools, 'investigate_plan');
+    await plan.execute(ctx, {
+      investigationKey: inv.investigationKey,
+      hypotheses: [
+        { statement: '旧方向已死', rationale: '五次检索零企业实体', status: 'ABANDONED', deathReason: '查询词过泛召回全为目录' },
+      ],
+      directions: [{ label: '转向进口商名录', rationale: '目录虽非客户但含企业名单线索', priority: 1 }],
+    });
+    const after = (await search.execute(ctx, { investigationKey: inv.investigationKey, query: 'Importeur Verzeichnis', count: 3 })) as {
+      output: { blocked?: boolean };
+    };
+    expect(after.output.blocked).toBeUndefined();
+  });
+
+  it('80% 水位收敛提示注入输出；产出动作重置零产出连击', async () => {
+    const { ctx, inv, app, principal, companyId } = await budgetFixture();
+    const tools = createServerTools();
+    const search = findTool(tools, 'investigate_web_search');
+    const fetch = findTool(tools, 'investigate_fetch_page');
+    // 消费 3 次后验证 warn 提示（ZERO_YIELD_WARN=3 触发于第 4 次消费门的判定）
+    for (let i = 0; i < 3; i++) {
+      await search.execute(ctx, { investigationKey: inv.investigationKey, query: `w${i}`, count: 3 });
+    }
+    const warned = (await fetch.execute(ctx, { investigationKey: inv.investigationKey, url: 'https://wemott.example.de/' })) as {
+      output: { budgetWarning?: string };
+    };
+    expect(warned.output.budgetWarning).toContain('零产出');
+    // 产出动作（登记来源）重置连击——之后消费不再带零产出警告
+    const src = findTool(tools, 'investigate_register_source');
+    await src.execute(ctx, {
+      investigationKey: inv.investigationKey,
+      url: 'https://ratsinfo.lauchringen.de/session/123',
+      title: 'Lauchringen 市政议事',
+      sourceType: 'NEWS_MEDIA',
+      leads: ['Bauhof 采购车辆'],
+    });
+    const clean = (await fetch.execute(ctx, { investigationKey: inv.investigationKey, url: 'https://wemott.example.de/' })) as {
+      output: { budgetWarning?: string };
+    };
+    expect(clean.output.budgetWarning ?? '').not.toContain('零产出');
+    // 水位验证：调查记录计数器累计真实
+    const rows = await app.repository.listWorkspaceRecords(principal, companyId, INVESTIGATION_KIND, inv.investigationKey);
+    const counters = (rows[0]!.data as { counters: { searches: number; fetches: number; zeroYieldStreak: number } }).counters;
+    expect(counters.searches).toBe(3);
+    expect(counters.fetches).toBe(2);
+    expect(counters.zeroYieldStreak).toBe(1);
+  });
+});

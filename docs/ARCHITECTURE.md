@@ -602,3 +602,9 @@ AI-first 扩展不另建跨租户共享表：`COMPANY_AI_PROFILE`、`MARKET_AI_P
 - 十三调查工具（`tools/investigate.ts`）：plan/web_search/fetch_page/deepdive/supply_chain/procurement/qualify/register_candidate/register_source/note_gap/sufficiency/assume/start。商业判断全归 agent，**机械约束全归后端**：候选登记强制逐字锚定（§evidence-anchor 复用，引文须为已抓取材料逐字切片≥8 字符）+登记前必经研判闸+信息源永久不入候选池；AI 衍生情报（供应链/深读）只是线索，登记时仍须一手原文锚定。
 - INVESTIGATION 记录即调查事实源：假设集（含死因）/方向/候选/来源/缺口/充分性收尾全量留痕，counters 支撑进度可视与后续审计。
 - `investigate_start` 为主对话 agent 入口：装配态（server 注入启动器）开后台循环，退化态（测试夹具无启动器）仅建档。
+
+**成本刹车（1.4，后端确定性强制）**：
+- 查询类动作（web_search/procurement/supply_chain）与抓取类动作（fetch_page/deepdive）各有次数硬顶（AGENT_INVESTIGATION_MAX_QUERIES 默认 15 / AGENT_INVESTIGATION_MAX_FETCHES 默认 30）——耗尽即拒并指引「缺口声明+充分性收尾」，软返回非错误（避免触发失败熔断器语义混淆）。
+- 零产出熔断：连续 5 次消费动作无产出（登记/缺口/计划调整）即硬拒，3 次起输出警告；产出动作重置连击。
+- 80% 水位收敛提示注入工具输出（budgetWarning 字段）——agent 收到即开始收尾纪律。
+- 余额闸天然覆盖调查运行（同一 provider 链计量）；token 级调查专项预算归后续精细化。
