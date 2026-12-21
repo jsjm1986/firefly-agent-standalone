@@ -22,6 +22,27 @@ const querySchema = z.object({ limit: z.coerce.number().int().min(1).max(200).de
 const ACTIVE: WorkflowRunStatus[] = ['queued', 'running', 'sleeping', 'waiting'];
 const stepSeqOf = (seq: number) => (seq > 0 ? seq : 0);
 
+/**
+ * 业务护栏失败签名（修复 #3）——与各 throw 现场一一对应：
+ * definitions.ts outreach_generate load-context 的 409 族（EXISTING_CONVERSATION/CUSTOMER_DISQUALIFIED/
+ * CUSTOMER_NOT_READY/CHANNEL_NOT_READY/APPROVED_CLAIM_REQUIRED/PROFILE_REQUIRED）。
+ * 这些是业务门槛的正确拦截（反骚扰/就绪闸），不是系统故障；签名漂移风险已记录——
+ * 护栏文案变更时须同步本表（测试 task-guardrail-classification 锁死族系）。
+ */
+const GUARDRAIL_ERROR_SIGNATURES = [
+  '客户已有沟通记录',
+  '已被排除，不能生成',
+  '尚未通过工作库核验',
+  '渠道尚未确认',
+  '至少需要一条已批准企业事实',
+  '请先生成企业画像',
+];
+
+export function failureKindOf(error: string | null): 'guardrail' | 'system' | null {
+  if (!error) return null;
+  return GUARDRAIL_ERROR_SIGNATURES.some((sig) => error.includes(sig)) ? 'guardrail' : 'system';
+}
+
 /** 单行投影（导出供测试直测）：死信标注=自动重试机制已放弃，区别于可重试的普通失败。 */
 export function projectRunSummary(run: {
   runId: string;
@@ -47,6 +68,8 @@ export function projectRunSummary(run: {
     cancellable: ACTIVE.includes(run.status),
     retryable: run.status === 'failed',
     deadLetter: run.status === 'failed' && typeof run.error === 'string' && run.error.includes('重试次数耗尽'),
+    // 失败性质重分类：护栏拦截（业务正确行为）与系统故障分野——前端据此中性化呈现
+    failureKind: run.status === 'failed' ? failureKindOf(run.error) : null,
   };
 }
 

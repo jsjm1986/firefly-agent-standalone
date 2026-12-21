@@ -10,6 +10,8 @@ export type TaskItem = {
   status: 'queued' | 'running' | 'sleeping' | 'waiting' | 'completed' | 'failed' | 'cancelled';
   active: boolean;
   error: string | null;
+  /** 失败性质：guardrail=业务护栏正确拦截（中性呈现）；system=系统故障。非失败运行为 null。 */
+  failureKind?: 'guardrail' | 'system' | null;
   stepSeq: number;
   wakeAt: string | null;
   createdAt: string;

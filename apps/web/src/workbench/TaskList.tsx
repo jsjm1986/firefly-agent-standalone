@@ -115,12 +115,18 @@ export function TaskList({ refreshKey }: { refreshKey?: number }) {
                     className={
                       task.active ? 'inline-block w-1.5 h-1.5 rounded-full animate-pulse' : 'inline-block w-1.5 h-1.5 rounded-full'
                     }
-                    style={{ background: STATUS_COLOR[task.status] }}
+                    style={{
+                      background: task.status === 'failed' && task.failureKind === 'guardrail' ? '#94a3b8' : STATUS_COLOR[task.status],
+                    }}
                   />
                   <span className="text-[12.5px] font-medium text-slate-800 truncate">{task.label}</span>
-                  <span className="text-[11px] shrink-0" style={{ color: STATUS_COLOR[task.status] }}>
-                    {STATUS_ZH[task.status]}
-                  </span>
+                  {task.status === 'failed' && task.failureKind === 'guardrail' ? (
+                    <span className="text-[11px] shrink-0 text-slate-500">已拦截</span>
+                  ) : (
+                    <span className="text-[11px] shrink-0" style={{ color: STATUS_COLOR[task.status] }}>
+                      {STATUS_ZH[task.status]}
+                    </span>
+                  )}
                   {task.deadLetter ? (
                     <span className="text-[10.5px] shrink-0 rounded px-1" style={{ background: '#fee2e2', color: '#b91c1c' }}>
                       重试耗尽
@@ -129,9 +135,13 @@ export function TaskList({ refreshKey }: { refreshKey?: number }) {
                 </div>
                 <div className="text-[11px] text-slate-400 mt-0.5 truncate pl-3">
                   {task.status === 'failed' && task.error
-                    ? task.error
+                    ? task.failureKind === 'guardrail'
+                      ? `业务护栏拦截：${task.error.replace(/^步骤「[^」]+」已连续失败 \d+ 次，重试次数耗尽，最后错误：/, '')}`
+                      : task.error
                     : task.active
-                      ? `已进行 ${elapsed(task.createdAt)}${task.stepSeq > 0 ? ` · 第 ${task.stepSeq} 步` : ''}`
+                      ? task.status === 'waiting'
+                        ? `等待人工处理 ${elapsed(task.createdAt)}${task.stepSeq > 0 ? ` · 进行到第 ${task.stepSeq} 步` : ''}——需你操作后继续`
+                        : `已进行 ${elapsed(task.createdAt)}${task.stepSeq > 0 ? ` · 第 ${task.stepSeq} 步` : ''}`
                       : `${elapsed(task.updatedAt)}前结束`}
                 </div>
               </div>
