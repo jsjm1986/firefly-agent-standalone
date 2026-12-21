@@ -487,18 +487,26 @@ export function GlobalProspectExplorer({
       // 批次 D 价值交付链最后一米：启动即给直达入口——深链 /?thread= 直通调查线程，
       // 不再让用户自己找「进度见对话线程」说的到底是哪条。
       const threadUrl = `/?thread=${encodeURIComponent(res.threadId)}&company=${encodeURIComponent(companyId)}`;
+      // 用户点击即已行动——通知须立即关闭而非残留遮盖目标页内容
+      // （antd pauseOnHover 下鼠标停在按钮上倒计时会暂停，不主动 destroy 可长期残留）。
+      const toastKey = `investigation-launch-${res.threadId}`;
+      const jumpToThread = () => {
+        notification.destroy(toastKey);
+        navigate(threadUrl);
+      };
       notification.success({
+        key: toastKey,
         message: res.reused ? '已接入进行中的相同目标调查' : '自主调查已启动',
         description: res.reused
           ? '调查员正在按计划推进，进度与取证过程在线程实时可见。'
           : '调查员正在规划方向——计划、取证、研判全程在线程实时可见。',
         btn: (
-          <button type="button" className="rg-btn rg-btn-sm rg-btn-primary" onClick={() => navigate(threadUrl)}>
+          <button type="button" className="rg-btn rg-btn-sm rg-btn-primary" onClick={jumpToThread}>
             查看调查线程
           </button>
         ),
         duration: 8,
-        onClick: () => navigate(threadUrl),
+        onClick: jumpToThread,
       });
     } catch (cause) {
       message.error(cause instanceof Error ? cause.message : '启动自主调查失败');
