@@ -2851,6 +2851,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
                 ...(ctx.autopilotDeps.fetchFn ? { fetchFn: ctx.autopilotDeps.fetchFn } : {}),
                 ...(ctx.autopilotDeps.dnsResolver ? { dnsResolver: ctx.autopilotDeps.dnsResolver } : {}),
                 ...(ctx.autopilotDeps.websiteReader ? { websiteReader: ctx.autopilotDeps.websiteReader } : {}),
+                ...(ctx.autopilotDeps.contactExtractor ? { contactExtractor: ctx.autopilotDeps.contactExtractor } : {}),
                 ...(ctx.autopilotDeps.enrichmentClient ? { enrichmentClient: ctx.autopilotDeps.enrichmentClient } : {}),
                 ...(ctx.autopilotDeps.announce ? { announce: ctx.autopilotDeps.announce } : {}),
               },
@@ -5967,6 +5968,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
           ...(ctx.autopilotDeps.fetchFn ? { fetchFn: ctx.autopilotDeps.fetchFn } : {}),
           ...(ctx.autopilotDeps.dnsResolver ? { dnsResolver: ctx.autopilotDeps.dnsResolver } : {}),
           ...(ctx.autopilotDeps.websiteReader ? { websiteReader: ctx.autopilotDeps.websiteReader } : {}),
+          ...(ctx.autopilotDeps.contactExtractor ? { contactExtractor: ctx.autopilotDeps.contactExtractor } : {}),
           ...(ctx.autopilotDeps.enrichmentClient ? { enrichmentClient: ctx.autopilotDeps.enrichmentClient } : {}),
           ...(ctx.autopilotDeps.announce ? { announce: ctx.autopilotDeps.announce } : {}),
         };
@@ -6427,6 +6429,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
             ...(ctx.autopilotDeps?.fetchFn ? { fetchFn: ctx.autopilotDeps.fetchFn } : {}),
             ...(ctx.autopilotDeps?.dnsResolver ? { dnsResolver: ctx.autopilotDeps.dnsResolver } : {}),
             ...(ctx.autopilotDeps?.websiteReader ? { websiteReader: ctx.autopilotDeps.websiteReader } : {}),
+            ...(ctx.autopilotDeps?.contactExtractor ? { contactExtractor: ctx.autopilotDeps.contactExtractor } : {}),
             ...(ctx.autopilotDeps?.deepseekWebTools ? { deepseekWebTools: ctx.autopilotDeps.deepseekWebTools } : {}),
           },
           ctx.principal,

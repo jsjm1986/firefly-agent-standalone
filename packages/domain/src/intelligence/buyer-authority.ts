@@ -18,6 +18,12 @@ import type {
   BuyerSupplierPortal,
 } from '@firefly/shared';
 import type { WebsiteFetchResult } from '../source/website-fetcher.js';
+import {
+  compressPageForExtraction,
+  prefilterHasContactSignals,
+  validateExtractedContacts,
+  type BuyerContactExtractor,
+} from './contact-extraction.js';
 
 export type BuyerDnsResolver = {
   resolveMx: (host: string) => Promise<Array<{ exchange: string; priority: number }>>;
@@ -36,6 +42,8 @@ export type BuyerAuthorityProbeOptions = {
   fetchFn?: typeof fetch;
   dnsResolver?: BuyerDnsResolver;
   websiteReader?: BuyerWebsiteReader;
+  /** 模型原生联系方式提取器（语义理解层）——缺失时降级 regex 兜底路径 */
+  contactExtractor?: BuyerContactExtractor;
   keys?: {
     companiesHouseApiKey?: string;
     samGovApiKey?: string;
@@ -1140,6 +1148,7 @@ async function probeOfficialBuyerWebsite(
   mxFound: boolean,
   reader?: BuyerWebsiteReader,
   preferredUrl?: string,
+  extractor?: BuyerContactExtractor,
 ): Promise<{
   portals: BuyerSupplierPortal[];
   contacts: BuyerDiscoveredContact[];
@@ -1219,6 +1228,8 @@ async function probeOfficialBuyerWebsite(
     const portalMap = new Map<string, BuyerSupplierPortal>();
     const contactMap = new Map<string, BuyerDiscoveredContact>();
     const newsList: BuyerNewsSignal[] = [];
+    // 模型提取预算闸：单探针最多 3 次 AI 调用——成本闭环，杜绝开环开销
+    let aiCallsLeft = 3;
 
     for (const page of pages) {
       // 1) 识别供应商准入/招采门户
@@ -1243,26 +1254,80 @@ async function probeOfficialBuyerWebsite(
         }
       }
 
-      // 2) 提取官网公开同域邮箱（严格剔除 noreply/privacy/hr 噪音）
-      const rawEmails = [...(page.supplierHelp ?? []).map((h) => h.email), ...(page.text.match(EMAIL_EXTRACT_RE) ?? [])];
-      for (const rawEmail of rawEmails) {
-        const email = rawEmail.trim().toLowerCase();
-        const host = email.split('@')[1] ?? '';
-        if (!host || (host !== domain && !host.endsWith('.' + domain))) continue;
-        if (NOISE_EMAIL_RE.test(email) || contactMap.has(email)) continue;
-        const isRole = ROLE_EMAIL_RE.test(email);
-        contactMap.set(email, {
-          email,
-          name: isRole ? '官网采购/业务公开邮箱' : '官网公开联系人',
-          role: isRole ? '采购/业务部门公开入口' : '官网公开联系人',
-          channelType: 'EMAIL',
-          isRoleAddress: isRole,
-          mxVerified: mxFound,
-          tier: 'T2_FIRST_PARTY',
-          sourceName: `官网公开页（${(page.title || domain).slice(0, 40)}）`,
-          sourceUrl: page.canonicalUrl,
-          verifiedAt: checkedAt,
-        });
+      // 2) 联系方式提取——模型原生语义理解为「主」，regex 为「降级兜底」，二者互斥不混用（单一事实来源）：
+      //    模型覆盖任意语言市场的 Zalo/电话/角色语义，无需逐市场拟合规则；regex 仅在提取器缺席或失败时启用。
+      let aiContacts: ReturnType<typeof validateExtractedContacts> | null = null;
+      if (
+        extractor &&
+        aiCallsLeft > 0 &&
+        domain &&
+        prefilterHasContactSignals({ text: page.text, url: page.canonicalUrl, links: page.links ?? [] })
+      ) {
+        aiCallsLeft -= 1;
+        const raw = await extractor({
+          pageText: compressPageForExtraction(page.text),
+          pageUrl: page.canonicalUrl,
+          pageTitle: page.title ?? '',
+          domain,
+        }).catch(() => null);
+        if (raw) aiContacts = validateExtractedContacts(raw, page.text, domain);
+      }
+
+      if (aiContacts) {
+        for (const c of aiContacts) {
+          if (contactMap.has(c.value)) continue;
+          if (c.kind === 'EMAIL') {
+            const isRole = ROLE_EMAIL_RE.test(c.value);
+            contactMap.set(c.value, {
+              email: c.value,
+              name: c.role,
+              role: c.role,
+              channelType: 'EMAIL',
+              isRoleAddress: isRole,
+              mxVerified: mxFound,
+              tier: 'T2_FIRST_PARTY',
+              sourceName: `官网公开页（${(page.title || domain).slice(0, 40)}）`,
+              sourceUrl: page.canonicalUrl,
+              verifiedAt: checkedAt,
+            });
+          } else if (c.kind === 'PHONE' || c.kind === 'ZALO' || c.kind === 'WHATSAPP') {
+            contactMap.set(c.value, {
+              phone: c.value,
+              name: c.role,
+              role: c.role,
+              channelType: c.kind === 'WHATSAPP' ? 'WHATSAPP' : 'PHONE',
+              tier: 'T2_FIRST_PARTY',
+              sourceName: `官网公开页（${(page.title || domain).slice(0, 40)}）`,
+              sourceUrl: page.canonicalUrl,
+              verifiedAt: checkedAt,
+            });
+          }
+        }
+      }
+
+      // regex 降级兜底路径——仅在模型提取本轮缺席/失败时启用
+      if (!aiContacts) {
+        // 提取官网公开同域邮箱（严格剔除 noreply/privacy/hr 噪音）
+        const rawEmails = [...(page.supplierHelp ?? []).map((h) => h.email), ...(page.text.match(EMAIL_EXTRACT_RE) ?? [])];
+        for (const rawEmail of rawEmails) {
+          const email = rawEmail.trim().toLowerCase();
+          const host = email.split('@')[1] ?? '';
+          if (!host || (host !== domain && !host.endsWith('.' + domain))) continue;
+          if (NOISE_EMAIL_RE.test(email) || contactMap.has(email)) continue;
+          const isRole = ROLE_EMAIL_RE.test(email);
+          contactMap.set(email, {
+            email,
+            name: isRole ? '官网采购/业务公开邮箱' : '官网公开联系人',
+            role: isRole ? '采购/业务部门公开入口' : '官网公开联系人',
+            channelType: 'EMAIL',
+            isRoleAddress: isRole,
+            mxVerified: mxFound,
+            tier: 'T2_FIRST_PARTY',
+            sourceName: `官网公开页（${(page.title || domain).slice(0, 40)}）`,
+            sourceUrl: page.canonicalUrl,
+            verifiedAt: checkedAt,
+          });
+        }
       }
 
       // 3) 提取官方 LinkedIn 主页链接
@@ -1281,19 +1346,21 @@ async function probeOfficialBuyerWebsite(
         }
       }
 
-      // 3b) 提取官网公开电话/Zalo（越南等电话文化市场的主联络通道）
-      for (const phone of minePublicPhones(page.text)) {
-        if (!contactMap.has(phone)) {
-          contactMap.set(phone, {
-            phone,
-            name: '官网公开电话/Zalo',
-            role: '企业公开电话通道',
-            channelType: 'PHONE',
-            tier: 'T2_FIRST_PARTY',
-            sourceName: `官网公开页（${(page.title || domain).slice(0, 40)}）`,
-            sourceUrl: page.canonicalUrl,
-            verifiedAt: checkedAt,
-          });
+      // 3b) 提取官网公开电话/Zalo（regex 兜底——模型路径成功时已覆盖）
+      if (!aiContacts) {
+        for (const phone of minePublicPhones(page.text)) {
+          if (!contactMap.has(phone)) {
+            contactMap.set(phone, {
+              phone,
+              name: '官网公开电话/Zalo',
+              role: '企业公开电话通道',
+              channelType: 'PHONE',
+              tier: 'T2_FIRST_PARTY',
+              sourceName: `官网公开页（${(page.title || domain).slice(0, 40)}）`,
+              sourceUrl: page.canonicalUrl,
+              verifiedAt: checkedAt,
+            });
+          }
         }
       }
 
@@ -1521,7 +1588,13 @@ export async function probeBuyerAuthoritativeSources(opts: BuyerAuthorityProbeOp
         : domainCheck;
   const mxFound = Boolean(finalDomainCheck.health && finalDomainCheck.health.mxHosts.length > 0);
   const preferredWebUrl = finalDomainCheck.health?.resolvedUrl ?? entity.officialWebsite;
-  const websiteProbe = await probeOfficialBuyerWebsite(effectiveDomain, mxFound, opts.websiteReader, preferredWebUrl);
+  const websiteProbe = await probeOfficialBuyerWebsite(
+    effectiveDomain,
+    mxFound,
+    opts.websiteReader,
+    preferredWebUrl,
+    opts.contactExtractor,
+  );
 
   // 合并新闻（官网一手 T2 优先，其次公开行业媒体 T4，按标题去重）
   const seenNews = new Set<string>();

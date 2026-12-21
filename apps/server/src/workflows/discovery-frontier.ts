@@ -25,6 +25,7 @@ import {
   makeFrontierKey,
   type BuyerDnsResolver,
   type BuyerWebsiteReader,
+  type BuyerContactExtractor,
   type DeepSeekWebTools,
   type GlobalDiscoveryPlanInput,
 } from '@firefly/domain';
@@ -57,6 +58,7 @@ export type DiscoveryFrontierDeps = {
   dnsResolver?: BuyerDnsResolver;
   websiteReader?: BuyerWebsiteReader;
   deepseekWebTools?: DeepSeekWebTools;
+  contactExtractor?: BuyerContactExtractor;
   enrichmentClient?: EnrichmentClient;
   announce?: AnnounceDeps;
 };
@@ -555,6 +557,7 @@ async function runStage2DeepEnrich(
     ...(deps.dnsResolver ? { dnsResolver: deps.dnsResolver } : {}),
     ...(deps.websiteReader ? { websiteReader: deps.websiteReader } : {}),
     ...(deps.deepseekWebTools ? { deepseekWebTools: deps.deepseekWebTools } : {}),
+    ...(deps.contactExtractor ? { contactExtractor: deps.contactExtractor } : {}),
     ...(deps.chatProvider && dossier
       ? {
           qualifyWebsite: (cand, excerpt) => deepQualifyProspectWebsiteWithAi(deps.chatProvider, dossier, cand, excerpt),

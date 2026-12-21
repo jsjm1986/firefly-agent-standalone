@@ -108,6 +108,8 @@ export type {
   BuyerAuthorityProbeOptions,
   BuyerAuthorityProbeResult,
 } from './intelligence/buyer-authority.js';
+export { validateExtractedContacts, prefilterHasContactSignals, compressPageForExtraction } from './intelligence/contact-extraction.js';
+export type { BuyerContactExtractor, RawExtractedContact, ValidatedExtractedContact } from './intelligence/contact-extraction.js';
 export {
   buildGlobalDiscoveryPlan,
   harvestGlobalBuyerSeeds,

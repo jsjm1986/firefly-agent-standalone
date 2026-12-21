@@ -31,6 +31,7 @@ import {
   probeBuyerAuthoritativeSources,
   type BuyerDnsResolver,
   type BuyerWebsiteReader,
+  type BuyerContactExtractor,
 } from '@firefly/domain';
 import type { Customer, Repository } from '../db/types.js';
 import type { ServerEnv } from '../env.js';
@@ -50,6 +51,7 @@ export type BuyerIntelDeps = {
   fetchFn?: typeof fetch;
   dnsResolver?: BuyerDnsResolver;
   websiteReader?: BuyerWebsiteReader;
+  contactExtractor?: BuyerContactExtractor;
   enrichmentClient?: EnrichmentClient;
   announce?: AnnounceDeps;
 };
@@ -678,6 +680,7 @@ export async function refreshBuyerIntelligence(
       fetchFn: deps.fetchFn,
       dnsResolver: deps.dnsResolver,
       websiteReader,
+      ...(deps.contactExtractor ? { contactExtractor: deps.contactExtractor } : {}),
       keys: {
         ...(deps.env?.COMPANIES_HOUSE_API_KEY ? { companiesHouseApiKey: deps.env.COMPANIES_HOUSE_API_KEY } : {}),
         ...(deps.env?.SAM_GOV_API_KEY ? { samGovApiKey: deps.env.SAM_GOV_API_KEY } : {}),

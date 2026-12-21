@@ -27,6 +27,7 @@ import {
   type BuyerDnsResolver,
   type BuyerWebsiteReader,
 } from './buyer-authority.js';
+import { compressPageForExtraction, validateExtractedContacts, type BuyerContactExtractor } from './contact-extraction.js';
 import type { DeepSeekWebTools } from './deepseek-search.js';
 import { buildGlobalDiscoveryPlan, type GlobalDiscoveryPlan, type GlobalDiscoveryPlanInput } from './global-buyer-discovery.js';
 
@@ -1620,6 +1621,8 @@ export async function deepEnrichFrontierProspect(
     dnsResolver?: BuyerDnsResolver;
     websiteReader?: BuyerWebsiteReader;
     deepseekWebTools?: DeepSeekWebTools;
+    /** 模型原生联系方式提取器——语义理解层；缺席时各路径降级 regex 兜底 */
+    contactExtractor?: BuyerContactExtractor;
     /** Stage-2 官网全文 AI 深度需求核实回调。 */
     qualifyWebsite?: (prospect: ProspectPoolItem, websiteExcerpt: string) => Promise<ProspectPoolItem>;
   },
@@ -1633,6 +1636,7 @@ export async function deepEnrichFrontierProspect(
     fetchFn: opts?.fetchFn,
     dnsResolver: opts?.dnsResolver,
     websiteReader: opts?.websiteReader,
+    contactExtractor: opts?.contactExtractor,
   });
 
   const emails = new Set<string>(prospect.discoveredEmails ?? []);
@@ -1682,6 +1686,27 @@ export async function deepEnrichFrontierProspect(
     effDomain &&
     opts?.deepseekWebTools
   ) {
+    // 模型提取预算闸：deepseek fetch 路径最多 2 次 AI 调用——与 T2 探针的 3 次相互独立、各自闭环
+    let fetchPathAiCalls = 2;
+    const aiExtractInto = async (content: string, url: string): Promise<void> => {
+      if (!opts?.contactExtractor || fetchPathAiCalls <= 0) return;
+      // 节俭触发：regex 已拿够邮箱和电话时无需再花 token
+      if (emails.size >= 2 && phones.size > 0) return;
+      fetchPathAiCalls -= 1;
+      const raw = await opts
+        .contactExtractor({
+          pageText: compressPageForExtraction(content),
+          pageUrl: url,
+          pageTitle: '',
+          domain: effDomain,
+        })
+        .catch(() => null);
+      if (!raw) return;
+      for (const c of validateExtractedContacts(raw, content, effDomain)) {
+        if (c.kind === 'EMAIL') emails.add(c.value);
+        else if (c.kind === 'PHONE' || c.kind === 'ZALO' || c.kind === 'WHATSAPP') phones.add(c.value);
+      }
+    };
     const targetUrl = probe.domainHealth?.resolvedUrl ?? prospect.websiteUrl ?? `https://${effDomain}`;
     const fetched = await opts.deepseekWebTools.fetchUrl(targetUrl).catch(() => null);
     const contactUrls = new Set<string>();
@@ -1689,6 +1714,7 @@ export async function deepEnrichFrontierProspect(
       websiteExcerptForAi = `${fetched.title ? `${fetched.title}\n` : ''}${fetched.content.slice(0, 3200)}\n${websiteExcerptForAi}`.trim();
       mineSameDomainEmails(fetched.content, effDomain);
       for (const ph of minePublicPhones(fetched.content)) phones.add(ph);
+      await aiExtractInto(fetched.content, targetUrl);
 
       // 从首页正文中自动发现联系页 / 采购入口页链接（适配英语、阿语、德语、西语等企业站）
       for (const m of fetched.content.matchAll(/https?:\/\/[^\s)"'<>]+/gi)) {
@@ -1713,11 +1739,13 @@ export async function deepEnrichFrontierProspect(
         contactUrls.add(`https://${effDomain}/contact-us`);
         contactUrls.add(`https://${effDomain}/contact`);
       }
-      const subPages = await Promise.all([...contactUrls].slice(0, 2).map((u) => opts.deepseekWebTools!.fetchUrl(u).catch(() => null)));
-      for (const page of subPages) {
+      const subUrls = [...contactUrls].slice(0, 2);
+      const subPages = await Promise.all(subUrls.map((u) => opts.deepseekWebTools!.fetchUrl(u).catch(() => null)));
+      for (const [idx, page] of subPages.entries()) {
         if (!page?.content) continue;
         mineSameDomainEmails(page.content, effDomain);
         for (const ph of minePublicPhones(page.content)) phones.add(ph);
+        await aiExtractInto(page.content, subUrls[idx] ?? targetUrl);
         if (websiteExcerptForAi.length < 2400) {
           websiteExcerptForAi = `${websiteExcerptForAi}\n${page.content.slice(0, 800)}`.trim();
         }

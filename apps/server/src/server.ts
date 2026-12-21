@@ -1,6 +1,7 @@
 import { commercialShipments } from '@firefly/domain';
 import { licensedConfigured, licensedFor } from './env.js';
 import { hunterDirectory } from './workflows/commercial-contact.js';
+import { createDeepSeekContactExtractor } from './lib/contact-extractor.js';
 import type { WebsiteSourceFetcherLike } from './routes/sources.js';
 import { CLARIFICATION_WORKFLOW, PROFILE_REMINDER_WORKFLOW } from './workflows/profile-clarification.js';
 /**
@@ -52,6 +53,7 @@ import {
   siteLookup,
   seedAnboDemo,
   type BuyerDnsResolver,
+  type BuyerContactExtractor,
   type DeepSeekWebTools,
   type FallbackNotice,
   type ModelGateway,
@@ -175,6 +177,7 @@ export type BuildServerOptions = {
   enrichmentClient?: EnrichmentClient;
   pauseBetweenSends?: (ms: number) => Promise<void>;
   deepseekWebTools?: DeepSeekWebTools;
+  contactExtractor?: BuyerContactExtractor;
 };
 
 export type BuiltServer = FastifyInstance & {
@@ -513,6 +516,17 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
     ...(options.smtpTransport ? { smtpTransport: options.smtpTransport } : {}),
     ...(options.imapTransport ? { imapTransport: options.imapTransport } : {}),
   };
+  // 模型原生联系方式提取器——与 deepseekWebTools 同密钥同模型，语义理解层（深抓官网时主路径）
+  const contactExtractor =
+    options.contactExtractor ??
+    (env.DEEPSEEK_API_KEY && env.NODE_ENV !== 'test' && env.MODEL_PROVIDER !== 'fake'
+      ? createDeepSeekContactExtractor({
+          apiKey: env.DEEPSEEK_API_KEY,
+          baseUrl: env.DEEPSEEK_BASE_URL ?? 'https://api.deepseek.com/v1',
+          model: env.DEEPSEEK_MODEL ?? 'deepseek-flash',
+          ...(options.fetchFn ? { fetchFn: options.fetchFn } : {}),
+        })
+      : undefined);
   let workflowRunner = options.workflowRunner;
   const autopilotDeps: AutopilotDeps = {
     env,
@@ -521,6 +535,7 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
     uploadStorage: sourceStorage,
     ...(pool ? { pool } : {}),
     websiteReader: websiteSourceFetcher,
+    ...(contactExtractor ? { contactExtractor } : {}),
     ...(deepseekWebTools ? { deepseekWebTools } : {}),
     ...(options.smtpTransport ? { smtpTransport: options.smtpTransport } : {}),
     ...(options.imapTransport ? { imapTransport: options.imapTransport } : {}),
@@ -580,6 +595,7 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
     ...(autopilotDeps.dnsResolver ? { dnsResolver: autopilotDeps.dnsResolver } : {}),
     ...(autopilotDeps.websiteReader ? { websiteReader: autopilotDeps.websiteReader } : {}),
     ...(autopilotDeps.deepseekWebTools ? { deepseekWebTools: autopilotDeps.deepseekWebTools } : {}),
+    ...(autopilotDeps.contactExtractor ? { contactExtractor: autopilotDeps.contactExtractor } : {}),
     ...(autopilotDeps.enrichmentClient ? { enrichmentClient: autopilotDeps.enrichmentClient } : {}),
   };
   const definitions = createWorkflowDefinitions({

@@ -40,6 +40,7 @@ import {
   quoteGap,
   type BuyerDnsResolver,
   type BuyerWebsiteReader,
+  BuyerContactExtractor,
   type DeepSeekWebTools,
   type GlobalDiscoveryPlanInput,
 } from '@firefly/domain';
@@ -103,6 +104,7 @@ export type AiDossierRouteDeps = {
   workflowRunner?: WorkflowRunner;
   chatProvider?: ChatProvider;
   websiteReader?: BuyerWebsiteReader;
+  contactExtractor?: BuyerContactExtractor;
   dnsResolver?: BuyerDnsResolver;
   fetchFn?: typeof fetch;
   enrichmentClient?: EnrichmentClient;
@@ -319,6 +321,7 @@ export async function registerAiDossierRoutes(app: FastifyInstance, deps: AiDoss
     ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
     ...(deps.dnsResolver ? { dnsResolver: deps.dnsResolver } : {}),
     ...(deps.websiteReader ? { websiteReader: deps.websiteReader } : {}),
+    ...(deps.contactExtractor ? { contactExtractor: deps.contactExtractor } : {}),
     ...(deps.enrichmentClient ? { enrichmentClient: deps.enrichmentClient } : {}),
     ...(deps.announce ? { announce: deps.announce } : {}),
   };
@@ -533,6 +536,7 @@ export async function registerAiDossierRoutes(app: FastifyInstance, deps: AiDoss
     ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
     ...(deps.dnsResolver ? { dnsResolver: deps.dnsResolver } : {}),
     ...(deps.websiteReader ? { websiteReader: deps.websiteReader } : {}),
+    ...(deps.contactExtractor ? { contactExtractor: deps.contactExtractor } : {}),
     ...(deps.deepseekWebTools ? { deepseekWebTools: deps.deepseekWebTools } : {}),
     ...(deps.enrichmentClient ? { enrichmentClient: deps.enrichmentClient } : {}),
     ...(deps.announce ? { announce: deps.announce } : {}),

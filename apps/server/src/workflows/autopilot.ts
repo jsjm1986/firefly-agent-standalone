@@ -58,6 +58,7 @@ import {
   probeBuyerAuthoritativeSources,
   type BuyerDnsResolver,
   type BuyerWebsiteReader,
+  type BuyerContactExtractor,
   type DeepSeekWebTools,
   type ModelGateway,
   randomSendIntervalSec,
@@ -184,6 +185,7 @@ export type AutopilotDeps = {
   /** 可选注入：供潜在客户多源权威情报定时/即时保鲜使用。 */
   websiteReader?: BuyerWebsiteReader;
   deepseekWebTools?: DeepSeekWebTools;
+  contactExtractor?: BuyerContactExtractor;
   dnsResolver?: BuyerDnsResolver;
 };
 
@@ -1228,6 +1230,7 @@ async function runAutopilotCycleInner(
             ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
             ...(deps.dnsResolver ? { dnsResolver: deps.dnsResolver } : {}),
             ...(deps.websiteReader ? { websiteReader: deps.websiteReader } : {}),
+            ...(deps.contactExtractor ? { contactExtractor: deps.contactExtractor } : {}),
             ...(deps.enrichmentClient ? { enrichmentClient: deps.enrichmentClient } : {}),
             ...(deps.announce ? { announce: deps.announce } : {}),
           },
@@ -1831,6 +1834,7 @@ async function runAutopilotCycleInner(
                 fetchFn: deps.fetchFn,
                 dnsResolver: deps.dnsResolver,
                 websiteReader: deps.websiteReader,
+                ...(deps.contactExtractor ? { contactExtractor: deps.contactExtractor } : {}),
               });
               const webContact =
                 probe.discoveredContacts.find((c) => c.email && (!c.isRoleAddress || policy.allowRoleEmailFallback)) ??
@@ -1944,6 +1948,7 @@ async function runAutopilotCycleInner(
                 ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
                 ...(deps.dnsResolver ? { dnsResolver: deps.dnsResolver } : {}),
                 ...(deps.websiteReader ? { websiteReader: deps.websiteReader } : {}),
+                ...(deps.contactExtractor ? { contactExtractor: deps.contactExtractor } : {}),
                 ...(deps.enrichmentClient ? { enrichmentClient: deps.enrichmentClient } : {}),
                 ...(deps.announce ? { announce: deps.announce } : {}),
               },
@@ -1995,6 +2000,7 @@ async function runAutopilotCycleInner(
         ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
         ...(deps.dnsResolver ? { dnsResolver: deps.dnsResolver } : {}),
         ...(deps.websiteReader ? { websiteReader: deps.websiteReader } : {}),
+        ...(deps.contactExtractor ? { contactExtractor: deps.contactExtractor } : {}),
         ...(deps.deepseekWebTools ? { deepseekWebTools: deps.deepseekWebTools } : {}),
         ...(deps.enrichmentClient ? { enrichmentClient: deps.enrichmentClient } : {}),
         ...(deps.announce ? { announce: deps.announce } : {}),
@@ -2282,6 +2288,7 @@ async function runAutopilotCycleInner(
         ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
         ...(deps.dnsResolver ? { dnsResolver: deps.dnsResolver } : {}),
         ...(deps.websiteReader ? { websiteReader: deps.websiteReader } : {}),
+        ...(deps.contactExtractor ? { contactExtractor: deps.contactExtractor } : {}),
         ...(deps.enrichmentClient ? { enrichmentClient: deps.enrichmentClient } : {}),
         ...(deps.announce ? { announce: deps.announce } : {}),
       },
@@ -2514,6 +2521,7 @@ async function runAutopilotCycleInner(
               ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
               ...(deps.dnsResolver ? { dnsResolver: deps.dnsResolver } : {}),
               ...(deps.websiteReader ? { websiteReader: deps.websiteReader } : {}),
+              ...(deps.contactExtractor ? { contactExtractor: deps.contactExtractor } : {}),
               ...(deps.enrichmentClient ? { enrichmentClient: deps.enrichmentClient } : {}),
               ...(deps.announce ? { announce: deps.announce } : {}),
             },
