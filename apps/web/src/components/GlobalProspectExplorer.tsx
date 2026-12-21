@@ -6,6 +6,7 @@
  */
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { App, Popconfirm, Select } from 'antd';
+import { useNavigate } from 'react-router-dom';
 import {
   AI_BUYER_ARCHETYPE_CATEGORY_LABELS,
   BUYER_SOURCE_TIER_LABELS,
@@ -84,7 +85,8 @@ export function GlobalProspectExplorer({
   hideOpportunityStrip?: boolean;
   onAddCountryToPortfolio?: (countryCode: string) => Promise<void> | void;
 }) {
-  const { message, modal } = App.useApp();
+  const { message, modal, notification } = App.useApp();
+  const navigate = useNavigate();
 
   const [countryCode, setCountryCode] = useState<string>(() =>
     (defaultCountryCode || portfolioCountries[0]?.code || availableCountries[0]?.code || 'MY').toUpperCase(),
@@ -482,9 +484,22 @@ export function GlobalProspectExplorer({
           },
         },
       );
-      message.success(
-        res.reused ? '相同目标的调查正在进行中——已为你接入，进度见对话线程' : '自主调查已启动——调查员正在规划方向，进度见对话线程',
-      );
+      // 批次 D 价值交付链最后一米：启动即给直达入口——深链 /?thread= 直通调查线程，
+      // 不再让用户自己找「进度见对话线程」说的到底是哪条。
+      const threadUrl = `/?thread=${encodeURIComponent(res.threadId)}&company=${encodeURIComponent(companyId)}`;
+      notification.success({
+        message: res.reused ? '已接入进行中的相同目标调查' : '自主调查已启动',
+        description: res.reused
+          ? '调查员正在按计划推进，进度与取证过程在线程实时可见。'
+          : '调查员正在规划方向——计划、取证、研判全程在线程实时可见。',
+        btn: (
+          <button type="button" className="rg-btn rg-btn-sm rg-btn-primary" onClick={() => navigate(threadUrl)}>
+            查看调查线程
+          </button>
+        ),
+        duration: 8,
+        onClick: () => navigate(threadUrl),
+      });
     } catch (cause) {
       message.error(cause instanceof Error ? cause.message : '启动自主调查失败');
     } finally {
