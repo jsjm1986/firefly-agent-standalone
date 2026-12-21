@@ -914,6 +914,37 @@ describe('market_research 工作流', () => {
     expect(run.completedSteps).toContain('call-model');
   });
 
+  it('批次 C 端到端：薄目录（有产品无用途）→预研直接生成且诚实标注 EXPLORATORY——目录输入能给出方向', async () => {
+    // 方案批次 C 完成标志「目录输入能给出方向，无需逐条审批即可预研」的端到端实证：
+    // 薄目录企业（只有型号列表）——DRAFT 产品事实即可预研，报告产出方向但诚实标注
+    // EXPLORATORY（探索性）+缺失清单，不冒充 READY。
+    const fixture = createWorkflowFixture({}, new FakeModelGateway());
+    const { repository, principal } = fixture;
+    const company = await repository.createCompany(principal, {
+      legalName: '薄目录测试制造有限公司',
+      displayName: '薄目录测试',
+      countryCode: 'CN',
+    });
+    await repository.createProfile(principal, {
+      companyId: company.id,
+      modelProvider: 'fake',
+      modelName: 'fake',
+      modelMode: 'live',
+      profile: { companySummary: { zh: '薄目录画像' } },
+      claims: [
+        { category: 'core_product', claimText: '主营产品为 SY-200 型电动装载机', confidence: 0.9, sensitive: false, product: 'SY-200' },
+      ],
+    } as never);
+    const run = await runWorkflow(fixture, 'market_research', { companyId: company.id });
+    expect(run.status).toBe('completed');
+    // 报告落库且诚实标注探索性——方向给出但缺失明示
+    const analyses = await repository.listMarketAnalyses(principal, company.id);
+    expect(analyses.length).toBeGreaterThan(0);
+    const readiness = (analyses[0]!.scope as { informationReadiness?: { state: string; missing: string[] } }).informationReadiness;
+    expect(readiness?.state).toBe('EXPLORATORY');
+    expect(readiness?.missing).toContain('已确认的应用场景');
+  });
+
   it('批次 C 分层确认：完全无可识别产品或供货能力——仍拒绝并指引补充资料', async () => {
     // 闸口未消失而是分层：连一条产品/能力事实都没有时，预研无意义——诚实拒绝。
     const fixture = createWorkflowFixture();
