@@ -62,8 +62,8 @@ export type AgentRuntimeOptions<C> = {
   cancelDeferredTool?: (thread: Thread, ref: string) => Promise<void>;
   /** system prompt：固定字符串或按线程装配（可异步，可用 buildSystemPrompt 产物）。 */
   systemPrompt: string | ((thread: Thread) => string | Promise<string>);
-  /** 模型调用步数上限，默认 12。 */
-  maxSteps?: number;
+  /** 模型调用步数上限，默认 12。可按线程解析（调查循环等后台长任务需要更大预算）。 */
+  maxSteps?: number | ((thread: Thread) => number | Promise<number>);
   /**
    * transcript 送入模型的最大消息数（不含 system），默认 300（适配 1M 上下文模型）。
    * 超限时从头部截断，但只在回合边界（user 消息处）切，保证工具配对完整。
@@ -116,7 +116,7 @@ export class AgentRuntime<C = unknown> {
   private readonly resolveDeferredTool: AgentRuntimeOptions<C>['resolveDeferredTool'];
   private readonly cancelDeferredTool: AgentRuntimeOptions<C>['cancelDeferredTool'];
   private readonly systemPromptOption: string | ((thread: Thread) => string | Promise<string>);
-  private readonly maxSteps: number;
+  private readonly maxSteps: number | ((thread: Thread) => number | Promise<number>);
   private readonly maxTranscriptMessages: number;
   private readonly compactionTriggerMessages: number;
   private readonly compactionTriggerChars: number;
@@ -677,7 +677,7 @@ export class AgentRuntime<C = unknown> {
       threadId: thread.id,
       status: 'running',
       steps: 0,
-      maxSteps: this.maxSteps,
+      maxSteps: typeof this.maxSteps === 'function' ? await this.maxSteps(thread) : this.maxSteps,
       startedAt: now,
       updatedAt: now,
     };

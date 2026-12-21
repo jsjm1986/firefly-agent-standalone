@@ -166,7 +166,7 @@ type ToolResult = {
 // - checkpoint：每个事件 append-only 落库，崩溃后 run 可从最后状态恢复或标记失败可重试
 // - 审批：工具 riskLevel != read 且 approval=always 时，run 挂起为 waiting_approval，
 //   发出 approval.request；decision 到达后 resume。reject 时把拒绝理由反馈给模型。
-// - 模型循环：messages → provider.chat(tools) → tool calls 逐个执行 → 回灌结果 → 直到模型输出终稿文本或达到 maxSteps（默认 20，可用 AGENT_MAX_STEPS 调整）
+// - 模型循环：messages → provider.chat(tools) → tool calls 逐个执行 → 回灌结果 → 直到模型输出终稿文本或达到 maxSteps（按线程异步解析：常规对话默认 20/AGENT_MAX_STEPS，调查运行 50/AGENT_INVESTIGATION_MAX_STEPS）
 // - 上下文装配：system prompt + 工作区摘要 + 相关业务上下文 + transcript（默认保留 300 条消息；超过 AGENT_COMPACTION_TRIGGER_* 后压缩前情，保留最近完整回合）
 // - 运行护栏：启动/定时巡检恢复孤儿 running；失效 waiting_approval 自动收尾；同一工具连续失败达到阈值后熔断重复重试；接近最后一步时提示模型收口
 ```
@@ -593,3 +593,12 @@ AI-first 扩展不另建跨租户共享表：`COMPANY_AI_PROFILE`、`MARKET_AI_P
 进程级 FIREFLY_OUTBOUND_MODE=simulate 对全部租户、即时与定时任务生效。生产进程缺省或配置异常时保持模拟，只有显式 live 才允许进入原有发送校验。assertOutboundAllowed 在 SMTP、Zoho、WhatsApp、社媒发布和通知 Webhook 提交前拦截，运维配置优先于托管授权。模型调用、公开检索和内部草稿仍可用。
 
 沟通中心状态返回 mailbox.simulation。模拟发送时请求必须声明 simulateOnly，服务端模式与客户端不一致时中止。核对联系人、停联、急停和附件后返回 simulated=true、sent=false，不创建外发占位或真实送达证据。用户如需保留正文可单独保存草稿。
+
+### 2026-12-21 Harness 后台调查循环（阶段 1.2）
+
+- 调查运行 = 后台持久化 harness 运行：`startInvestigationLoop` 建线程（kind=topic/category=market）→ 建 INVESTIGATION 工作区记录（**键=线程 id**）→ postMessage 发初始指令（run 即发即走，不占用户对话）。
+- systemPrompt 按线程装配：命中 INVESTIGATION 记录即切换**调查员人格**（计划-执行-评估-调整-终止循环纪律+证据铁律+反模式+步数预算意识），并注入企业工作级事实摘要作内部理解；常规对话人格不受影响。maxSteps 同机制按线程解析。
+- 循环本体不由编排代码驱动——agent 在调查员 system prompt 纪律下自主进行；steer 经既有 postMessage 语义现成（用户在调查线程插话即回合边界入列）。
+- 十三调查工具（`tools/investigate.ts`）：plan/web_search/fetch_page/deepdive/supply_chain/procurement/qualify/register_candidate/register_source/note_gap/sufficiency/assume/start。商业判断全归 agent，**机械约束全归后端**：候选登记强制逐字锚定（§evidence-anchor 复用，引文须为已抓取材料逐字切片≥8 字符）+登记前必经研判闸+信息源永久不入候选池；AI 衍生情报（供应链/深读）只是线索，登记时仍须一手原文锚定。
+- INVESTIGATION 记录即调查事实源：假设集（含死因）/方向/候选/来源/缺口/充分性收尾全量留痕，counters 支撑进度可视与后续审计。
+- `investigate_start` 为主对话 agent 入口：装配态（server 注入启动器）开后台循环，退化态（测试夹具无启动器）仅建档。

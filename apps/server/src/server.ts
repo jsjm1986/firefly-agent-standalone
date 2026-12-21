@@ -143,6 +143,9 @@ import {
   type AutopilotDeps,
 } from './workflows/autopilot.js';
 import type { DiscoveryFrontierDeps } from './workflows/discovery-frontier.js';
+import { buildInvestigationSystemPrompt, loadInvestigationForThread, startInvestigationLoop } from './workflows/investigation-launch.js';
+import { loadBusinessClaims } from './db/profile-facts.js';
+import { isProductFact, isUseFact } from './workflows/profile-readiness.js';
 
 export type BuildServerOptions = {
   env: ServerEnv;
@@ -720,12 +723,41 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
     ...(invocation ? { invocation } : {}),
     modelGateway,
     ...(deepseekWebTools ? { deepseekWebTools } : {}),
+    // 调查循环启动器：闭包引用运行时装配的 runtime——工具执行晚于装配完成，TDZ 安全。
+    startInvestigationLoop: async (input) => {
+      const principal = await resolveThreadPrincipal(thread);
+      if (!thread.companyId) throw new Error('调查须在企业作用域内执行');
+      return startInvestigationLoop({ repository, runtime }, principal, thread.companyId, input);
+    },
   });
   const systemPrompt = async (thread: Thread): Promise<string> => {
     const principal = await resolveThreadPrincipal(thread);
     const companyId = thread.companyId ?? (await soleWorkspaceCompany(repository, principal))?.id;
     if (!companyId)
       return buildSystemPrompt({ extra: '本方企业尚未确定。空工作区可建立企业资料，多企业工作区按用户指定的本方企业开展业务。' });
+    // 调查运行分支：INVESTIGATION 记录以 thread.id 为键——命中即切换调查员人格（1.2）。
+    const investigation = await loadInvestigationForThread(repository, principal, companyId, thread.id).catch(() => null);
+    if (investigation) {
+      const [company, claims] = await Promise.all([
+        repository.getCompany(principal, companyId).catch(() => null),
+        loadBusinessClaims(repository, principal, companyId, undefined, 'working').catch(() => []),
+      ]);
+      const digest = claims
+        .filter((c) => isProductFact(c) || isUseFact(c))
+        .slice(0, 10)
+        .map((c) => `· ${c.claimText.replace(/[\r\n]+/g, ' ').slice(0, 110)}`)
+        .join('\n');
+      const scopeBits = [investigation.scope.countryCode, investigation.scope.productName, investigation.scope.industryLabel]
+        .filter(Boolean)
+        .join(' · ');
+      return buildInvestigationSystemPrompt({
+        companyName: company?.legalName ?? company?.displayName ?? '本方企业',
+        goal: investigation.goal,
+        investigationKey: thread.id,
+        statusLine: `范围：${scopeBits || '不限'}。当前状态：${investigation.status}。已登记候选 ${investigation.counters.candidatesRegistered} / 来源 ${investigation.counters.sourcesRegistered} / 缺口 ${investigation.gaps.length}。`,
+        ...(digest ? { enterpriseContext: digest } : {}),
+      });
+    }
     const [
       brief,
       autopilotPolicy,
@@ -868,7 +900,23 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
   const runtime = new AgentRuntime<ServerToolContext>({
     store: harnessStore,
     provider: withBuyerFileRead(chatProvider),
-    maxSteps: env.AGENT_MAX_STEPS,
+    maxSteps: async (thread: Thread) => {
+      // 调查运行：步数预算放大（1.4 精细化前的基础配额）；常规对话维持原上限。
+      // 契约：预算探测永不抛错——run 创建前执行，发起人禁用/移除等异常须留待运行内部失败
+      // （systemPrompt/toolContext 解析携带中文原因），不得在 postMessage 阶段截断。
+      try {
+        if (thread.companyId) {
+          const principal = await resolveThreadPrincipal(thread).catch(() => null);
+          if (principal) {
+            const inv = await loadInvestigationForThread(repository, principal, thread.companyId, thread.id).catch(() => null);
+            if (inv) return env.AGENT_INVESTIGATION_MAX_STEPS;
+          }
+        }
+      } catch {
+        // 探测失败退化默认预算——见上契约。
+      }
+      return env.AGENT_MAX_STEPS;
+    },
     maxTranscriptMessages: env.AGENT_MAX_TRANSCRIPT_MESSAGES,
     compactionTriggerMessages: env.AGENT_COMPACTION_TRIGGER_MESSAGES,
     compactionTriggerChars: env.AGENT_COMPACTION_TRIGGER_CHARS,
@@ -1027,6 +1075,7 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
       },
       context: {
         maxSteps: env.AGENT_MAX_STEPS,
+        investigationMaxSteps: env.AGENT_INVESTIGATION_MAX_STEPS,
         maxTranscriptMessages: env.AGENT_MAX_TRANSCRIPT_MESSAGES,
         compactionTriggerMessages: env.AGENT_COMPACTION_TRIGGER_MESSAGES,
         compactionTriggerChars: env.AGENT_COMPACTION_TRIGGER_CHARS,

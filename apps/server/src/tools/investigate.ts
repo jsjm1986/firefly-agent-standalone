@@ -342,6 +342,27 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
         const args = input as { goal: string; countryCode?: string; productName?: string; industryLabel?: string };
         const companyId = ctx.companyId;
         if (!companyId) throw new Error('调查须在企业作用域内执行');
+        // 装配态（有循环启动器）：开启后台 harness 调查循环——agent 自主计划-执行-评估-收尾。
+        if (ctx.startInvestigationLoop) {
+          const launched = await ctx.startInvestigationLoop({
+            goal: args.goal,
+            ...(args.countryCode ? { countryCode: args.countryCode.toUpperCase() } : {}),
+            ...(args.productName ? { productName: args.productName } : {}),
+            ...(args.industryLabel ? { industryLabel: args.industryLabel } : {}),
+          });
+          return {
+            output: {
+              launched: true,
+              investigationKey: launched.investigationKey,
+              threadId: launched.threadId,
+              runId: launched.runId,
+              goal: args.goal,
+              honest: '调查循环已在后台启动——将自主计划、逐方向调查、登记候选与来源。用户可随时在调查线程插话（steer）调整方向。',
+            },
+            summary: `调查循环已启动：${args.goal.slice(0, 30)}`,
+          };
+        }
+        // 退化态（无启动器）：仅建档——调查由当前 agent 在同一对话内手动执行。
         const inv = await createInvestigation(ctx.repository, ctx.principal, companyId, {
           goal: args.goal,
           scope: {
@@ -352,12 +373,13 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
         });
         return {
           output: {
+            launched: false,
             investigationKey: inv.investigationKey,
             frontierKey: inv.data.frontierKey,
             goal: args.goal,
             next: '用 investigate_plan 声明假设与方向，然后按方向 investigate_web_search/procurement 开展调查',
           },
-          summary: `调查已开启：${args.goal.slice(0, 30)}（${inv.investigationKey}）`,
+          summary: `调查已建档：${args.goal.slice(0, 30)}（${inv.investigationKey}）`,
         };
       },
     },

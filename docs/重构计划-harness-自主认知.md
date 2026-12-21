@@ -349,6 +349,18 @@ skills/
 
 **1.1 残留**：①deepdive 系路径猜测式系统阅读（root+常规路径探测），非链接跟随的真 sitemap 阅读——websiteReader 深挖链整合归 1.2；②procurement 生产态为懒加载裸阅读器，未含 licensed/商业数据层——阅读器装配统一归 1.2；③调查计量维度（4.7 预算刹车）归 1.4；④frontier seenDomains 不随调查登记更新（旧管道去重簿记缺口——绞杀期共存残留）；⑤qualify 维度输出 zod 严格化 polish。
 
+**1.2 调查循环已上线**（2026-02-21，端到端 3 测试全绿一次通过）：
+1. **启动器**（`workflows/investigation-launch.ts`）：startInvestigationLoop 建线程（topic/market）→INVESTIGATION 记录**键=线程 id**→postMessage 即发即走。systemPrompt/maxSteps 双解析器按 thread.id 单点查记录 O(1) 命中即切换——零扫描零索引。
+2. **调查员人格**（认知核心）：循环方式五步（计划-执行-评估-调整-终止）+证据铁律五条+反模式五条+步数预算意识；企业工作级事实摘要注入作内部理解；行业知识零硬编码（泛化红线守住）。
+3. **步数预算按线程解析**（runtime 级改造）：`maxSteps` 构造选项支持异步解析器，run 创建时快照固化；调查 50（AGENT_INVESTIGATION_MAX_STEPS，8-200）vs 常规 20。**接线事故复盘**：python 批量替换误中 `/api/v1/health` 健康回显对象（静态值位被塞入函数）——typecheck 逮到（any 类型连锁）+人工核查双重发现，已修复；教训：大文件批量替换后必须 grep 命中数验证。
+4. **端到端实证**（`investigation-loop.test.ts` 3/3）：剧本化 provider 驱动全循环（plan→search→fetch→qualify→register→gap→sufficiency→收尾）——COMPLETED 状态/计数器/候选入池（WEBSITE_DEEP_AI+82 分+逐字锚）/调查员人格装配（证据铁律在 system prompt）/步数按线程解析全验证；**锚定纪律循环内强制**（编造引文登记被拒+错误回灌 transcript）；常规线程对照维持 20 步。
+5. **investigate_start 升级**：装配态开后台循环（用户可 steer），退化态仅建档。
+6. **steer/进度可视**：harness 原生——调查线程即普通线程，插话回合边界入列，时间线实时渲染工具活动。UI 组件零新增（冻结红线守住）。
+
+**1.2 修复事件**（全量回归逮到）：`maxSteps` 解析器初版在 run 创建前穿透 `resolveThreadPrincipal` 异常——发起人禁用/移除时 POST 直接 403/404，破坏「消息照收、run 内部带中文原因失败」契约（threads.test.ts 2 红实证）。修复：预算探测全程防御性降级（契约注释在位），15/15 转绿。**架构教训：run 创建前执行的解析器（maxSteps）与运行内执行的解析器（systemPrompt/toolContext）异常语义相反——前者永不抛错，后者抛错即设计内失败路径。**
+
+**1.2 残留**：①蜀宇德国回放实证（验收标准核心）待 DeepSeek 充值——机制已端到端验证但真实 AI 行为未测；②deepdive 链接跟随阅读/procurement 装配统一两残留顺延 1.3；③调查运行完成的用户通知机制未建（现仅线程终稿可见）——试点反馈驱动。
+
 **试点决策点**：0.2/0.3/0.4 落地前不建议入户——现行流程入户是在业主面前演示已知破损。落地后入户流程改写：业主面对的是合作模式选择题+抽查式证据确认，不是 67 项流水线。任务包生成器须同步重写。
 
 ### 阶段 1 —— Harness 自主调查核心（与试点并行）

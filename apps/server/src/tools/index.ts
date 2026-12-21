@@ -228,6 +228,13 @@ export type ServerToolContext = {
   publicProcurement?: {
     inspect?(input: { countryCode: string; product: string; cpvCode?: string; procurementKeyword?: string }): Promise<ProcurementLookup>;
   };
+  /** 调查循环启动器（server 装配运行时注入；缺省时 investigate_start 退化为仅建档）。 */
+  startInvestigationLoop?: (input: {
+    goal: string;
+    countryCode?: string;
+    productName?: string;
+    industryLabel?: string;
+  }) => Promise<{ threadId: string; investigationKey: string; runId: string }>;
 };
 
 const id = z.string().min(1);

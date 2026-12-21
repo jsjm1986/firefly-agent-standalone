@@ -83,6 +83,8 @@ const envSchema = z
       .default(25 * 1024 * 1024),
     /** 对话上下文与压缩参数（适配 1M 上下文模型，支持通过 .env 随时微调） */
     AGENT_MAX_STEPS: z.coerce.number().int().min(4).max(60).default(20),
+    /** 调查运行（后台 harness 循环）的模型步数预算——1.4 精细化前的基础配额。 */
+    AGENT_INVESTIGATION_MAX_STEPS: z.coerce.number().int().min(8).max(200).default(50),
     AGENT_MAX_TRANSCRIPT_MESSAGES: z.coerce.number().int().min(40).max(2000).default(300),
     AGENT_COMPACTION_TRIGGER_MESSAGES: z.coerce.number().int().min(16).max(1000).default(140),
     AGENT_COMPACTION_TRIGGER_CHARS: z.coerce.number().int().min(8_000).max(2_000_000).default(160_000),
@@ -162,6 +164,7 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
     'PUBLIC_APP_URL',
     'MAX_UPLOAD_BYTES',
     'AGENT_MAX_STEPS',
+    'AGENT_INVESTIGATION_MAX_STEPS',
     'AGENT_MAX_TRANSCRIPT_MESSAGES',
     'AGENT_COMPACTION_TRIGGER_MESSAGES',
     'AGENT_COMPACTION_TRIGGER_CHARS',
@@ -223,6 +226,7 @@ export function testEnv(overrides: Partial<ServerEnv> = {}): ServerEnv {
     PUBLIC_APP_URL: undefined,
     MAX_UPLOAD_BYTES: 25 * 1024 * 1024,
     AGENT_MAX_STEPS: 20,
+    AGENT_INVESTIGATION_MAX_STEPS: 50,
     AGENT_MAX_TRANSCRIPT_MESSAGES: 300,
     AGENT_COMPACTION_TRIGGER_MESSAGES: 140,
     AGENT_COMPACTION_TRIGGER_CHARS: 160_000,
