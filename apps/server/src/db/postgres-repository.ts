@@ -2182,6 +2182,25 @@ export class PostgresRepository implements Repository {
     });
   }
 
+  async listCompanyPendingReviewDrafts(
+    principal: Principal,
+    companyId: string,
+  ): Promise<{ outreach: OutreachDraft[]; reply: ReplyDraft[] }> {
+    return this.tenantTx(principal.tenantId, async (client) => {
+      const [outreach, reply] = await Promise.all([
+        client.query("SELECT * FROM outreach_drafts WHERE tenant_id=$1 AND company_id=$2 AND status='DRAFT' ORDER BY created_at DESC", [
+          principal.tenantId,
+          companyId,
+        ]),
+        client.query(
+          "SELECT * FROM conversation_reply_drafts WHERE tenant_id=$1 AND company_id=$2 AND status='DRAFT' ORDER BY created_at DESC",
+          [principal.tenantId, companyId],
+        ),
+      ]);
+      return { outreach: outreach.rows.map(mapOutreachDraft), reply: reply.rows.map(mapReplyDraft) };
+    });
+  }
+
   /** 偏差修复：executionMode patch 与内存实现对齐（旧 SQL 丢弃该字段）。 */
   async transitionOutreachDraft(
     principal: Principal,

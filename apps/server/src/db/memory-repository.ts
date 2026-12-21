@@ -1320,6 +1320,19 @@ export class MemoryRepository implements Repository {
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
+  async listCompanyPendingReviewDrafts(
+    principal: Principal,
+    companyId: string,
+  ): Promise<{ outreach: OutreachDraft[]; reply: ReplyDraft[] }> {
+    const outreach = [...this.outreachDrafts.values()].filter(
+      (item) => item.tenantId === principal.tenantId && item.companyId === companyId && item.status === 'DRAFT',
+    );
+    const reply = [...this.replyDrafts.values()].filter(
+      (item) => item.tenantId === principal.tenantId && item.companyId === companyId && item.status === 'DRAFT',
+    );
+    return { outreach, reply };
+  }
+
   async transitionOutreachDraft(
     principal: Principal,
     draftId: string,

@@ -1591,6 +1591,9 @@ export interface Repository {
   openDrafts(principal: Principal, companyId: string): Promise<{ id: string; customerId: string; status: string; kind: string }[]>;
 
   listOutreachDrafts(principal: Principal, customerId: string): Promise<OutreachDraft[]>;
+  /** 公司级待复核草稿（对话/批量路径生成但未进托管审批队列的 DRAFT）——
+   *  拍板指示器完整性依赖：裸草稿不进 approvals 表即在审批面泄漏。 */
+  listCompanyPendingReviewDrafts(principal: Principal, companyId: string): Promise<{ outreach: OutreachDraft[]; reply: ReplyDraft[] }>;
   transitionOutreachDraft(
     principal: Principal,
     draftId: string,

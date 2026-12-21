@@ -3081,6 +3081,72 @@ export async function getAutopilotDashboard(repo: Repository, p: Principal, comp
     }),
   );
 
+  // 对话/批量路径裸草稿并入审批面（拍板计数漏报修复）：未经托管审批队列的 DRAFT 草稿
+  // 此前在计数与列表双端泄漏——审批面是「等待你决定的事」的统一口径，凡待复核皆应可见。
+  // 合成为同形 pseudo 审批项而非独立数组：前端渲染与深链（inbox 草稿上下文）天然适配零改动。
+  // 覆盖判定须含全部审批行（含已拒/已执行）——已被否决的草稿不得借道合成项复活。
+  const coveredDraftIds = new Set(approvals.map((item) => item.draftId));
+  const naked = await repo.listCompanyPendingReviewDrafts(p, companyId).catch(() => null);
+  const nakedItems: AutopilotApprovalItem[] = [];
+  if (naked) {
+    const customerCache = new Map<string, { legalName: string; countryCode: string }>();
+    const customerOf = async (customerId: string) => {
+      const cached = customerCache.get(customerId);
+      if (cached) return cached;
+      const customer = await repo.getCustomer(p, customerId).catch(() => null);
+      const shaped = { legalName: customer?.legalName ?? '未知客户', countryCode: customer?.countryCode ?? '' };
+      customerCache.set(customerId, shaped);
+      return shaped;
+    };
+    for (const d of naked.outreach) {
+      if (coveredDraftIds.has(d.id)) continue;
+      const customer = await customerOf(d.customerId);
+      nakedItems.push({
+        id: `conv-draft-${d.id}`,
+        companyId,
+        kind: 'OUTREACH_FIRST',
+        riskTier: 'L2_BATCH',
+        status: 'PENDING',
+        customerId: d.customerId,
+        customerName: customer.legalName,
+        countryCode: customer.countryCode,
+        channelId: d.channelId,
+        toEmail: '',
+        draftId: d.id,
+        draftKind: 'outreach',
+        subject: d.subject ?? '首次触达草稿',
+        previewText: d.chineseText.slice(0, 120),
+        chineseSummary: d.chineseText.slice(0, 120),
+        createdAt: d.createdAt,
+        revision: d.version ?? 0,
+      });
+    }
+    for (const d of naked.reply) {
+      if (coveredDraftIds.has(d.id)) continue;
+      const customer = await customerOf(d.customerId);
+      nakedItems.push({
+        id: `conv-draft-${d.id}`,
+        companyId,
+        kind: 'ROUTINE_REPLY',
+        riskTier: 'L2_BATCH',
+        status: 'PENDING',
+        customerId: d.customerId,
+        customerName: customer.legalName,
+        countryCode: customer.countryCode,
+        channelId: d.channelId,
+        toEmail: '',
+        draftId: d.id,
+        draftKind: 'reply',
+        subject: d.subject ?? '会话回复草稿',
+        previewText: d.chineseText.slice(0, 120),
+        chineseSummary: d.chineseText.slice(0, 120),
+        createdAt: d.createdAt ?? new Date().toISOString(),
+        revision: d.version ?? 0,
+      });
+    }
+  }
+  const mergedPending = [...enrichedPending, ...nakedItems];
+
   return {
     companyId,
     policy,
@@ -3096,7 +3162,7 @@ export async function getAutopilotDashboard(repo: Repository, p: Principal, comp
     bounceRatePct,
     circuitOpen,
     circuitReason,
-    pendingApprovals: enrichedPending,
+    pendingApprovals: mergedPending,
     recentHandled: approvals.filter((a) => a.status !== 'PENDING').slice(0, 20),
     sequences: {
       active: sequences.filter((s) => s.status === 'ACTIVE').length,
