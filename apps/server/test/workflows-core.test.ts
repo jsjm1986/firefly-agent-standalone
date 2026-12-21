@@ -359,6 +359,37 @@ describe('profile_analysis 工作流', () => {
     expect(latest?.version).toBe(2);
   });
 
+  it('批次 C 差异标注：重复摄入输出变化摘要——继承/新增分别计数（方案 5.2 明确标注变化）', async () => {
+    const fixture = createWorkflowFixture();
+    const company = await fixture.repository.createCompany(fixture.principal, {
+      legalName: '差异测试制造有限公司',
+      displayName: '差异测试',
+      countryCode: 'CN',
+    } as never);
+    await seedParsedSource(fixture, company.id);
+    const first = await runWorkflow(fixture, 'profile_analysis', { companyId: company.id });
+    expect(first.status).toBe('completed');
+    // 首轮全部新增
+    const firstDiff = (first.output as { diff?: { added: number; inherited: number } }).diff;
+    expect(firstDiff).toBeTruthy();
+    expect(firstDiff!.added).toBeGreaterThan(0);
+    expect(firstDiff!.inherited).toBe(0);
+    // 用户批准部分事实后重复上传（相同资料）——方案验收「重复上传不重审」：
+    // 已批准事实的人工决定继承在案，差异摘要明确标注批准保留了多少
+    const firstClaims = (first.output as { claims: Array<{ id: string }> }).claims;
+    for (const claim of firstClaims.slice(0, 2)) await fixture.repository.decideClaim(fixture.principal, claim.id, 'APPROVED');
+    const second = await runWorkflow(fixture, 'profile_analysis', { companyId: company.id });
+    expect(second.status).toBe('completed');
+    const secondDiff = (second.output as { diff?: { added: number; inherited: number } }).diff;
+    expect(secondDiff).toBeTruthy();
+    expect(secondDiff!.inherited).toBeGreaterThan(0);
+    // 继承的事实保持 APPROVED——不重审
+    const secondClaims = (second.output as { claims: Array<{ inheritedFrom?: string; status: string }> }).claims;
+    const inheritedRows = secondClaims.filter((claim) => claim.inheritedFrom);
+    expect(inheritedRows.length).toBeGreaterThan(0);
+    expect(inheritedRows.some((claim) => claim.status === 'APPROVED')).toBe(true);
+  });
+
   it('企业不存在 → 404 中文错误，不进模型步骤', async () => {
     const fixture = createWorkflowFixture();
     const run = await runWorkflow(fixture, 'profile_analysis', { companyId: randomUUID() });
@@ -873,12 +904,36 @@ describe('market_research 工作流', () => {
     expect(run.error).toContain('请先生成企业画像，再进行全球市场研究');
   });
 
-  it('无已批准事实主张 → APPROVED_CLAIM_REQUIRED，不进模型步骤', async () => {
+  it('批次 C 分层确认：DRAFT 状态但有可识别产品——市场预研可直接生成（无需逐条审批）', async () => {
+    // 方案 5.1：理解及市场预研只需「有可识别的产品、服务或供货能力」——
+    // 强制逐条批准才能预研系首次使用负担的结构性根源，分层确认后 DRAFT 事实即可支撑内部研究。
     const fixture = createWorkflowFixture();
     const { company } = await seedCompanyWithProfile(fixture, { approveClaims: false });
     const run = await runWorkflow(fixture, 'market_research', { companyId: company.id });
+    expect(run.status).toBe('completed');
+    expect(run.completedSteps).toContain('call-model');
+  });
+
+  it('批次 C 分层确认：完全无可识别产品或供货能力——仍拒绝并指引补充资料', async () => {
+    // 闸口未消失而是分层：连一条产品/能力事实都没有时，预研无意义——诚实拒绝。
+    const fixture = createWorkflowFixture();
+    const { repository, principal } = fixture;
+    const company = await repository.createCompany(principal, {
+      legalName: '空壳测试有限公司',
+      displayName: '空壳测试',
+      countryCode: 'CN',
+    });
+    await repository.createProfile(principal, {
+      companyId: company.id,
+      modelProvider: 'fake',
+      modelName: 'fake',
+      modelMode: 'live',
+      profile: { companySummary: { zh: '空画像' } },
+      claims: [],
+    } as never);
+    const run = await runWorkflow(fixture, 'market_research', { companyId: company.id });
     expect(run.status).toBe('failed');
-    expect(run.error).toContain('至少需要一条已批准的企业事实主张，才能生成全球市场分析');
+    expect(run.error).toMatch(/可识别|产品|供货能力/);
     expect(run.completedSteps).not.toContain('call-model');
   });
 });

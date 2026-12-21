@@ -801,9 +801,16 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
               return materials.startClarification!(p, { companyId: input.companyId, threadId, profileId: persisted.profile.id });
             })
           : undefined;
+      // 批次 C 差异标注（方案 5.2）：重复摄入明确标注变化——继承在案（不重审）与新增分别计数，
+      // 用户可见「这次变了什么」而非面对全量列表无从分辨。
+      const diff = {
+        added: persisted.claims.filter((claim) => !(claim as { inheritedFrom?: string }).inheritedFrom).length,
+        inherited: persisted.claims.filter((claim) => Boolean((claim as { inheritedFrom?: string }).inheritedFrom)).length,
+      };
       return {
         profile: persisted.profile,
         claims: persisted.claims,
+        diff,
         warnings: loaded.warnings ?? [],
         ...(clarificationRunId ? { clarificationRunId } : {}),
       };
@@ -958,8 +965,31 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
         };
       } else {
         await ctx.step('check-approved-claims', async () => {
-          if (!loaded.claims.some((claim) => claim.status === 'APPROVED')) {
-            throw new AppError(409, 'APPROVED_CLAIM_REQUIRED', '至少需要一条已批准的企业事实主张，才能生成全球市场分析');
+          // 批次 C 分层确认（方案 5.1）：理解及市场预研属内部研究——「有可识别的产品、服务或
+          // 供货能力」即可开始，不得要求逐条批准（强制批准系首次使用负担的结构性根源）。
+          // loaded.claims 系 working 口径（DRAFT 可消费，信任倒置）。对外承诺级闸口
+          // （触达/回复/报价）仍严格 APPROVED——分层而非放松。
+          // 「可识别」判定复用就绪口径的 hasProduct（产品事实存在性）——working 口径下 DRAFT 即计入；
+          // 兜底类别扫描覆盖服务能力形态（软件/服务类企业无 traditional 产品系列）。
+          const CAPABILITY_CATEGORIES = new Set([
+            'core_product',
+            'product',
+            '主营产品',
+            '核心产品',
+            'capability',
+            'service',
+            'factory_scale',
+            '生产能力',
+          ]);
+          const hasIdentifiableProduct =
+            loaded.readiness.hasProduct ||
+            loaded.claims.some((claim) => CAPABILITY_CATEGORIES.has(String(claim.category ?? '').toLowerCase()));
+          if (!hasIdentifiableProduct) {
+            throw new AppError(
+              409,
+              'CAPABILITY_REQUIRED',
+              '尚无该企业的可识别产品或供货能力——请先上传产品资料，即可开始市场预研（无需逐条批准事实）',
+            );
           }
         });
         generated = await ctx.step('call-model', async () => {
