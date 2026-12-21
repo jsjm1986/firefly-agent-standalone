@@ -28,7 +28,7 @@ import {
   type ProcurementReader,
 } from './procurement-evidence.js';
 import { defineProfileClarification, defineProfileGapReminder } from './profile-clarification.js';
-import { profileProducts, profileReadiness } from './profile-readiness.js';
+import { profileProducts, profileReadiness, seriesFamilyOf } from './profile-readiness.js';
 import { isTautologicalUseFact } from './use-fact-quality.js';
 import { getPriceCatalog } from './autopilot.js';
 import { PRODUCT_AI_SPEC_KIND } from './product-ai-spec.js';
@@ -596,9 +596,13 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
         if (!company) throw new AppError(404, 'COMPANY_NOT_FOUND', '企业不存在');
         const fetcher = deps.websiteSourceFetcher;
         const facts = await loadBusinessClaims(repository, p, input.companyId, undefined, 'working');
+        const latestProfile = await repository
+          .getLatestProfile(p, input.companyId)
+          .then((v) => v ?? undefined)
+          .catch(() => undefined);
         const products = profileProducts(facts);
         const incomplete = products.filter((product) => {
-          const readiness = profileReadiness(facts, product);
+          const readiness = profileReadiness(facts, product, seriesFamilyOf(latestProfile, product));
           return !readiness.hasProduct || !readiness.hasUse || !readiness.hasScopedCertificate;
         });
         const warnings: string[] = [];
@@ -894,7 +898,7 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
           throw new AppError(409, 'MARKET_PRODUCT_REQUIRED', '已确认多条产品线，请选择本次要研究的产品', { products });
         }
         const claims = applicableClaims(allClaims, product || undefined);
-        const readiness = profileReadiness(claims, product);
+        const readiness = profileReadiness(claims, product, seriesFamilyOf(profile, product));
         const conditional = !readiness.hasProduct || !readiness.hasUse;
         return { company, profile: businessProfile(profile, claims), claims, scope, anbo, useArchive, conditional, readiness };
       });
