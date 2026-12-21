@@ -376,6 +376,44 @@ export async function listCompanyDiscoveryFrontiers(repo: Repository, p: Princip
 }
 
 /** 执行一轮「AI 需求推演 + 非重复切片勘探 + AI 批量研判去噪」，增量入池并持久化。 */
+/** F2 轻量自动深抓候选挑选（纯函数，测试锁定）：
+ * 每轮勘探后对新入库的高分候选自动补全联系方式——不依赖托管开关。
+ * 纪律：只碰 NEW 且从未深抓过的；必须有可抓的官网入口；分数门槛+每轮限额控成本。 */
+export function pickAutoEnrichCandidates(prospects: ProspectPoolItem[], opts?: { minScore?: number; cap?: number }): ProspectPoolItem[] {
+  const minScore = opts?.minScore ?? 80;
+  const cap = opts?.cap ?? 3;
+  return prospects
+    .filter(
+      (item) => item.status === 'NEW' && !item.enrichedAt && (item.matchScore ?? 0) >= minScore && Boolean(item.domain || item.websiteUrl),
+    )
+    .sort((a, b) => (b.matchScore ?? 0) - (a.matchScore ?? 0))
+    .slice(0, cap);
+}
+
+const inflightAutoEnrichKeys = new Set<string>();
+
+/** 轮后异步自动深抓：串行执行、单企业失败不影响后续、frontier 级并发去重。 */
+function scheduleAutoEnrichAfterRound(
+  deps: DiscoveryFrontierDeps,
+  p: Principal,
+  companyId: string,
+  frontierKey: string,
+  candidates: ProspectPoolItem[],
+): void {
+  if (deps.env?.NODE_ENV === 'test' && !deps.dnsResolver) return;
+  if (!candidates.length) return;
+  const key = `auto-enrich:${companyId}:${frontierKey}`;
+  if (inflightAutoEnrichKeys.has(key)) return;
+  inflightAutoEnrichKeys.add(key);
+  void (async () => {
+    for (const cand of candidates) {
+      await enrichFrontierPoolProspect(deps, p, companyId, frontierKey, cand.id).catch(() => undefined);
+    }
+  })().finally(() => {
+    inflightAutoEnrichKeys.delete(key);
+  });
+}
+
 export async function runMarketFrontierExploreRound(
   deps: DiscoveryFrontierDeps,
   p: Principal,
@@ -481,6 +519,9 @@ export async function runMarketFrontierExploreRound(
   const mergedProspects = [...result.newProspects, ...prospects];
   await saveFrontierAndPool(deps.repository, p, companyId, finalFrontier, mergedProspects);
 
+  // F2 轮后轻量自动深抓：高分新候选联系方式自动补全（限额 3/轮，异步串行不阻塞勘探响应）
+  scheduleAutoEnrichAfterRound(deps, p, companyId, finalFrontier.frontierKey, pickAutoEnrichCandidates(result.newProspects));
+
   return {
     frontier: finalFrontier,
     prospects: mergedProspects,
@@ -489,6 +530,37 @@ export async function runMarketFrontierExploreRound(
     executedSlices: result.executedSlices,
     roundLog: finalRoundLog,
   };
+}
+
+/** 深抓装配器（单一事实源）：enrich 手动路径 / promote 入池自动路径 / 轮后高分自动路径共用同一套 Stage-2 深抓逻辑。 */
+async function runStage2DeepEnrich(
+  deps: DiscoveryFrontierDeps,
+  p: Principal,
+  companyId: string,
+  frontier: MarketDiscoveryFrontier,
+  prospect: ProspectPoolItem,
+): Promise<ProspectPoolItem> {
+  const dossier = deps.chatProvider
+    ? await assembleCompanyDiscoveryDossier(deps.repository, p, companyId, {
+        countryCode: frontier.countryCode,
+        productName: frontier.productName,
+        offeringMode: frontier.offeringMode,
+        industryLabel: frontier.industryLabel,
+      }).catch(() => null)
+    : null;
+
+  return deepEnrichFrontierProspect(prospect, {
+    productName: frontier.productName,
+    ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
+    ...(deps.dnsResolver ? { dnsResolver: deps.dnsResolver } : {}),
+    ...(deps.websiteReader ? { websiteReader: deps.websiteReader } : {}),
+    ...(deps.deepseekWebTools ? { deepseekWebTools: deps.deepseekWebTools } : {}),
+    ...(deps.chatProvider && dossier
+      ? {
+          qualifyWebsite: (cand, excerpt) => deepQualifyProspectWebsiteWithAi(deps.chatProvider, dossier, cand, excerpt),
+        }
+      : {}),
+  });
 }
 
 /** Stage-2 按需深度验真：只对选中的高潜候选执行 T1 法人核验 + 官网采购入口/公开邮箱深抓 + AI 官网全文需求核实。 */
@@ -508,27 +580,7 @@ export async function enrichFrontierPoolProspect(
   const idx = prospects.findIndex((item) => item.id === prospectId);
   if (idx < 0) throw new AppError(404, 'PROSPECT_NOT_FOUND', '候选池中未找到该企业');
 
-  const dossier = deps.chatProvider
-    ? await assembleCompanyDiscoveryDossier(deps.repository, p, companyId, {
-        countryCode: frontier.countryCode,
-        productName: frontier.productName,
-        offeringMode: frontier.offeringMode,
-        industryLabel: frontier.industryLabel,
-      }).catch(() => null)
-    : null;
-
-  const enriched = await deepEnrichFrontierProspect(prospects[idx]!, {
-    productName: frontier.productName,
-    ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
-    ...(deps.dnsResolver ? { dnsResolver: deps.dnsResolver } : {}),
-    ...(deps.websiteReader ? { websiteReader: deps.websiteReader } : {}),
-    ...(deps.deepseekWebTools ? { deepseekWebTools: deps.deepseekWebTools } : {}),
-    ...(deps.chatProvider && dossier
-      ? {
-          qualifyWebsite: (cand, excerpt) => deepQualifyProspectWebsiteWithAi(deps.chatProvider, dossier, cand, excerpt),
-        }
-      : {}),
-  });
+  const enriched = await runStage2DeepEnrich(deps, p, companyId, frontier, prospects[idx]!);
 
   const nextProspects = prospects.slice();
   nextProspects[idx] = enriched;
@@ -560,7 +612,14 @@ export async function promoteFrontierPoolProspect(
 
   const idx = prospects.findIndex((item) => item.id === prospectId);
   if (idx < 0) throw new AppError(404, 'PROSPECT_NOT_FOUND', '候选池中未找到该企业');
-  const target = prospects[idx]!;
+  let target = prospects[idx]!;
+
+  // F1 入池即深抓：从未执行过 Stage-2 的候选在导入前自动补全联系方式——
+  // 「存入客户池」的每一次点击都应带回该企业的可触达通道。深抓失败不阻塞
+  // 入池（操作者的显式意图优先），但成果（若有）随入池一并持久化。
+  if (!target.enrichedAt) {
+    target = await runStage2DeepEnrich(deps, p, companyId, frontier, target).catch(() => target);
+  }
 
   const primaryEmail = target.discoveredEmails?.[0];
   // 入池质量闸（BE-04）：域名字符串/品类短语等 AI 提取噪声无论何时都不具备入池资格——
@@ -647,20 +706,43 @@ export async function promoteFrontierPoolProspect(
     }
   }
 
-  // 公开地址只作线索，保留人工复核和其他待办。
-  if (primaryEmail) {
+  // 公开地址只作线索，保留人工复核和其他待办。全部公开邮箱（封顶 3）都建成渠道——
+  // 原实现只保留 primaryEmail，深抓辛苦得来的第 2-6 个邮箱在入池途中无声丢失。
+  const emailsToChannel = (target.discoveredEmails ?? []).slice(0, 3);
+  if (emailsToChannel.length) {
     const reloaded = await deps.repository.getCustomer(p, created.customerId).catch(() => null);
-    const contactId = reloaded?.contacts.find((c) => c.email?.toLowerCase() === primaryEmail.toLowerCase())?.id ?? null;
-    if (!existingChannels.some((ch) => ch.type === 'EMAIL' && ch.address.toLowerCase() === primaryEmail.toLowerCase())) {
+    for (const email of emailsToChannel) {
+      const contactId = reloaded?.contacts.find((c) => c.email?.toLowerCase() === email.toLowerCase())?.id ?? null;
+      if (!existingChannels.some((ch) => ch.type === 'EMAIL' && ch.address.toLowerCase() === email.toLowerCase())) {
+        await deps.repository
+          .createCustomerChannel(p, {
+            companyId,
+            customerId: created.customerId,
+            contactId,
+            type: 'EMAIL',
+            scope: contactId ? 'CONTACT' : 'COMPANY',
+            address: email,
+            displayName: target.aiBuyerCategory || target.legalName,
+            verificationStatus: 'UNVERIFIED',
+            sourceUrl: target.sourceUrl,
+          })
+          .catch(() => undefined);
+      }
+    }
+  }
+
+  // 电话/Zalo 通道（F4）：越南等电话文化市场这可能是唯一可触达通道
+  for (const phone of (target.discoveredPhones ?? []).slice(0, 2)) {
+    if (!existingChannels.some((ch) => ch.type === 'PHONE' && ch.address === phone)) {
       await deps.repository
         .createCustomerChannel(p, {
           companyId,
           customerId: created.customerId,
-          contactId,
-          type: 'EMAIL',
-          scope: contactId ? 'CONTACT' : 'COMPANY',
-          address: primaryEmail,
-          displayName: target.aiBuyerCategory || target.legalName,
+          contactId: null,
+          type: 'PHONE',
+          scope: 'COMPANY',
+          address: phone,
+          displayName: target.legalName,
           verificationStatus: 'UNVERIFIED',
           sourceUrl: target.sourceUrl,
         })

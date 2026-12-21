@@ -64,6 +64,10 @@ export type Buyer = {
   aiEvidenceQuote?: string;
   isExercise?: boolean;
   lei?: string;
+  /** F5：Stage-2 深抓完成时间——联系方式列「未深抓/已深抓未公开」分态的判定事实。 */
+  enrichedAt?: string;
+  /** F4：官网公开电话/Zalo 号码（越南等电话文化市场主联络通道）。 */
+  discoveredPhones?: string[];
   websiteVerifiedAt?: string;
   sourceCount?: number;
   evidence?: {
@@ -146,6 +150,8 @@ export function candidates(data: Snapshot): Buyer[] {
             },
           ],
           nextAction: item.aiOutreachAngle,
+          enrichedAt: item.enrichedAt,
+          discoveredPhones: item.discoveredPhones,
           contacts: (item.discoveredEmails ?? []).map((email) => ({ email, fullName: '公开邮箱', sourceUrl: item.sourceUrl })),
         })),
     ),
@@ -166,9 +172,17 @@ export function candidates(data: Snapshot): Buyer[] {
     if ([group.map((c) => c.customerId), group.map((c) => c.lei)].some((ids) => new Set(ids.filter(Boolean)).size > 1)) return group;
     const main = group.find((c) => c.customerId) ?? group.find((c) => c.status === 'COLLECTED' || c.status === 'PROMOTED') ?? group[0]!;
     const probe = group.find((c) => c.lei && c.websiteVerifiedAt);
+    // F5 合并保留：leads 副本在数组序中优先成为 main 时，pool 副本的深抓事实
+    // （frontierKey/enrichedAt/电话）不得随副本丢弃——否则补全入口在深抓型候选上系统性消失。
+    const poolish = group.find((c) => c.frontierKey);
     return [
       {
         ...main,
+        frontierKey: main.frontierKey ?? poolish?.frontierKey,
+        enrichedAt: main.enrichedAt ?? group.map((c) => c.enrichedAt).find(Boolean),
+        discoveredPhones: unique(group.flatMap((c) => c.discoveredPhones ?? [])).length
+          ? unique(group.flatMap((c) => c.discoveredPhones ?? []))
+          : undefined,
         lei: probe?.lei ?? main.lei,
         websiteVerifiedAt: probe?.websiteVerifiedAt ?? main.websiteVerifiedAt,
         sourceCount: group.length,

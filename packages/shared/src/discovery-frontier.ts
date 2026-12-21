@@ -197,6 +197,8 @@ export type ProspectPoolItem = {
   httpAlive?: boolean | null;
   mailProvider?: string;
   discoveredEmails?: string[];
+  /** 官网公开电话/Zalo 号码（E.164 风格归一化数字串）——越南等市场电话文化优先于邮箱。 */
+  discoveredPhones?: string[];
   supplierPortalUrl?: string;
   snowballFrom?: string;
   aiVerdict?: AiBuyerVerdict;

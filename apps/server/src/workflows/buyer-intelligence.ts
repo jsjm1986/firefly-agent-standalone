@@ -693,6 +693,8 @@ export async function refreshBuyerIntelligence(
   const sourceChecks = [...probe.sourceChecks];
   const nowIso = new Date().toISOString();
 
+  // T3 门控说明：buyer-intelligence 的 T2 探针本身已深抓官网公开联系方式（含电话/Zalo），
+  // 公开通道在此冗余；商业预算槽只消耗在真正的商业 API——故仍以密钥/注入客户端为门。
   const hasCommercialKey = Boolean(deps.enrichmentClient || deps.env?.APOLLO_API_KEY || deps.env?.HUNTER_API_KEY);
   if (hasCommercialKey && effectiveDomain) {
     const enricher = deps.enrichmentClient ?? createEnrichmentClient(deps.env, deps.fetchFn);
@@ -712,14 +714,14 @@ export async function refreshBuyerIntelligence(
           isRoleAddress: item.isRoleEmail,
           emailVerified: item.verified && item.source !== 'PUBLIC',
           tier: 'T3_COMMERCIAL',
-          sourceName: item.source === 'APOLLO' ? 'Apollo.io 决策人库' : 'Hunter.io 域名邮箱库',
+          sourceName: item.source === 'APOLLO' ? 'Apollo.io 决策人库' : item.source === 'HUNTER' ? 'Hunter.io 域名邮箱库' : '官网公开直抓',
           sourceUrl: item.sourceUrl || `https://${effectiveDomain}`,
           verifiedAt: nowIso,
         });
       }
       sourceChecks.push({
         key: 'commercial_contacts',
-        label: '商业决策人名录（Apollo / Hunter）',
+        label: '决策人名录（Apollo / Hunter / 官网公开）',
         tier: 'T3_COMMERCIAL',
         status: commercial.length ? 'HIT' : 'EMPTY',
         detail: note,
@@ -728,7 +730,7 @@ export async function refreshBuyerIntelligence(
     } catch {
       sourceChecks.push({
         key: 'commercial_contacts',
-        label: '商业决策人名录（Apollo / Hunter）',
+        label: '决策人名录（Apollo / Hunter / 官网公开）',
         tier: 'T3_COMMERCIAL',
         status: 'ERROR',
         detail: '商业数据源查询异常',

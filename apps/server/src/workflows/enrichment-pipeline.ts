@@ -155,10 +155,92 @@ export function createEnrichmentClient(env: ServerEnv, fetchFn: typeof fetch = f
         }
       }
 
+      // 3. 公开官网通道（头注释承诺的第三通道落地）：直接抓取官网首页与联系页，
+      // 正则+反混淆提取同域公开邮箱。无密钥环境下这是唯一兜底通道；有密钥时作为补充源。
+      // 越南/中东/拉美中小 B2B 往往只有 info/sales 公共邮箱公开在官网——抓到一个算一个。
+      if (collected.size < 3) {
+        const publicEmails = await scrapePublicWebsiteEmails(cleanDomain, fetchFn).catch(() => []);
+        for (const item of publicEmails) {
+          if (!collected.has(item.email)) collected.set(item.email, item);
+        }
+      }
+
       // 排序：已核验个人决策人优先，其次已核验采购/业务角色邮箱，避免丢失东南亚/中东/拉美中小 B2B 真实入口
       return [...collected.values()].sort(
         (a, b) => Number(b.verified) - Number(a.verified) || Number(Boolean(a.isRoleEmail)) - Number(Boolean(b.isRoleEmail)),
       );
     },
   };
+}
+
+/** 公开官网邮箱直抓：首页+联系页候选路径，同域限定、噪声过滤、反混淆。 */
+async function scrapePublicWebsiteEmails(domain: string, fetchFn: typeof fetch): Promise<EnrichedContact[]> {
+  const candidates = [`https://${domain}/`, `https://${domain}/contact`, `https://${domain}/contact-us`, `https://${domain}/lien-he`];
+  const found = new Map<string, EnrichedContact>();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20_000);
+  try {
+    // 首页先行——从首页 HTML 发现真实联系页路径（适配多语站点），再补抓
+    const home = await fetchFn(candidates[0]!, {
+      signal: controller.signal,
+      headers: { 'user-agent': 'Mozilla/5.0 (compatible; FireflyBot/1.0; contact-discovery)', accept: 'text/html' },
+      redirect: 'follow',
+    }).catch(() => null);
+    const homeHtml = home?.ok ? await home.text().catch(() => '') : '';
+    for (const m of homeHtml.matchAll(/href=["']([^"']*(?:contact|lien-he|lienhe)[^"']*)["']/gi)) {
+      try {
+        const u = new URL(m[1]!, `https://${domain}/`);
+        if (u.hostname === domain || u.hostname === 'www.' + domain || u.hostname.endsWith('.' + domain)) {
+          const clean = u.origin + u.pathname;
+          if (!candidates.includes(clean) && candidates.length < 6) candidates.splice(1, 0, clean);
+        }
+      } catch {
+        /* 非法链接跳过 */
+      }
+    }
+
+    const mine = (html: string) => {
+      const normalized = html
+        .replace(/\s*\[\s*at\s*\]\s*|\s*\(\s*at\s*\)\s*/gi, '@')
+        .replace(/\s*\[\s*dot\s*\]\s*|\s*\(\s*dot\s*\)\s*/gi, '.')
+        .replace(/&#64;|&#x40;/gi, '@')
+        .replace(/&#46;|&#x2e;/gi, '.');
+      for (const m of normalized.matchAll(/\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,63}\b/gi)) {
+        const email = m[0].toLowerCase().replace(/^[./-]+|[./-]+$/g, '');
+        const [local = '', host = ''] = email.split('@');
+        if (local.length < 2 || (host !== domain && !host.endsWith('.' + domain))) continue;
+        if (NOISE_PREFIX.test(email) || found.has(email)) continue;
+        // 剔除图片/样式资产文件名误命中（x@2x.png 之类）
+        if (/\.(?:png|jpe?g|gif|svg|webp|css|js|woff2?)$/i.test(email)) continue;
+        const isRole = ROLE_COMM_PREFIX.test(email);
+        found.set(email, {
+          fullName: isRole ? '企业公共邮箱' : '官网公开联系人',
+          jobTitle: isRole ? '企业公共邮箱' : '职位待核实',
+          email,
+          source: 'PUBLIC',
+          verified: false,
+          ...(isRole ? { isRoleEmail: true } : {}),
+          sourceUrl: `https://${domain}/`,
+        });
+        if (found.size >= 4) return;
+      }
+    };
+    if (homeHtml) mine(homeHtml);
+
+    // 联系页补抓（最多 2 个，抓到 2 个邮箱即收工）
+    if (found.size < 2) {
+      for (const url of candidates.slice(1, 3)) {
+        const res = await fetchFn(url, {
+          signal: controller.signal,
+          headers: { 'user-agent': 'Mozilla/5.0 (compatible; FireflyBot/1.0; contact-discovery)', accept: 'text/html' },
+          redirect: 'follow',
+        }).catch(() => null);
+        if (res?.ok) mine(await res.text().catch(() => ''));
+        if (found.size >= 2) break;
+      }
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+  return [...found.values()];
 }

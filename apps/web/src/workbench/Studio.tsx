@@ -27,6 +27,7 @@ export function addresses(c: Buyer, data: Snapshot) {
     add('LINKEDIN', p.linkedinUrl);
     add('FACEBOOK', p.facebookUrl);
   }
+  for (const phone of c.discoveredPhones ?? []) add('PHONE', phone);
   for (const p of data.channels) if (p.customerId === (c.customerId || c.id)) add(p.type, p.address, verified(p.verificationStatus));
   return [...byKey.values()];
 }

@@ -20,7 +20,14 @@ import { CustomerImport } from './CustomerImport';
 const stages = ['全部私海', ...CUSTOMER_STAGES];
 /** 渠道类型直链触达台对应页签——原型神韵：点渠道胶囊即达该渠道拟稿台。 */
 const studioTabFor: Record<string, string> = { EMAIL: '邮件', WHATSAPP: 'WhatsApp', LINKEDIN: 'LinkedIn', FACEBOOK: 'Facebook' };
-const channelNames: Record<string, string> = { EMAIL: '直邮', WHATSAPP: 'WhatsApp', FACEBOOK: 'FB', LINKEDIN: 'LinkedIn', WEBSITE: '官网' };
+const channelNames: Record<string, string> = {
+  EMAIL: '直邮',
+  WHATSAPP: 'WhatsApp',
+  FACEBOOK: 'FB',
+  LINKEDIN: 'LinkedIn',
+  WEBSITE: '官网',
+  PHONE: '电话',
+};
 export function Buyers({ crm }: { crm: boolean }) {
   const {
     data: bundle,
@@ -48,6 +55,24 @@ export function Buyers({ crm }: { crm: boolean }) {
   const [selected, setSelected] = useState<string[]>([]);
   const [importing, showImport] = useState(false);
   const { collect, busy } = useCollect();
+  const [enrichingId, setEnrichingId] = useState<string | null>(null);
+  /** F5 行内深抓补全：调 Stage-2 深抓端点，完成后刷新工作台快照呈现新渠道。 */
+  const enrichOne = async (c: Buyer) => {
+    if (enrichingId || !c.frontierKey) return;
+    setEnrichingId(c.id);
+    try {
+      const res = await apiRequest<{ message?: string }>(
+        '/companies/' + id + '/discovery/frontier/prospects/' + encodeURIComponent(c.id) + '/enrich',
+        { method: 'POST', body: { frontierKey: c.frontierKey } },
+      );
+      message.success(res.message || '深抓完成');
+      refresh();
+    } catch (err) {
+      message.warning('深抓失败：' + (err instanceof Error ? err.message : '网络或服务异常'));
+    } finally {
+      setEnrichingId(null);
+    }
+  };
   const [specs, setSpecs] = useState<ProductAiSpec[]>([]);
   useEffect(() => {
     if (crm) return;
@@ -520,7 +545,25 @@ export function Buyers({ crm }: { crm: boolean }) {
                                 {v.confirmed ? <Check size={11} strokeWidth={3} /> : null}
                               </button>
                             ))}
-                          {!list.length && '待补充'}
+                          {!list.length &&
+                            (crm ? (
+                              '待补充'
+                            ) : c.enrichedAt ? (
+                              <span className="text-[12px] text-slate-400" title={'已于 ' + c.enrichedAt.slice(0, 10) + ' 完成官网深抓'}>
+                                已深查·官网未公开
+                              </span>
+                            ) : c.frontierKey ? (
+                              <button
+                                className="ch-pill ch-pending ch-enrich-btn"
+                                disabled={enrichingId === c.id}
+                                title="一键深抓该企业官网，自动提取公开邮箱/电话/联系页"
+                                onClick={() => void enrichOne(c)}
+                              >
+                                {enrichingId === c.id ? '深抓中…' : '补全联系方式'}
+                              </button>
+                            ) : (
+                              '待补充'
+                            ))}
                         </div>
                       </td>
                       <td className="num font-semibold">

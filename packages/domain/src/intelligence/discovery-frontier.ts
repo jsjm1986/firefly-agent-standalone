@@ -20,6 +20,7 @@ import type {
   ProspectPoolItem,
 } from '@firefly/shared';
 import {
+  minePublicPhones,
   cleanDomainHost,
   isStrongNameMatch,
   probeBuyerAuthoritativeSources,
@@ -1635,8 +1636,10 @@ export async function deepEnrichFrontierProspect(
   });
 
   const emails = new Set<string>(prospect.discoveredEmails ?? []);
+  const phones = new Set<string>(prospect.discoveredPhones ?? []);
   for (const c of probe.discoveredContacts) {
     if (c.email) emails.add(c.email.toLowerCase());
+    if (c.phone) phones.add(c.phone);
   }
 
   // 若官网直抓尚未拿到采购/商务专属邮箱、或需要 Stage-2 AI 读取官网正文做深度需求核实，调用 DeepSeek Fetch 提取正文与邮箱
@@ -1662,10 +1665,11 @@ export async function deepEnrichFrontierProspect(
       if (
         local.length >= 2 &&
         (host === domainHost || host.endsWith('.' + domainHost)) &&
-        !/^(?:hr|careers?|jobs?|recruit(?:ment|ing)?|bewerbung(?:en)?|karriere|stellen|rechnungen?|buchhaltung|datenschutz|impressum|billing|accounting|invoices?|accounts|empleo|rrhh|candidature|recrutement|comptabilite|noreply|no-reply|donotreply|privacy|gdpr|legal|unsubscribe|mailer-daemon|postmaster|webmaster)(?:[._+-].*)?$/i.test(
+        !/^(?:hr|careers?|jobs?|recruit(?:ment|ing)?|bewerbung(?:en)?|karriere|stellen|rechnungen?|buchhaltung|datenschutz|impressum|billing|accounting|invoices?|accounts|empleo|rrhh|candidature|recrutement|comptabilite|tuyendung|tuyen-dung|tuyen(?:\s?)dung|nhansu|nhan-su|vieclam|viec-lam|ungtuyen|noreply|no-reply|donotreply|privacy|gdpr|legal|unsubscribe|mailer-daemon|postmaster|webmaster)(?:[._+-].*)?$/i.test(
           local,
         ) &&
-        !/noreply|no-reply|donotreply|example\.|mailer-daemon/i.test(em)
+        !/noreply|no-reply|donotreply|example\.|mailer-daemon/i.test(em) &&
+        !/^(?:john[._]?doe|jane[._]?doe|doe|johnsmith|test|testuser|user|sample|demo)$/.test(local)
       ) {
         emails.add(em);
         if (emails.size >= 6) break;
@@ -1684,6 +1688,7 @@ export async function deepEnrichFrontierProspect(
     if (fetched?.content) {
       websiteExcerptForAi = `${fetched.title ? `${fetched.title}\n` : ''}${fetched.content.slice(0, 3200)}\n${websiteExcerptForAi}`.trim();
       mineSameDomainEmails(fetched.content, effDomain);
+      for (const ph of minePublicPhones(fetched.content)) phones.add(ph);
 
       // 从首页正文中自动发现联系页 / 采购入口页链接（适配英语、阿语、德语、西语等企业站）
       for (const m of fetched.content.matchAll(/https?:\/\/[^\s)"'<>]+/gi)) {
@@ -1692,7 +1697,7 @@ export async function deepEnrichFrontierProspect(
         if (
           uHost &&
           (uHost === effDomain || uHost.endsWith('.' + effDomain)) &&
-          /\/(?:contact|contact-us|contactus|procurement|supplier|vendor|purchasing|rfq|about|kontakt|contacto|impressum|en\/contact)/i.test(
+          /\/(?:contact|contact-us|contactus|procurement|supplier|vendor|purchasing|rfq|about|kontakt|contacto|impressum|lien-he|lienhe|en\/contact)/i.test(
             u,
           )
         ) {
@@ -1712,6 +1717,7 @@ export async function deepEnrichFrontierProspect(
       for (const page of subPages) {
         if (!page?.content) continue;
         mineSameDomainEmails(page.content, effDomain);
+        for (const ph of minePublicPhones(page.content)) phones.add(ph);
         if (websiteExcerptForAi.length < 2400) {
           websiteExcerptForAi = `${websiteExcerptForAi}\n${page.content.slice(0, 800)}`.trim();
         }
@@ -1766,6 +1772,7 @@ export async function deepEnrichFrontierProspect(
     httpAlive: probe.domainHealth ? probe.domainHealth.httpAlive : (prospect.httpAlive ?? null),
     ...(probe.domainHealth?.mailProvider ? { mailProvider: probe.domainHealth.mailProvider } : {}),
     ...(sortedEmails.length ? { discoveredEmails: sortedEmails } : {}),
+    ...(phones.size ? { discoveredPhones: [...phones].slice(0, 4) } : {}),
     ...(probe.supplierPortals[0]?.url ? { supplierPortalUrl: probe.supplierPortals[0].url } : {}),
     status: prospect.status === 'PROMOTED' ? 'PROMOTED' : 'ENRICHED',
     enrichedAt: now,

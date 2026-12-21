@@ -115,7 +115,7 @@ function detectMailProvider(mxHosts: string[]): string | undefined {
 }
 
 const NOISE_EMAIL_RE =
-  /^(?:noreply|no-reply|donotreply|do-not-reply|privacy|dpo|gdpr|legal|abuse|postmaster|webmaster|hostmaster|careers?|jobs?|hr|recruit|talent|press|investor|ir|security|dmca|copyright|unsubscribe|bounce|mailer-daemon)@/i;
+  /^(?:noreply|no-reply|donotreply|do-not-reply|privacy|dpo|gdpr|legal|abuse|postmaster|webmaster|hostmaster|careers?|jobs?|hr|recruit|talent|press|investor|ir|security|dmca|copyright|unsubscribe|bounce|mailer-daemon|tuyendung|tuyen-dung|nhansu|nhan-su|vieclam|viec-lam|ungtuyen|john[._]?doe|jane[._]?doe|doe|test|sample|demo)@/i;
 const ROLE_EMAIL_RE =
   /^(?:procurement|purchasing|purchase|sourcing|supply|vendor|supplier|tender|rfq|bid|bidding|compras|einkauf|achats|sales|export|import|commercial|business|info|contact|enquir|inquir|office|general|hello|trade|projects?)@/i;
 
@@ -1104,10 +1104,36 @@ async function checkBuyerDomainHealth(
 /* ---------- 7. T2 一手官网关键路径深抓（供应商门户 / 采购邮箱 / 近期官方新闻） ---------- */
 
 const PORTAL_PATH_RE = /(?:procure|purchas|supplier|vendor|tender|rfq|e-?procure|bidding|compras|licitac|einkauf|achats|供应商|招标|采购)/i;
-const CONTACT_PATH_RE = /(?:contact|about|team|leadership|management|organization|company|联系|关于|团队)/i;
+const CONTACT_PATH_RE = /(?:contact|about|team|leadership|management|organization|company|lien-he|lienhe|联系|关于|团队)/i;
 const NEWS_PATH_RE = /(?:news|press|media|announcement|project|updates?|新闻|动态|项目)/i;
 const EMAIL_EXTRACT_RE = /\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,63}\b/gi;
 const LINKEDIN_COMPANY_RE = /https?:\/\/(?:www\.)?linkedin\.com\/company\/[a-z0-9._-]+/gi;
+// 电话/Zalo 公开通道提取（F4 方法论：越南等市场电话/Zalo 文化优先于邮箱）——
+// 保守精度优先：国际格式必须带 + 与分隔符，越南本地手机严格 0[3579] 起 10 位，
+// Zalo 链接取数字串即电话本体；税号/年份类噪声靠位数与分隔结构排除。
+const ZALO_LINK_RE = /zalo\.me\/(\+?[\d][\d\s.-]{7,16}\d)/gi;
+const INTL_PHONE_RE = /\+\d{1,3}[\s.\-]\(?\d{2,4}\)?(?:[\s.\-]\d{3,4}){2,3}/g;
+const VN_MOBILE_RE = /\b0[3579]\d(?:[\s.\-]?\d){7}\b/g;
+
+/** 从网页文本提取公开电话/Zalo 号码——归一化为数字串（保留 + 前缀），去重封顶 4 个。 */
+export function minePublicPhones(text: string): string[] {
+  const found = new Map<string, string>();
+  const consider = (raw: string) => {
+    const hasPlus = raw.trim().startsWith('+');
+    const digits = raw.replace(/[^\d]/g, '');
+    // E.164 上限 15 位；越南本地手机 10 位；低于 8 位必为噪声
+    if (digits.length < 8 || digits.length > 15) return;
+    if (!hasPlus && digits.length !== 10) return;
+    // 全同数字/顺序数字必为占位噪声
+    if (/^(\d)\1{7,}$/.test(digits) || digits === '0123456789' || digits === '1234567890') return;
+    const normalized = (hasPlus ? '+' : '') + digits;
+    if (!found.has(normalized)) found.set(normalized, normalized);
+  };
+  for (const m of text.matchAll(ZALO_LINK_RE)) consider(m[1] ?? '');
+  for (const m of text.matchAll(INTL_PHONE_RE)) consider(m[0]);
+  for (const m of text.matchAll(VN_MOBILE_RE)) consider(m[0]);
+  return [...found.values()].slice(0, 4);
+}
 
 async function probeOfficialBuyerWebsite(
   domain: string | null,
@@ -1250,6 +1276,22 @@ async function probeOfficialBuyerWebsite(
             tier: 'T2_FIRST_PARTY',
             sourceName: '客户官网社媒链接',
             sourceUrl: cleanLi,
+            verifiedAt: checkedAt,
+          });
+        }
+      }
+
+      // 3b) 提取官网公开电话/Zalo（越南等电话文化市场的主联络通道）
+      for (const phone of minePublicPhones(page.text)) {
+        if (!contactMap.has(phone)) {
+          contactMap.set(phone, {
+            phone,
+            name: '官网公开电话/Zalo',
+            role: '企业公开电话通道',
+            channelType: 'PHONE',
+            tier: 'T2_FIRST_PARTY',
+            sourceName: `官网公开页（${(page.title || domain).slice(0, 40)}）`,
+            sourceUrl: page.canonicalUrl,
             verifiedAt: checkedAt,
           });
         }
