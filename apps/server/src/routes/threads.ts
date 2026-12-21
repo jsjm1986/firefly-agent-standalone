@@ -1344,8 +1344,14 @@ export async function registerThreadRoutes(app: FastifyInstance, ctx: ThreadRout
     const handler = handlers(ctx)[body.action];
     if (!handler) throw new AppError(404, 'UI_ACTION_NOT_FOUND', `未知的界面动作「${body.action}」`);
     const result = await handler({ body, principal: request.user, thread });
+    // 块身份稳定化：replaceBlockId 语义即身份连续——替换块必须复用原块 id。
+    // 前端以 block.id 派生 React key，若每次原地更新都换随机 id，整卡会被卸载重挂载
+    //（details 折叠态灭失、组件内交互态清零、浏览器滚动锚定失效——复核体验抖动之根）。
+    const updates = result.updates?.map((update) =>
+      update.replaceBlockId ? { ...update, block: { ...update.block, id: update.replaceBlockId } } : update,
+    );
     // 内嵌复核卡由父任务重新读取，保留线程归属检查，避免向时间线重复追加整张卡。
-    if (!(body.inlineReview && claimReviewActions.has(body.action))) await persistAndEmitUpdates(body.threadId, result.updates);
+    if (!(body.inlineReview && claimReviewActions.has(body.action))) await persistAndEmitUpdates(body.threadId, updates);
     let followUpRun: { runId?: string; steered?: boolean } | undefined;
     let finalMessage = result.message;
     if (result.followUpMessage) {
@@ -1363,12 +1369,12 @@ export async function registerThreadRoutes(app: FastifyInstance, ctx: ThreadRout
         }
       }
     }
-    const first = result.updates?.[0];
+    const first = updates?.[0];
     return {
       ok: true,
       message: finalMessage,
       ...(result.data !== undefined ? { data: result.data } : {}),
-      ...(result.updates ? { updates: result.updates } : {}),
+      ...(updates ? { updates } : {}),
       ...(followUpRun ? { followUpRun } : {}),
       ...(first ? { block: first.block, ...(first.replaceBlockId ? { replaceBlockId: first.replaceBlockId } : {}) } : {}),
     };

@@ -479,3 +479,35 @@ describe('确定性 ui-actions · 市场、复盘、商机、内容与集成', (
     await app.close();
   });
 });
+
+describe('ui-actions 块身份稳定性（防抖动基石）', () => {
+  it('approve-claim 替换块的 id 必须复用原 blockId（前端 key 稳定才不重挂载）', async () => {
+    const { app, repository, user, principal, seeded } = await seededFixture();
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/v1/threads',
+      headers: auth(user.token),
+      payload: { companyId: seeded.company.id, title: '块身份测试' },
+    });
+    const threadId = created.json().thread.id as string;
+    // 种子画像里的待确认事实
+    const profile = await repository.getLatestProfile(principal, seeded.company.id);
+    expect(profile).toBeTruthy();
+    const claims = await repository.listClaims(principal, profile!.id);
+    // 种子事实已全批准——本测试语义在块身份而非前态，任取一条复核决议照常执行
+    const pending = claims[0];
+    expect(pending).toBeTruthy();
+
+    const res = await uiAction(app, user.token, 'approve-claim', { claimId: pending!.id }, { threadId, blockId: 'review-block-stable-id' });
+    expect(res.statusCode, res.body).toBe(200);
+    // 响应块 id 必须等于原 blockId——否则前端 key 变化导致整卡重挂载、折叠态灭失、滚动锚定失效
+    expect(res.json().block?.id).toBe('review-block-stable-id');
+    // 持久化到线程时间线的 ui_block 事件同样必须复用原 id（回放一致性）
+    const events = await app.runtime.listEvents(threadId);
+    const uiEvents = events.filter((event) => event.type === 'ui_block');
+    expect(uiEvents.length).toBeGreaterThan(0);
+    const replacement = uiEvents.find((event) => event.payload['replaceBlockId'] === 'review-block-stable-id');
+    expect(replacement).toBeTruthy();
+    expect((replacement!.payload['block'] as { id: string }).id).toBe('review-block-stable-id');
+  });
+});

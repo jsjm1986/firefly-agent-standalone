@@ -716,12 +716,21 @@ export function MessageStream({
     pinnedRef.current = true;
   }, [threadId]);
 
+  // 强制跟随仅在「结构变化」（条目增删/key 序列变化）时触发：
+  // 就地更新（ui 块替换、流式文本增长）不动滚动条——复核批准、草稿刷新等
+  // 原地刷新场景由浏览器原生滚动锚定（overflow-anchor）接管，交互位置纹丝不动；
+  // 流式增长期间的持续跟随则由下方 ResizeObserver 的增长钉底承担。
+  const structureKey = items.map((item) => item.key).join('');
+  const prevStructureRef = useRef<string | null>(null);
   useEffect(() => {
     const container = containerRef.current;
+    const structureChanged = prevStructureRef.current !== structureKey;
+    prevStructureRef.current = structureKey;
     if (items.length === 0) {
       if (container) container.scrollTop = 0;
       return;
     }
+    if (!structureChanged) return;
     if (!pinnedRef.current) return;
     const scrollToBottom = () => {
       const current = containerRef.current;
@@ -736,6 +745,7 @@ export function MessageStream({
       window.clearTimeout(timeout);
       window.clearTimeout(lateTimeout);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items]);
 
   useEffect(() => {
@@ -743,8 +753,14 @@ export function MessageStream({
     const container = containerRef.current;
     const content = container?.firstElementChild;
     if (!container || !content || typeof ResizeObserver === 'undefined') return;
+    // 增长才钉底：流式输出/图片加载使内容变高时跟随是聊天语义；
+    // 内容变矮（复核卡迁区、块替换收敛）时强制钉底等于把用户拽离阅读位置，
+    // 收缩场景交给浏览器原生滚动锚定自然补偿。
+    let lastHeight = container.scrollHeight;
     const observer = new ResizeObserver(() => {
-      if (pinnedRef.current) container.scrollTop = container.scrollHeight;
+      const height = container.scrollHeight;
+      if (pinnedRef.current && height > lastHeight) container.scrollTop = height;
+      lastHeight = height;
     });
     observer.observe(content);
     return () => observer.disconnect();
