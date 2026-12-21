@@ -358,6 +358,7 @@ const directionInput = z.object({
   rationale: z.string().trim().min(2).max(400),
   status: z.enum(['OPEN', 'ACTIVE', 'EXHAUSTED', 'ABANDONED']).default('OPEN'),
   priority: z.number().int().min(1).max(99).default(5),
+  deathReason: z.string().trim().max(300).optional(),
 });
 
 function extractJsonObject(raw: string): Record<string, unknown> | null {
@@ -472,6 +473,11 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
         );
         if (abandonedNoReason.length)
           throw new Error(`假设「${abandonedNoReason[0]!.statement.slice(0, 30)}」标记死亡却未写死因——调查史必须诚实记录为什么放弃`);
+        const dirAbandonedNoReason = args.directions.filter((d) => d.status === 'ABANDONED' && !d.deathReason?.trim());
+        if (dirAbandonedNoReason.length)
+          throw new Error(
+            `方向「${dirAbandonedNoReason[0]!.label.slice(0, 30)}」标记放弃却未写死因——「为什么放弃」比「查了什么」更能证明调查质量`,
+          );
         data.plan = {
           hypotheses: args.hypotheses.map((h) => ({
             id: h.id ?? `h-${randomUUID().slice(0, 8)}`,
@@ -486,6 +492,7 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
             rationale: d.rationale,
             status: d.status,
             priority: d.priority,
+            ...(d.deathReason ? { deathReason: d.deathReason } : {}),
           })),
           ...(args.note ? { note: args.note } : {}),
           updatedAt: new Date().toISOString(),

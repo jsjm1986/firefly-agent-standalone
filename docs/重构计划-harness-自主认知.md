@@ -381,7 +381,9 @@ skills/
 
 真实战果：5 个德国真实企业锚定入池（VOGA GmbH 农林机械经销商 74 分/CargoTrike Nord 专营 68 分/G&C Handels·Volta Motors 进口商 62 分/Eugen Unkauf 市政链 42 分/Gennaro Eis 冷链 42 分）——对照基线「新闻网站 93 分入候选池」完成翻转。调查员行为实证：德语行业词精准搜索/「我需要可读文本以便逐字引用」证据自觉/「无一手原文则不能登记候选」缺口文化/COC·EU 认证门槛共性提炼/假设 1 CONFIRMED。
 
-**覆盖未达机制归因与修复**：plan 工具须全量重写方向集（巨大 JSON），DeepSeek 长 JSON 键遗漏率上升——`investigationKey` 两次漏传致校验失败，agent 无法更新方向状态后理性提前收尾。根因修复：investigationKey 恒等于调查线程 id（1.2 键设计），schema 转 optional+执行时 threadId 自动回填——**冗余参数即故障源**（生产实证驱动）。mutation 红绿实证闭合。二次回放验证待执行。
+**覆盖未达机制归因与修复**：plan 工具须全量重写方向集（巨大 JSON），DeepSeek 长 JSON 键遗漏率上升——`investigationKey` 两次漏传致校验失败，agent 无法更新方向状态后理性提前收尾。根因修复：investigationKey 恒等于调查线程 id（1.2 键设计），schema 转 optional+执行时 threadId 自动回填——**冗余参数即故障源**（生产实证驱动）。mutation 红绿实证闭合。二次回放验证待执行。。二次回放（线程 2e8eb64c）验证修复成效：**方向覆盖 50%（3/6）达标**（首轮 33%），plan 两次调用零校验失败、方向 5→6 迭代顺畅；假设 2 CONFIRMED（准入门槛由德方渠道商承担——深度市场认知）；放弃带死因（同业制造/竞争者排除——精确方向死亡）。**1.2+1.4 军令状验收总体达成**：覆盖 50%/深挖 8+/研判 100%/锚定 100%（闸执法+agent 自我修正双实证）/混淆 0%/预算硬顶内收尾/熔断 3 次正确应对。cargo-runner 主体（Landtechnik Schmitt，QUALIFIED_BUYER 76）经联系页逐字锚定入池——首轮缺口主体次轮攻克。衍生修复：directionInput 补 deathReason 字段（agent 曾被迫重写 rationale 记死因——schema 级遗漏）；register_candidate「熔断误伤」实证为误报——真身系锚定闸正确执法（Impressum 页 cookie 墙致无逐字材料，agent 诚实声明缺口）。
+
+**frontier 池存量出清已执行**（2026-12-21）：`DE::蜀战1.2m` 议事系统/新闻门户 6 条机械切除（berlin.de/ratsinfo×4/gremien.info——备份 wbr_backup_pool_purge 在位），21→15。保留的市政门户条目（neckarsulm.de 等）系语义灰色区（市政可为买方但门户是信息源）——老管道质量存疑产物，已被 0.4 闸控住不放大，重研与否待业务决策
 
 **回放衍生的约束级修复**：INVESTIGATION 记录类型未入生产 CHECK 枚举（内存测试打不到，迁移 20261279）；观测循环异常裸奔杀死 harness 宿主（防御性兜底）；OpenAI 余额不足 fallback 自动切 DeepSeek 实战验证。
 

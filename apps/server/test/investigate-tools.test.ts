@@ -123,6 +123,38 @@ describe('调查能力工具集', () => {
     expect((rows[0]!.data as unknown as { status: string }).status).toBe('RUNNING');
   });
 
+  it('方向放弃必须带死因（二次回放实证：schema 无字段致 agent 只能重写 rationale）', async () => {
+    const f = await fixture({ webTools: fakeWebTools() });
+    const plan = findTool(f.tools, 'investigate_plan');
+    // 无死因的放弃方向——拒绝。
+    const rejected = await plan
+      .execute(f.ctx, {
+        investigationKey: f.investigationKey,
+        hypotheses: [{ statement: 'h', rationale: 'r', status: 'OPEN' }],
+        directions: [{ label: '冷链渠道', rationale: '初始假设', status: 'ABANDONED', priority: 3 }],
+      })
+      .catch((e: Error) => ({ error: e.message }));
+    expect(String((rejected as { error?: string }).error ?? '')).toContain('死因');
+    // 带死因——落库且 deathReason 持久化。
+    const ok = await plan.execute(f.ctx, {
+      investigationKey: f.investigationKey,
+      hypotheses: [{ statement: 'h', rationale: 'r', status: 'OPEN' }],
+      directions: [
+        {
+          label: '冷链渠道',
+          rationale: '初始假设',
+          status: 'ABANDONED',
+          priority: 3,
+          deathReason: '德国该细分被拖车与厢式车厂商主导，无冷藏电动三轮经销渠道',
+        },
+      ],
+    });
+    expect((ok.output as { error?: string }).error).toBeUndefined();
+    const rows = await f.repository.listWorkspaceRecords(f.principal, f.seeded.company.id, INVESTIGATION_KIND, f.investigationKey);
+    const dirs = (rows[0]!.data as unknown as { plan: { directions: { deathReason?: string }[] } }).plan.directions;
+    expect(dirs[0]!.deathReason).toContain('拖车');
+  });
+
   it('investigationKey 省略时自动回填线程 id（生产回放实证：冗余参数即故障源）', async () => {
     const f = await fixture({ webTools: fakeWebTools() });
     // 生产形态：调查记录键 = 线程 id。构造键=ctx.threadId 的调查记录模拟调查线程内执行。
