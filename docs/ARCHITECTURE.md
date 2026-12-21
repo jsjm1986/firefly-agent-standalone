@@ -192,6 +192,7 @@ interface ModelGateway {
 - `fake` / `openai` / `hybrid` 三个实现原样移植（TS 化），**hybrid 路由锁定语义不变**，对应测试必须保留并通过。
 - 另外 harness 的会话主循环需要一个通用对话接口：`chat(messages, tools, {model})` —— OpenAI 与 DeepSeek 均用 OpenAI 兼容 chat/completions tool calling；fake 模式实现「规则式假 agent」（关键词路由到工具，产出确定性结果，供测试与 demo）。
 - `ModelProviderError` 移植：`{provider, operation, failureKind, retryable, upstreamStatus}`，sk- 密钥脱敏。
+- **企业画像提取范式（2026-12-22 阅读理解式重构）**：`generateEnterpriseProfile` 的提示词人格系「资深出口销售总监精读资料后的理解笔记」——业务行为测试（该事实会否改变销售行为）为唯一收录标准，双层结构（企业级战略事实+产品线×用途×适用买方缺一不可），元叙述（「（企业自述）」「（待确认）」）永不嵌入事实本体。后端守卫独立于提示词：`meta-narrative-quality.ts` 剥除括注保留事实本体（空壳弃置）、`use-fact-quality.ts` 切除零信息重言式用途——守卫比提示词长寿，validate-persist 接线+审计计数。已知架构性脆弱：单次大 schema 输出的跨字段引用一致性（productSeries.family ∈ coreProducts.nameZh）与类别分配稳定性系 LLM 固有方差，生成时长 200-300s 贴边超时——增量合并式分拆重构系根治方向（重构计划 1.3③）。
 
 ## 6. packages/durable —— 嵌入式持久化工作流引擎
 

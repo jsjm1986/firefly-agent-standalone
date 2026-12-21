@@ -30,6 +30,7 @@ import {
 import { defineProfileClarification, defineProfileGapReminder } from './profile-clarification.js';
 import { profileProducts, profileReadiness, seriesFamilyOf } from './profile-readiness.js';
 import { isTautologicalUseFact } from './use-fact-quality.js';
+import { isHollowAfterStrip, stripMetaNarrative } from './meta-narrative-quality.js';
 import { getPriceCatalog } from './autopilot.js';
 import { PRODUCT_AI_SPEC_KIND } from './product-ai-spec.js';
 import {
@@ -673,6 +674,7 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
       );
       const persisted = await ctx.step('validate-persist', async () => {
         let tautologicalUsesDropped = 0;
+        let metaNarrativesStripped = 0;
         const m = modelMeta(generated);
         const allowedSources = new Set(loaded.sources.map((source) => source.id));
         const generatedProfile = obj(obj(generated)['profile']);
@@ -702,6 +704,14 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
               tautologicalUsesDropped += 1;
               return [];
             }
+            // 元叙述括注剥离（1.3②）：证据强度注解属 intelligenceItems/knowledgeGaps 职责，
+            // 嵌在事实文本里污染全部下游消费——剥除括注保留事实本体；空壳整条弃置。
+            const stripped = stripMetaNarrative(claimText);
+            if (stripped.strippedCount > 0) {
+              metaNarrativesStripped += stripped.strippedCount;
+              if (isHollowAfterStrip(stripped.text)) return [];
+            }
+            const cleanedText = stripped.text;
             const sourceId =
               typeof claim['evidenceSourceId'] === 'string' && allowedSources.has(claim['evidenceSourceId'])
                 ? claim['evidenceSourceId']
@@ -725,7 +735,7 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
                 ? parts.find((part) => normalizedFactText(part.content).includes(normalizedFactText(excerpt)))
                 : undefined;
             // 简短条款只有在原文中逐字出现、且主张与引文完全相同时，才扩展到同一行供复核。
-            if (!anchor && excerpt.length >= 8 && normalizedFactText(excerpt) === normalizedFactText(claimText)) {
+            if (!anchor && excerpt.length >= 8 && normalizedFactText(excerpt) === normalizedFactText(cleanedText)) {
               for (const part of parts) {
                 const line = part.content.split(/\r?\n/).find((row) => row.includes(excerpt) && row.length >= 12 && row.length <= 600);
                 if (!line) continue;
@@ -753,7 +763,7 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
             return [
               {
                 category,
-                claimText,
+                claimText: cleanedText,
                 confidence: Number(claim['confidence'] ?? 0.8),
                 sensitive: Boolean(claim['sensitive']),
                 ...(sourceId ? { evidenceSourceId: sourceId } : {}),
@@ -776,6 +786,7 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
             version: result.profile.version,
             claimCount: result.claims.length,
             ...(tautologicalUsesDropped ? { tautologicalUsesDropped } : {}),
+            ...(metaNarrativesStripped ? { metaNarrativesStripped } : {}),
           },
         });
         return result;
