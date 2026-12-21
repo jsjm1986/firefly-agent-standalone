@@ -678,7 +678,13 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
   let durableEngine: DurableEngine | undefined;
   if (!workflowRunner) {
     if (pool) {
-      durableEngine = new DurableEngine({ pool });
+      // 测试环境节拍提速：全量串行套件共享同一 durable 库，默认 500ms 轮询+4 并发
+      // 在套件负载下实测 queued→拾取可超 15s（断言装置抖动根因）。生产默认不变。
+      durableEngine = new DurableEngine({
+        pool,
+        ...(process.env.DURABLE_POLL_MS ? { pollIntervalMs: Number(process.env.DURABLE_POLL_MS) } : {}),
+        ...(process.env.DURABLE_CONCURRENCY ? { concurrency: Number(process.env.DURABLE_CONCURRENCY) } : {}),
+      });
       // BE-12：注册前包裹计量上下文——工作流执行全程携带租户/任务/能力三级归属。
       for (const definition of definitions) durableEngine.register(wrapWorkflowForMetering(definition));
       workflowRunner = new DurableWorkflowRunner(durableEngine);
