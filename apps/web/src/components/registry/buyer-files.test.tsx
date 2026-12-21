@@ -30,7 +30,7 @@ function Destination() {
 const render = (canWrite = true, companyId = 'seller') =>
   act(async () => {
     root.render(
-      <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <MemoryRouter>
         <BuyerFiles key={companyId + canWrite} companyId={companyId} canWrite={canWrite} refreshKey={0} />
         <Destination />
       </MemoryRouter>,

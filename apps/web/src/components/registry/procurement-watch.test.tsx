@@ -97,7 +97,7 @@ describe('今日业务的采购跟踪与获客排序', () => {
   const render = (canWrite: boolean, refreshKey = 0) =>
     act(async () => {
       root.render(
-        <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+        <MemoryRouter>
           <ProcurementWatchPanel canWrite={canWrite} companyId="seller" refreshKey={refreshKey} />
         </MemoryRouter>,
       );
@@ -163,7 +163,7 @@ describe('今日业务的采购跟踪与获客排序', () => {
     );
     await act(async () =>
       root.render(
-        <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+        <MemoryRouter>
           <TodayBusiness refreshKey={0} companyId="seller" onRefresh={() => {}} />
         </MemoryRouter>,
       ),
@@ -326,7 +326,7 @@ describe('今日业务的采购跟踪与获客排序', () => {
     });
     await act(async () =>
       root.render(
-        <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+        <MemoryRouter>
           <TodayBusiness refreshKey={0} companyId="seller" onRefresh={() => {}} />
         </MemoryRouter>,
       ),

@@ -174,7 +174,7 @@ export default function App({ onLogout }: { onLogout: () => void }) {
   return (
     <ConfigProvider locale={zhCN} theme={theme}>
       <AntdApp>
-        <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+        <BrowserRouter>
           <RoutedBoundary>
             <Suspense fallback={<RouteLoading />}>
               <WorkspaceScope>
