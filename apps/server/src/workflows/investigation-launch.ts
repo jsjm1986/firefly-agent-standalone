@@ -88,7 +88,7 @@ export async function startInvestigationLoop(
     .filter(Boolean)
     .join('\n');
   const posted = await deps.runtime.postMessage(thread.id, initial);
-  return { threadId: thread.id, investigationKey: inv.investigationKey, runId: posted.run.id };
+  return { threadId: thread.id, investigationKey: inv.investigationKey, runId: posted.run.id, reused: false };
 }
 
 /**

@@ -65,6 +65,7 @@ import { assertReplyCurrent, replyDraftId, reusableReply } from './reply-basis.j
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { generateUseHypotheses, HYPOTHESIZED_USE_KIND, serializeHypotheses } from './use-hypotheses.js';
 import { defineWorkflow, StepRetriesExhaustedError, type WorkflowContext, type WorkflowDefinition } from '@firefly/durable';
 import {
   assertOpportunityCreateEligible,
@@ -807,6 +808,39 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
         added: persisted.claims.filter((claim) => !(claim as { inheritedFrom?: string }).inheritedFrom).length,
         inherited: persisted.claims.filter((claim) => Boolean((claim as { inheritedFrom?: string }).inheritedFrom)).length,
       };
+      // 批次 C 增强层（方案 5.1）：缺用途产品触发推测用途生成——持久化独立隔离层（HYPOTHESIZED_USE），
+      // 供澄清提问变形确认式。模型成本门控：仅在有缺口且 chatProvider 可用时执行；失败诚实静默（推测非必需）。
+      if (deps.chatProvider) {
+        try {
+          const { profileProducts, profileReadiness, seriesFamilyOf } = await import('./profile-readiness.js');
+          const { loadBusinessClaims } = await import('../db/profile-facts.js');
+          const workingClaims = await loadBusinessClaims(repository, p, input.companyId, undefined, 'working').catch(() => []);
+          const products = profileProducts(workingClaims, persisted.profile);
+          const missingUse = products.filter((name) => {
+            const readiness = profileReadiness(workingClaims, name, seriesFamilyOf(persisted.profile, name));
+            return readiness.hasProduct && !readiness.hasUse;
+          });
+          if (missingUse.length > 0) {
+            const company = await repository.getCompany(p, input.companyId).catch(() => null);
+            const hypotheses = await generateUseHypotheses({
+              chatProvider: deps.chatProvider,
+              products: missingUse,
+              enterpriseContext: `${company?.legalName ?? ''} ${company?.industry ?? ''}`.trim(),
+            });
+            if (hypotheses.length > 0) {
+              await repository.updateWorkspaceRecord(
+                p,
+                input.companyId,
+                HYPOTHESIZED_USE_KIND,
+                'latest',
+                serializeHypotheses(hypotheses) as never,
+              );
+            }
+          }
+        } catch {
+          // 推测生成失败不阻断摄入主流程——推测只是澄清弹药，非必需产物
+        }
+      }
       return {
         profile: persisted.profile,
         claims: persisted.claims,

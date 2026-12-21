@@ -189,6 +189,24 @@ export async function buildWorkflowOutcomeBlocks(repository: Repository, snapsho
         repository.listSources(principal, companyId),
       ]);
       const blocks = [companyProfileSummaryBlock(profile, company)];
+      // 批次 C 差异标注前端可见化（方案 5.2「明确标注变化」）：重复摄入时用户先看懂「这次变了什么」——
+      // 新增与继承分别计数；继承即已复核结果不重审，全部新增（首次摄入）时不赘述。
+      const diff = rec(output['diff']);
+      const added = typeof diff?.['added'] === 'number' ? (diff['added'] as number) : null;
+      const inherited = typeof diff?.['inherited'] === 'number' ? (diff['inherited'] as number) : null;
+      if (inherited !== null && inherited > 0) {
+        blocks.push(
+          uiBlock(
+            'Notice',
+            {
+              level: 'info',
+              title: '本次摄入变化',
+              content: `新增 ${added ?? 0} 条事实；${inherited} 条沿用已复核结论，无需重复审批。`,
+            },
+            '摄入差异摘要',
+          ),
+        );
+      }
       const claimsBlock = await claimReviewListBlock(repository, principal, companyId, claims, sources);
       if (claimsBlock) blocks.push(claimsBlock);
       if (typeof output['clarificationRunId'] === 'string') {

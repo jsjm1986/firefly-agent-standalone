@@ -1,3 +1,4 @@
+import { HYPOTHESIZED_USE_KIND, parseHypotheses } from './use-hypotheses.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { defineWorkflow, type WorkflowDefinition } from '@firefly/durable';
@@ -118,6 +119,15 @@ export async function pendingProfileQuestion(
       impact: '确认产品和用途后可生成用于选择目标市场的报告。',
     });
   }
+  // 批次 C 增强层（方案 5.1/5.3）：加载推测用途——推测在案时用途问题从开放式转确认式。
+  // 推测只是提问弹药：显示「推测用途」标注供用户低成本确认，绝不写入 facts（独立隔离层）。
+  const hypothesizedRows = await repository.listWorkspaceRecords(principal, companyId, HYPOTHESIZED_USE_KIND).catch(() => []);
+  const useHypotheses = new Map<string, { hypothesizedUse: string; basis: string }>();
+  for (const row of hypothesizedRows) {
+    for (const h of parseHypotheses(row.data)) {
+      if (!useHypotheses.has(h.product)) useHypotheses.set(h.product, { hypothesizedUse: h.hypothesizedUse, basis: h.basis });
+    }
+  }
   for (const product of scoped) {
     const status = profileReadiness(facts, product, seriesFamilyOf(profile, product));
     const pending = factsForProduct(waiting, product);
@@ -129,14 +139,20 @@ export async function pendingProfileQuestion(
         question: `「${product}」是否为本企业当前提供的产品或服务？可以用一句话说明应用场景，或补交资料。`,
         impact: '将本企业能供应的产品与待核实的产品线区分开。',
       });
-    if (!status.hasUse && !pending.some(isUseFact))
+    if (!status.hasUse && !pending.some(isUseFact)) {
+      // 推测在案→确认式问法（方案 5.3 示例形态：负担从「组织描述」降为「确认/修改/稍后」）；
+      // 无推测→保持开放式（诚实不编造推测）。
+      const hypothesis = useHypotheses.get(product);
       questions.push({
         key: keyFor('application', product),
         field: 'application',
         product,
-        question: `「${product}」主要用于什么场景？请补充典型用途或对应规格书。`,
+        question: hypothesis
+          ? `我从资料里看到了「${product}」。推测用途：${hypothesis.hypothesizedUse}（推测用途，依据：${hypothesis.basis}）。这个方向对吗？可以回复"正确"确认、直接告诉我修改，或稍后补充。`
+          : `「${product}」主要用于什么场景？请补充典型用途或对应规格书。`,
         impact: '用于匹配市场需求和识别买家的采购角色。',
       });
+    }
     const proposedUse = publicUseProposal(facts, product);
     if (
       proposedUse &&
