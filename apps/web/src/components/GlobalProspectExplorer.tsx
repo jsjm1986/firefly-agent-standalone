@@ -45,7 +45,9 @@ const DIM_FILTER_TABS: Array<{ key: DimFilter; label: string }> = [
 /** 0.4 评分诚实化：AI 研判过的候选其 matchScore 才是资格分；HEURISTIC/UNVERIFIED 的只是搜索相关度，不得参与排序加分与百分比展示。
  * 批次 B（方案 4.3）：服务端 qualification 视图优先——四入口同一份事实；前端本函数仅为服务端未下发时的兼容回退。 */
 function isAiReviewed(item: { aiQualificationStage?: string; aiVerdict?: string; qualification?: { status: string } }): boolean {
-  if (item.qualification) return item.qualification.status === 'QUALIFIED_BUYER' || item.qualification.status === 'PARTNER';
+  // 批次 E：PROVEN_DEMAND/ACTIONABLE_OPPORTUNITY 系 QUALIFIED_BUYER 的攀升态——研判凭证更完备，必须计入已研判
+  if (item.qualification)
+    return ['QUALIFIED_BUYER', 'PARTNER', 'PROVEN_DEMAND', 'ACTIONABLE_OPPORTUNITY'].includes(item.qualification.status);
   if (item.aiQualificationStage === 'SNIPPET_AI' || item.aiQualificationStage === 'WEBSITE_DEEP_AI') return true;
   if (!item.aiQualificationStage && item.aiVerdict && item.aiVerdict !== 'UNVERIFIED') return true;
   return false;
@@ -1438,6 +1440,33 @@ export function GlobalProspectExplorer({
                                 </>
                               )}
                             </div>
+                            {/* 批次 E（方案批次 E 完成标志）：证据/缺口/下一动作三要素透出——每个优先对象都有据可查、有缺诚实、有路可走 */}
+                            {item.qualification?.evidence || item.qualification?.gaps?.length || item.qualification?.nextStepHint ? (
+                              <div className="pe-qualification-trail">
+                                {item.qualification?.evidence
+                                  ? Object.entries(item.qualification.evidence)
+                                      .slice(0, 3)
+                                      .map(([dim, quote]) => (
+                                        <div key={dim} className="pe-trail-line" title={`${dim}逐字证据`}>
+                                          <span className="pe-trail-dim">{dim}</span>
+                                          <span className="pe-trail-quote">「{quote.length > 80 ? quote.slice(0, 80) + '…' : quote}」</span>
+                                        </div>
+                                      ))
+                                  : null}
+                                {item.qualification?.gaps?.length ? (
+                                  <div className="pe-trail-line pe-trail-gap" title="诚实缺口——待核实项，不编造">
+                                    <span className="pe-trail-dim">缺口</span>
+                                    <span className="pe-trail-quote">{item.qualification.gaps.slice(0, 2).join('；')}</span>
+                                  </div>
+                                ) : null}
+                                {item.qualification?.nextStepHint ? (
+                                  <div className="pe-trail-line pe-trail-next" title="服务端派生的下一动作">
+                                    <span className="pe-trail-dim">下一步</span>
+                                    <span className="pe-trail-quote">{item.qualification.nextStepHint}</span>
+                                  </div>
+                                ) : null}
+                              </div>
+                            ) : null}
                             {item.discoveredEmails?.length || portalLink || item.lei ? (
                               <div className="pe-contact-strip">
                                 {item.lei ? <code>法人码 {item.lei}</code> : null}

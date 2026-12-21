@@ -73,3 +73,125 @@ describe('统一资格状态（方案 4.3）', () => {
     expect(v.isDirectBuyer).toBe(true);
   });
 });
+
+describe('批次 E 两状态接通：已证实需求/可跟进商机——采购证据与窗口核验派生', () => {
+  const qualifiedBase = {
+    legalName: 'WeMott GmbH',
+    qualificationId: 'q1',
+    aiVerdict: 'QUALIFIED_BUYER',
+    matchScore: 82,
+  };
+
+  it('采购在期+逐字证据+角色明确——派生 PROVEN_DEMAND 已证实需求', () => {
+    const v = qualificationStatusOf({
+      ...qualifiedBase,
+      qualificationDimensions: {
+        purchaseTiming: { value: '在期', evidence: 'Ausschreibung für 500 Elektrofahrzeuge, Einreichfrist 15.03.2026' },
+        buyerRole: { value: '进口分销采购决策', evidence: 'Importeur und Grosshaendler' },
+        entityReal: { value: '是', evidence: 'Impressum' },
+      },
+    });
+    expect(v.status).toBe('PROVEN_DEMAND');
+    expect(v.isDirectBuyer).toBe(true);
+  });
+
+  it('已结束采购不得算近期商机（方案红线）：purchaseTiming=历史——禁派生 ACTIONABLE/PROVEN', () => {
+    const v = qualificationStatusOf({
+      ...qualifiedBase,
+      qualificationDimensions: {
+        purchaseTiming: { value: '历史', evidence: '2023 年招标已结束交付' },
+        buyerRole: { value: '采购决策', evidence: 'x' },
+        contactability: { value: '已定位', evidence: 'procurement@wemott.de 官网公示' },
+      },
+    });
+    expect(v.status).not.toBe('PROVEN_DEMAND');
+    expect(v.status).not.toBe('ACTIONABLE_OPPORTUNITY');
+    expect(v.status).toBe('QUALIFIED_BUYER');
+  });
+
+  it('在期证据+联系人已定位——派生 ACTIONABLE_OPPORTUNITY 可跟进商机', () => {
+    const v = qualificationStatusOf({
+      ...qualifiedBase,
+      qualificationDimensions: {
+        purchaseTiming: { value: '在期', evidence: 'Einreichfrist 15.03.2026' },
+        buyerRole: { value: '采购决策', evidence: 'x' },
+        contactability: { value: '已定位', evidence: 'Einkauf: Herr Schmidt, schnittstelle@wemott.de' },
+      },
+    });
+    expect(v.status).toBe('ACTIONABLE_OPPORTUNITY');
+    expect(v.displayScore).toBe(82);
+  });
+
+  it('证据空缺诚实降级：purchaseTiming 未知——停留 QUALIFIED_BUYER 不攀升高状态', () => {
+    const v = qualificationStatusOf({
+      ...qualifiedBase,
+      qualificationDimensions: {
+        purchaseTiming: { value: '未知', evidence: '' },
+      },
+    });
+    expect(v.status).toBe('QUALIFIED_BUYER');
+  });
+
+  it('无 dimensions 输入（装配未联查）——行为与批次 B 一致不回归', () => {
+    const v = qualificationStatusOf(qualifiedBase);
+    expect(v.status).toBe('QUALIFIED_BUYER');
+  });
+});
+
+describe('批次 E 完成标志：每个优先对象都有证据、缺口和下一动作（方案批次 E 验收）', () => {
+  const base = {
+    legalName: 'WeMott GmbH',
+    qualificationId: 'q1',
+    aiVerdict: 'QUALIFIED_BUYER',
+    matchScore: 82,
+  };
+
+  it('证据透出：dimensions 带逐字证据的维度汇入视图 evidence 摘要', () => {
+    const v = qualificationStatusOf({
+      ...base,
+      qualificationDimensions: {
+        purchaseTiming: { value: '在期', evidence: 'Einreichfrist 15.03.2026' },
+        buyerRole: { value: '采购决策', evidence: 'Importeur' },
+      },
+    });
+    expect(v.evidence).toBeTruthy();
+    expect(JSON.stringify(v.evidence)).toContain('Einreichfrist');
+  });
+
+  it('缺口透出：未知维度汇入视图 gaps——诚实标注待核', () => {
+    const v = qualificationStatusOf({
+      ...base,
+      qualificationDimensions: {
+        purchaseTiming: { value: '在期', evidence: 'Einreichfrist 15.03.2026' },
+        contactability: { value: '未定位', evidence: '' },
+      },
+    });
+    expect(Array.isArray(v.gaps)).toBe(true);
+    expect(v.gaps!.some((g) => g.includes('contactability') || g.includes('联系'))).toBe(true);
+  });
+
+  it('下一动作动态化：联系方式未定位的已证实需求——下一动作指向核实联系人而非泛泛提示', () => {
+    const v = qualificationStatusOf({
+      ...base,
+      qualificationDimensions: {
+        purchaseTiming: { value: '在期', evidence: 'Einreichfrist 15.03.2026' },
+        contactability: { value: '未定位', evidence: '' },
+      },
+    });
+    expect(v.status).toBe('PROVEN_DEMAND');
+    expect(v.nextStepHint).toMatch(/联系|人员|责任人/);
+  });
+
+  it('无未知缺口时 gaps 为空或缺省——不编造缺口', () => {
+    const v = qualificationStatusOf({
+      ...base,
+      qualificationDimensions: {
+        purchaseTiming: { value: '在期', evidence: 'x' },
+        contactability: { value: '已定位', evidence: 'y' },
+        entityReal: { value: '是', evidence: 'z' },
+        productRelevance: { value: '直接', evidence: 'w' },
+      },
+    });
+    expect(!v.gaps || v.gaps.length === 0).toBe(true);
+  });
+});

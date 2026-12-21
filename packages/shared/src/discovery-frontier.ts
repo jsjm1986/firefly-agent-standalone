@@ -209,6 +209,10 @@ export type ProspectPoolItem = {
     displayScore: number | null;
     isDirectBuyer: boolean;
     nextStepHint: string;
+    /** 批次 E（方案批次 E 完成标志）：在案逐字证据摘要（维度标签→证据原文）。 */
+    evidence?: Record<string, string>;
+    /** 批次 E：诚实缺口清单（未知/未定位维度）。 */
+    gaps?: string[];
   };
   aiBuyerCategory?: string;
   aiDemandReason?: string;

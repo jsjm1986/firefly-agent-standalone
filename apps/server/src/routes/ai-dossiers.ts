@@ -88,7 +88,7 @@ import {
   probeDataSource,
   type DataSourceHealthStore,
 } from '../workflows/data-source-probes.js';
-import { qualificationStatusOf } from '../workflows/qualification-status.js';
+import { qualificationStatusOf, buildQualificationDimsIndex } from '../workflows/qualification-status.js';
 import {
   REGION_PRESET_PACKS,
   getGlobalMarketPortfolio,
@@ -602,7 +602,20 @@ export async function registerAiDossierRoutes(app: FastifyInstance, deps: AiDoss
       ensureAiBlueprint: false,
     });
     // 批次 B（方案 4.3）：统一资格状态随条目下发——市场页与托管/对话读同一份服务端事实
-    return { frontier, prospects: prospects.map((item) => ({ ...item, qualification: qualificationStatusOf(item) })) };
+    // 批次 E（方案 7.1）：联查九维证据注入——与 workbench 同一份派生事实
+    const qualificationDims = await buildQualificationDimsIndex(deps.repository, request.user, companyId).catch(() => new Map());
+    return {
+      frontier,
+      prospects: prospects.map((item) => ({
+        ...item,
+        qualification: qualificationStatusOf({
+          ...item,
+          ...(item.qualificationId && qualificationDims.has(item.qualificationId)
+            ? { qualificationDimensions: qualificationDims.get(item.qualificationId) }
+            : {}),
+        }),
+      })),
+    };
   });
 
   app.post('/api/v1/companies/:companyId/discovery/frontier/replan', { preHandler: requireRole(...writeRoles) }, async (request) => {

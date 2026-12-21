@@ -618,6 +618,13 @@ AI-first 扩展不另建跨租户共享表：`COMPANY_AI_PROFILE`、`MARKET_AI_P
 - **中断恢复**：`recoverInterruptedInvestigations` 在服务启动时（initialRecovery 后）跨租户扫描 RUNNING 调查——无活跃 run 者注入「继续」指令重驱（预算计数器在案续跑不重置），重驱上限 2 次防崩溃循环，超上限诚实标 FAILED 不假 RUNNING 泄漏。扫描按托管看门狗模式（systemPrincipal+成员归属，急停尊重）。
 - **安全红线·工具白名单**：`runtime.resolveAllowedToolNames` 按线程解析允许工具集——**声明面**（模型看不到集合外工具）+**执行面**（幻觉调用机械拒绝）双重过滤。调查线程白名单=调查十二件（minus investigate_start——嵌套禁止）+内部研究读取件；红线三件：无外发（email_send——触达系对外承诺级必经人）、无审批决定（claim_decide 等人工位不可代劳）、无嵌套调查。人格是软约束，装载是硬约束。非调查线程返回 null 不限制（有人在场，由人格与审批流治理）。
 
+**批次 E 完成商业跟进（执行方案 7.1-7.4 · 完成标志「每个优先对象都有证据、缺口和下一动作，已结束采购不算近期商机」）**：
+- **两状态真实可达**：`qualificationStatusOf` 扩展九维证据驱动派生——`purchaseTiming=在期+逐字证据` 攀升 PROVEN_DEMAND（已证实需求）；再叠 `contactability=已定位+证据` 攀升 ACTIONABLE_OPPORTUNITY（可跟进商机）。**机械红线：purchaseTiming=历史禁攀升——已结束采购无论联系人多完备都不算近期商机**（mutation 红绿闭环）。存储不变（verdict 仍 QUALIFIED_BUYER）派生统一——架构干净。
+- **装配联查**：`buildQualificationDimsIndex` 一次性构建 qualificationId→九维证据索引（防 N+1），workbench snapshot 与 frontier 路由双装配点共用——四入口同一份派生事实。pool item 的 investigationKey+qualificationId 引用链（批次 B 落库）为联查路径。
+- **三要素透出**：视图新增 `evidence`（带逐字证据维度原文摘要）/`gaps`（未知/未定位维度诚实清单，不编造）/动态 `nextStepHint`（缺口驱动——联系方式未定位的在期需求优先核实责任人而非泛泛提示）。前端 Explorer 台账行内透出（证据/缺口/下一步三块）。
+- **连锁修复**：前端 `isAiReviewed` 补认两攀升态（否则证据更完备的候选反被判未研判）。
+- 采购链深度六模块（purchase-trails/decision-chain/contact-assurance/procurement-watch 等）能力本在案——批次 E 接通的是**状态派生与视图透出**层；联系方式分层核实（7.3）/跟进倒排（7.4）/反馈学习（7.5）系既有深度实现继续服役。
+
 **成本刹车（1.4，后端确定性强制）**：
 - 查询类动作（web_search/procurement/supply_chain）与抓取类动作（fetch_page/deepdive）各有次数硬顶（AGENT_INVESTIGATION_MAX_QUERIES 默认 15 / AGENT_INVESTIGATION_MAX_FETCHES 默认 30）——耗尽即拒并指引「缺口声明+充分性收尾」，软返回非错误（避免触发失败熔断器语义混淆）。
 - 零产出熔断：连续 5 次消费动作无产出（登记/缺口/计划调整）即硬拒，3 次起输出警告；产出动作重置连击。

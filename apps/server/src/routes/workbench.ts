@@ -14,7 +14,7 @@ import { authenticate } from '../auth/index.js';
 import type { Repository, DiscoveryLeadMatch } from '../db/types.js';
 import { contactPolicies } from '../db/contact-policy.js';
 import { PROSPECT_POOL_KIND } from '../workflows/discovery-frontier.js';
-import { qualificationStatusOf } from '../workflows/qualification-status.js';
+import { qualificationStatusOf, buildQualificationDimsIndex } from '../workflows/qualification-status.js';
 
 const originSchema = z.object({ assessment: z.object({ procurementResearch: z.unknown() }) });
 function research(profile: Record<string, unknown>) {
@@ -121,20 +121,34 @@ export function registerWorkbench(app: FastifyInstance, repository: Repository, 
     const { companyId } = z.object({ companyId: z.string().uuid() }).parse(request.params);
     const company = await repository.getCompany(p, companyId);
     if (!company) throw new AppError(404, 'COMPANY_NOT_FOUND', '企业不存在');
-    const [customers, channels, conversations, quotes, orders, leads, pools, opportunities, { blocked }, sources, claims] =
-      await Promise.all([
-        repository.listCustomers(p, companyId),
-        repository.listCompanyChannels(p, companyId),
-        repository.listConversations(p, companyId),
-        repository.listQuoteVersions(p.tenantId, companyId),
-        repository.listWorkspaceRecords(p, companyId, 'TRADE_ORDER'),
-        repository.searchDiscoveryLeads(p, companyId, { limit: 100, activeWithTotal: true, perProduct: true }).then(leadPage),
-        repository.listWorkspaceRecords(p, companyId, PROSPECT_POOL_KIND),
-        repository.listOpportunities(p, companyId),
-        contactPolicies(repository, p, companyId),
-        repository.listSources(p, companyId),
-        loadBusinessClaims(repository, p, companyId),
-      ]);
+    const [
+      customers,
+      channels,
+      conversations,
+      quotes,
+      orders,
+      leads,
+      pools,
+      opportunities,
+      { blocked },
+      sources,
+      claims,
+      qualificationDims,
+    ] = await Promise.all([
+      repository.listCustomers(p, companyId),
+      repository.listCompanyChannels(p, companyId),
+      repository.listConversations(p, companyId),
+      repository.listQuoteVersions(p.tenantId, companyId),
+      repository.listWorkspaceRecords(p, companyId, 'TRADE_ORDER'),
+      repository.searchDiscoveryLeads(p, companyId, { limit: 100, activeWithTotal: true, perProduct: true }).then(leadPage),
+      repository.listWorkspaceRecords(p, companyId, PROSPECT_POOL_KIND),
+      repository.listOpportunities(p, companyId),
+      contactPolicies(repository, p, companyId),
+      repository.listSources(p, companyId),
+      loadBusinessClaims(repository, p, companyId),
+      // 批次 E（方案 7.1）：调查记录随快照联查——qualificationId→九维证据索引（防逐条 N+1）
+      buildQualificationDimsIndex(repository, p, companyId),
+    ]);
     const recent = await repository.listRecentConversationMessages(
       p,
       conversations.map((c) => c.id),
@@ -263,7 +277,16 @@ export function registerWorkbench(app: FastifyInstance, repository: Repository, 
         items: (Array.isArray(data['items']) ? (data['items'] as ProspectPoolItem[]) : [])
           .filter((item) => !['DISMISSED'].includes(item.status))
           // 批次 B（方案 4.3）：每条附加服务端统一资格状态——四入口同一份事实，未研判不显示百分比
-          .map((item) => ({ ...item, qualification: qualificationStatusOf(item) })),
+          // 批次 E（方案 7.1）：联查九维证据注入——驱动已证实需求/可跟进商机派生；缺证保守不攀升
+          .map((item) => ({
+            ...item,
+            qualification: qualificationStatusOf({
+              ...item,
+              ...(item.qualificationId && qualificationDims.has(item.qualificationId)
+                ? { qualificationDimensions: qualificationDims.get(item.qualificationId) }
+                : {}),
+            }),
+          })),
       })),
     };
   });

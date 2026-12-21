@@ -1101,3 +1101,37 @@
   color: #94a3b8;
   font-weight: 500;
 }
+
+/* 批次 E（方案批次 E 完成标志）：证据/缺口/下一动作三要素透出 */
+.pe-qualification-trail {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-left: 2px solid var(--pe-accent, #4a6fa5);
+  background: var(--pe-bg-subtle, rgba(74, 111, 165, 0.05));
+  font-size: 12px;
+  line-height: 1.5;
+}
+.pe-trail-line {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+.pe-trail-line + .pe-trail-line {
+  margin-top: 3px;
+}
+.pe-trail-dim {
+  flex: none;
+  font-weight: 600;
+  color: var(--pe-text-dim, #667);
+  min-width: 3.5em;
+}
+.pe-trail-quote {
+  color: var(--pe-text, #334);
+  word-break: break-all;
+}
+.pe-trail-gap .pe-trail-dim {
+  color: var(--pe-warn, #b26a00);
+}
+.pe-trail-next .pe-trail-dim {
+  color: var(--pe-accent, #4a6fa5);
+}
