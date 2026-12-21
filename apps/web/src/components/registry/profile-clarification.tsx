@@ -139,7 +139,12 @@ export function ProfileClarificationBlock({ runId }: { runId: string }) {
             <>
               <label>
                 <span>直接回复</span>
-                <textarea value={text} maxLength={1800} onChange={(event) => setText(event.target.value)} />
+                <textarea
+                  value={text}
+                  maxLength={1800}
+                  placeholder="仅针对上方问题的回复——吩咐新任务请用底部主输入框"
+                  onChange={(event) => setText(event.target.value)}
+                />
               </label>
               <div className="rg-action-bar">
                 <button
