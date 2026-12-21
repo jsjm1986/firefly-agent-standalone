@@ -195,19 +195,24 @@ a:hover {
 .md-body h2,
 .md-body h3,
 .md-body h4 {
-  margin: 14px 0 6px;
+  margin: 20px 0 7px;
   color: var(--ink);
-  font-weight: 620;
+  font-weight: 680;
   letter-spacing: -0.01em;
 }
 .md-body h2 {
-  font-size: 16px;
+  font-size: 17px;
 }
 .md-body h3 {
-  font-size: 14px;
+  font-size: 15px;
 }
 .md-body h4 {
-  font-size: 13.5px;
+  font-size: 14px;
+}
+/* 章节归属缩进：标题锚定页边，属下段落/列表/引用/表格统一退一档——
+   公文档案的层级结构；无标题的纯对话内容不受影响（选择器要求前置标题存在） */
+.md-body :is(h2, h3, h4) ~ :is(p, ul, ol, blockquote, .md-table-wrap) {
+  margin-left: 14px;
 }
 .md-body p {
   margin: 7px 0;

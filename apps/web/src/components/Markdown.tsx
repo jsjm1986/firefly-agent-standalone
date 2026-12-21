@@ -389,7 +389,9 @@ export function Markdown({ content, className }: { content: string; className?: 
           );
         }
         if (block.kind === 'list') {
-          return <div key={key}>{renderListNode(block.root, key, inRouter)}</div>;
+          // 列表直接以 ul/ol 作为块级节点输出，不再套无名 div——
+          // 保持 .md-body 内「标题-内容」扁平兄弟结构，章节归属缩进等排版规则才能命中。
+          return <Fragment key={key}>{renderListNode(block.root, key, inRouter)}</Fragment>;
         }
         return <p key={key}>{renderInline(block.text, key, inRouter)}</p>;
       })}

@@ -1396,7 +1396,14 @@
   border-bottom: 1px solid var(--line-soft, var(--line));
 }
 .cardfold-body {
-  padding: 2px 0 0;
+  padding: 12px 14px 14px;
+}
+/* 展开区边白由容器统一承担——内层块头/块体横向内距归零，
+   避免双层叠加，同时让所有展开内容（键值/证据/表格/文字）共享同一文档页边 */
+.cardfold-body .rg-block-head,
+.cardfold-body .rg-block-body {
+  padding-left: 0;
+  padding-right: 0;
 }
 /* 展开的折叠卡去掉内层重复边框：折叠行本身已承担卡片标题职责 */
 .cardfold-body .rg-block {
