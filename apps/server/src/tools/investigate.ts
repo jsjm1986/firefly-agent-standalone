@@ -58,6 +58,27 @@ export type InvestigationSource = {
   registeredAt: string;
 };
 export type InvestigationGap = { id: string; statement: string; reason: string; registeredAt: string };
+
+/**
+ * 持久化资格研判记录（批次 B · 执行方案 4.2）——「研判过」成为可验证事实：
+ * 绑定调查、主体、证据版本与获取时间；register_candidate 只引用研判 ID，
+ * verdict/matchScore 禁止调用方自报——零研判不能产生高分。
+ */
+export type QualificationRecord = {
+  id: string;
+  legalName: string;
+  domain: string;
+  verdict: string;
+  matchScore: number;
+  dimensions: Record<string, { value: string; evidence: string }>;
+  demandReason: string;
+  outreachAngle: string;
+  evidenceQuote: string;
+  /** 引文逐字锚定状态——false 时需求依据作废（诚实空缺），仍系合法研判记录。 */
+  anchored: boolean;
+  usedAi: boolean;
+  qualifiedAt: string;
+};
 export type EvidenceCacheEntry = {
   url: string;
   title: string;
@@ -83,6 +104,7 @@ export type InvestigationData = {
   frontierKey: string;
   status: 'RUNNING' | 'COMPLETED' | 'EXHAUSTED' | 'PAUSED';
   plan: InvestigationPlan | null;
+  qualifications: QualificationRecord[];
   sources: InvestigationSource[];
   gaps: InvestigationGap[];
   sufficiency: InvestigationSufficiency | null;
@@ -203,6 +225,7 @@ export async function createInvestigation(
     frontierKey: `${country ?? 'GLOBAL'}::${product ?? '通用'}`,
     status: 'RUNNING',
     plan: null,
+    qualifications: [],
     sources: [],
     gaps: [],
     sufficiency: null,
@@ -227,6 +250,7 @@ async function loadInvestigation(repo: Repository, p: Principal, companyId: stri
     gaps: data.gaps ?? [],
     evidenceCache: data.evidenceCache ?? [],
     plan: data.plan ?? null,
+    qualifications: data.qualifications ?? [],
     sufficiency: data.sufficiency ?? null,
   };
 }
@@ -920,12 +944,29 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
           );
         data.counters.qualifyCalls += 1;
         if (!isRealProvider(ctx.chatProvider)) {
+          // 批次 B：研判记录持久化——无 AI 的 UNVERIFIED 亦系合法研判结论，落库供登记引用
+          const rec: QualificationRecord = {
+            id: randomUUID(),
+            legalName: args.candidate.legalName,
+            domain,
+            verdict: 'UNVERIFIED',
+            matchScore: 0,
+            dimensions: unknownDimensions('无 AI 研判能力——全部维度诚实未知'),
+            demandReason: '',
+            outreachAngle: '',
+            evidenceQuote: '',
+            anchored: false,
+            usedAi: false,
+            qualifiedAt: new Date().toISOString(),
+          };
+          data.qualifications.push(rec);
           await saveInvestigation(ctx.repository, ctx.principal, companyId, investigationKey, data);
           return {
             output: {
               usedAi: false,
+              qualificationId: rec.id,
               verdict: 'UNVERIFIED',
-              dimensions: unknownDimensions('无 AI 研判能力——全部维度诚实未知'),
+              dimensions: rec.dimensions,
               honest: '当前环境无 AI 资格研判能力。候选可登记为 UNVERIFIED，维度全部未知，不得伪造评估。',
             },
             summary: `资格研判不可用（无 AI）：${args.candidate.legalName} 维度全未知`,
@@ -971,11 +1012,28 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
         await saveInvestigation(ctx.repository, ctx.principal, companyId, investigationKey, data);
         const parsed = extractJsonObject(res.content ?? '');
         if (!parsed) {
+          const rec: QualificationRecord = {
+            id: randomUUID(),
+            legalName: args.candidate.legalName,
+            domain,
+            verdict: 'UNVERIFIED',
+            matchScore: 0,
+            dimensions: unknownDimensions('AI 输出未解析——诚实未知'),
+            demandReason: '',
+            outreachAngle: '',
+            evidenceQuote: '',
+            anchored: false,
+            usedAi: true,
+            qualifiedAt: new Date().toISOString(),
+          };
+          data.qualifications.push(rec);
+          await saveInvestigation(ctx.repository, ctx.principal, companyId, investigationKey, data);
           return {
             output: {
               usedAi: true,
+              qualificationId: rec.id,
               verdict: 'UNVERIFIED',
-              dimensions: unknownDimensions('AI 输出未解析——诚实未知'),
+              dimensions: rec.dimensions,
               honest: 'AI 输出格式异常，按未知处理',
             },
             summary: `研判输出异常：${args.candidate.legalName} 按未知`,
@@ -986,15 +1044,34 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
         const anchored = isVerbatimAnchor(quote, material);
         const verdict = String(parsed['verdict'] ?? 'UNVERIFIED');
         const scoreRaw = Number(parsed['matchScore']);
+        const score = Number.isFinite(scoreRaw) ? Math.max(0, Math.min(100, Math.round(scoreRaw))) : 0;
+        // 批次 B：研判记录持久化——「研判过」成为可验证事实（绑定调查/主体/获取时间）
+        const rec: QualificationRecord = {
+          id: randomUUID(),
+          legalName: args.candidate.legalName,
+          domain,
+          verdict,
+          matchScore: score,
+          dimensions: (parsed['dimensions'] as Record<string, { value: string; evidence: string }>) ?? unknownDimensions('AI 未按维度输出'),
+          demandReason: anchored ? String(parsed['demandReason'] ?? '').slice(0, 300) : '',
+          outreachAngle: String(parsed['outreachAngle'] ?? '').slice(0, 200),
+          evidenceQuote: anchored ? quote.slice(0, 120) : '',
+          anchored,
+          usedAi: true,
+          qualifiedAt: new Date().toISOString(),
+        };
+        data.qualifications.push(rec);
+        await saveInvestigation(ctx.repository, ctx.principal, companyId, investigationKey, data);
         return {
           output: {
             usedAi: true,
+            qualificationId: rec.id,
             verdict,
-            dimensions: parsed['dimensions'] ?? unknownDimensions('AI 未按维度输出'),
-            matchScore: Number.isFinite(scoreRaw) ? Math.max(0, Math.min(100, Math.round(scoreRaw))) : 0,
-            demandReason: anchored ? String(parsed['demandReason'] ?? '').slice(0, 300) : '',
-            evidenceQuote: anchored ? quote.slice(0, 120) : '',
-            outreachAngle: String(parsed['outreachAngle'] ?? '').slice(0, 200),
+            dimensions: rec.dimensions,
+            matchScore: score,
+            demandReason: rec.demandReason,
+            evidenceQuote: rec.evidenceQuote,
+            outreachAngle: rec.outreachAngle,
             anchorVerdict: anchored ? 'ok' : '引文非材料逐字切片——需求依据已作废（诚实空缺）',
           },
           summary: `资格研判：${args.candidate.legalName.slice(0, 20)} → ${verdict}${anchored ? '' : '（锚定作废）'}`,
@@ -1005,7 +1082,7 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
     {
       name: 'investigate_register_candidate',
       description:
-        '登记一家企业进候选池。后端强制三道闸：①信息源域名机械拦截（议事系统/新闻/目录/政府门户永不入池）②evidenceQuote 必须是本调查实际抓取材料的逐字切片——编造转述即拒③域名/名称去重。资格研判（investigate_qualify）是入池必经闸——verdict 与分数须来自真实研判。',
+        '登记一家企业进候选池。后端强制四道闸：⓪资格引用——qualificationId 必须来自本调查 investigate_qualify 的持久化研判记录，主体须一致，verdict/分数禁止自报①信息源域名机械拦截（议事系统/新闻/目录/政府门户永不入池）②evidenceQuote 必须是本调查实际抓取材料的逐字切片③域名/名称去重。',
       riskLevel: 'write',
       approval: 'never',
       inputSchema: z.object({
@@ -1021,8 +1098,11 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
           sourceName: z.string().trim().min(2).max(200),
           sourceUrl: z.string().trim().url().max(500),
           evidenceQuote: z.string().trim().min(8).max(120),
-          verdict: z.enum(['QUALIFIED_BUYER', 'POTENTIAL_PARTNER', 'COMPETITOR', 'UPSTREAM_SUPPLIER', 'IRRELEVANT', 'UNVERIFIED']),
-          matchScore: z.number().int().min(0).max(100),
+          // 批次 B（方案 4.2）：资格研判是入池必经闸——verdict/matchScore 只取自持久化研判记录，
+          // 调用方禁止自报有效分数或研判阶段；qualificationId 为 investigate_qualify 的返回凭证。
+          qualificationId: z.string().trim().min(8).max(64),
+          verdict: z.string().trim().max(40).optional(),
+          matchScore: z.number().int().min(0).max(100).optional(),
           demandReason: z.string().trim().max(300).optional(),
           outreachAngle: z.string().trim().max(200).optional(),
           buyerCategory: z.string().trim().max(120).optional(),
@@ -1042,8 +1122,9 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
             sourceName: string;
             sourceUrl: string;
             evidenceQuote: string;
-            verdict: string;
-            matchScore: number;
+            qualificationId: string;
+            verdict?: string;
+            matchScore?: number;
             demandReason?: string;
             outreachAngle?: string;
             buyerCategory?: string;
@@ -1056,6 +1137,16 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
         const data = await loadInvestigation(ctx.repository, ctx.principal, companyId, investigationKey);
         const c = args.candidate;
         const domain = (c.domain ?? domainOf(c.websiteUrl ?? c.sourceUrl)).toLowerCase();
+
+        // 闸零（批次 B · 方案 4.2）：资格引用核验——verdict/matchScore 只取自持久化研判记录。
+        // 未执行资格研判直接登记（自报 97 分内存负例原型）/借用他企业研判 ID 均机械拒绝。
+        const qualification = data.qualifications.find((q) => q.id === c.qualificationId);
+        if (!qualification)
+          throw new Error('拒绝登记：资格研判是入池必经闸——先 investigate_qualify 获取研判 ID（qualificationId），禁止未研判自评分数登记');
+        const nameMatches = normalizeForAnchor(qualification.legalName) === normalizeForAnchor(c.legalName);
+        const domainMatches = !qualification.domain || !domain || qualification.domain === domain;
+        if (!nameMatches || !domainMatches)
+          throw new Error(`拒绝登记：研判记录主体（${qualification.legalName}）与登记候选不一致——资格研判与登记必须同一主体，不得张冠李戴`);
 
         // 闸一：信息源机械拦截——议事系统/新闻/目录/政府门户永不入候选池
         const mechanical = classifyHostMechanical(domain);
@@ -1119,13 +1210,14 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
           sourceUrl: c.sourceUrl,
           summary: c.summary,
           evidenceExcerpt: c.evidenceQuote,
-          matchScore: c.matchScore,
+          matchScore: qualification.matchScore,
           authorityScore: 0,
-          aiVerdict: c.verdict,
+          aiVerdict: qualification.verdict,
+          qualificationId: qualification.id,
           ...(c.buyerCategory ? { aiBuyerCategory: c.buyerCategory } : {}),
-          ...(c.demandReason ? { aiDemandReason: c.demandReason } : {}),
+          ...(qualification.demandReason ? { aiDemandReason: qualification.demandReason } : {}),
           aiEvidenceQuote: c.evidenceQuote,
-          ...(c.outreachAngle ? { aiOutreachAngle: c.outreachAngle } : {}),
+          ...(qualification.outreachAngle ? { aiOutreachAngle: qualification.outreachAngle } : {}),
           aiQualificationStage: cacheEntry.kind === 'page' ? 'WEBSITE_DEEP_AI' : 'SNIPPET_AI',
           status: 'NEW',
           discoveredAt: stamp,
@@ -1144,7 +1236,7 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
         await saveInvestigation(ctx.repository, ctx.principal, companyId, investigationKey, data);
         return {
           output: { ok: true, prospectId: item.id, stage: item.aiQualificationStage, poolSize: items.length },
-          summary: `候选入池：${c.legalName.slice(0, 24)}（${c.verdict}，锚定✓）`,
+          summary: `候选入池：${c.legalName.slice(0, 24)}（${qualification.verdict}，锚定✓）`,
         };
       },
     },

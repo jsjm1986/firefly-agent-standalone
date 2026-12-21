@@ -200,6 +200,16 @@ export type ProspectPoolItem = {
   supplierPortalUrl?: string;
   snowballFrom?: string;
   aiVerdict?: AiBuyerVerdict;
+  /** 批次 B（方案 4.2）：资格研判记录 ID——verdict/matchScore 的来源凭证，四入口统一资格状态的判定输入。 */
+  qualificationId?: string;
+  /** 批次 B（方案 4.3）：服务端统一资格状态视图——由后端装配下发，前端不得自行二次推导。 */
+  qualification?: {
+    status: string;
+    labelZh: string;
+    displayScore: number | null;
+    isDirectBuyer: boolean;
+    nextStepHint: string;
+  };
   aiBuyerCategory?: string;
   aiDemandReason?: string;
   /** BE-03 逐字锚定：demandReason 的原文证据切片（服务端校验出自取证材料，缺失即无依据）。 */

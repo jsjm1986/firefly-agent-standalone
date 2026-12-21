@@ -90,7 +90,10 @@ function investigatorScriptProvider(captured: { systemPrompts: string[] }) {
           investigationKey: 'SELF',
           candidate: { legalName: 'WeMott GmbH', domain: 'wemott.example.de', countryCode: 'DE' },
         });
-      if (toolNames === 4)
+      if (toolNames === 4) {
+        // 批次 B 合法流程：qualificationId 取自上一步研判工具的持久化回执
+        const lastTool = [...req.messages].reverse().find((m) => m.role === 'tool');
+        const qualPayload = JSON.parse((lastTool as { content: string }).content) as { output?: { qualificationId?: string } };
         return emit('investigate_register_candidate', {
           investigationKey: 'SELF',
           candidate: {
@@ -101,11 +104,10 @@ function investigatorScriptProvider(captured: { systemPrompts: string[] }) {
             sourceName: '官网',
             sourceUrl: 'https://wemott.example.de/',
             evidenceQuote: 'Importeur und Grosshaendler fuer elektrische Nutzfahrzeuge',
-            verdict: 'QUALIFIED_BUYER',
-            matchScore: 82,
-            demandReason: '德国电动商用车进口商，产品直接对口',
+            qualificationId: qualPayload.output?.qualificationId ?? 'missing-qid',
           },
         });
+      }
       if (toolNames === 5)
         return emit('investigate_note_gap', {
           investigationKey: 'SELF',
@@ -287,6 +289,14 @@ describe('Harness 后台调查循环（1.2）', () => {
         const emit = (name: string, args: unknown): ChatResponse => ({ content: null, toolCalls: [{ id: `b-${call}`, name, args }] });
         if (toolCount === 0) return emit('investigate_fetch_page', { investigationKey: 'SELF', url: 'https://wemott.example.de/' });
         if (toolCount === 1)
+          return emit('investigate_qualify', {
+            investigationKey: 'SELF',
+            candidate: { legalName: 'WeMott GmbH', domain: 'wemott.example.de', countryCode: 'DE' },
+          });
+        if (toolCount === 2) {
+          // 批次 B 合法流程：先取研判 ID——再以编造引文登记，验证锚定闸在资格闸通过后仍独立执法
+          const lastTool = [...req.messages].reverse().find((m) => m.role === 'tool');
+          const qualPayload = JSON.parse((lastTool as { content: string }).content) as { output?: { qualificationId?: string } };
           return emit('investigate_register_candidate', {
             investigationKey: 'SELF',
             candidate: {
@@ -297,10 +307,10 @@ describe('Harness 后台调查循环（1.2）', () => {
               sourceName: '官网',
               sourceUrl: 'https://wemott.example.de/',
               evidenceQuote: '凭空编造不存在的引文字符串',
-              verdict: 'QUALIFIED_BUYER',
-              matchScore: 90,
+              qualificationId: qualPayload.output?.qualificationId ?? 'missing-qid',
             },
           });
+        }
         return { content: '结束', toolCalls: [] };
       },
     };

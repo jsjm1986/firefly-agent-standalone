@@ -14,6 +14,7 @@ import { authenticate } from '../auth/index.js';
 import type { Repository, DiscoveryLeadMatch } from '../db/types.js';
 import { contactPolicies } from '../db/contact-policy.js';
 import { PROSPECT_POOL_KIND } from '../workflows/discovery-frontier.js';
+import { qualificationStatusOf } from '../workflows/qualification-status.js';
 
 const originSchema = z.object({ assessment: z.object({ procurementResearch: z.unknown() }) });
 function research(profile: Record<string, unknown>) {
@@ -259,9 +260,10 @@ export function registerWorkbench(app: FastifyInstance, repository: Repository, 
       pools: pools.map(({ recordKey, data }) => ({
         key: recordKey,
         product: data['productName'],
-        items: (Array.isArray(data['items']) ? (data['items'] as ProspectPoolItem[]) : []).filter(
-          (item) => !['DISMISSED'].includes(item.status),
-        ),
+        items: (Array.isArray(data['items']) ? (data['items'] as ProspectPoolItem[]) : [])
+          .filter((item) => !['DISMISSED'].includes(item.status))
+          // 批次 B（方案 4.3）：每条附加服务端统一资格状态——四入口同一份事实，未研判不显示百分比
+          .map((item) => ({ ...item, qualification: qualificationStatusOf(item) })),
       })),
     };
   });

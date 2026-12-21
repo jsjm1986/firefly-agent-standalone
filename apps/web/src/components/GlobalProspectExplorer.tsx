@@ -42,8 +42,10 @@ const DIM_FILTER_TABS: Array<{ key: DimFilter; label: string }> = [
   { key: 'SNOWBALL', label: '雪球裂变' },
 ];
 
-/** 0.4 评分诚实化：AI 研判过的候选其 matchScore 才是资格分；HEURISTIC/UNVERIFIED 的只是搜索相关度，不得参与排序加分与百分比展示。 */
-function isAiReviewed(item: { aiQualificationStage?: string; aiVerdict?: string }): boolean {
+/** 0.4 评分诚实化：AI 研判过的候选其 matchScore 才是资格分；HEURISTIC/UNVERIFIED 的只是搜索相关度，不得参与排序加分与百分比展示。
+ * 批次 B（方案 4.3）：服务端 qualification 视图优先——四入口同一份事实；前端本函数仅为服务端未下发时的兼容回退。 */
+function isAiReviewed(item: { aiQualificationStage?: string; aiVerdict?: string; qualification?: { status: string } }): boolean {
+  if (item.qualification) return item.qualification.status === 'QUALIFIED_BUYER' || item.qualification.status === 'PARTNER';
   if (item.aiQualificationStage === 'SNIPPET_AI' || item.aiQualificationStage === 'WEBSITE_DEEP_AI') return true;
   if (!item.aiQualificationStage && item.aiVerdict && item.aiVerdict !== 'UNVERIFIED') return true;
   return false;
@@ -1443,14 +1445,17 @@ export function GlobalProspectExplorer({
                           <div className="pe-score-stack">
                             {isAiReviewed(item) ? (
                               <>
-                                <span>匹配 {item.matchScore}</span>
+                                {/* 批次 B：分数以服务端统一视图 displayScore 为权威——fallback 裸分仅兼容期 */}
+                                <span>匹配 {item.qualification?.displayScore ?? item.matchScore}</span>
                                 <div className="pe-score-bar">
-                                  <span style={{ width: `${Math.min(100, item.matchScore)}%` }} />
+                                  <span style={{ width: `${Math.min(100, item.qualification?.displayScore ?? item.matchScore)}%` }} />
                                 </div>
                               </>
                             ) : (
                               <span className="pe-tag pe-tag-muted">待研判</span>
                             )}
+                            {/* 批次 B（方案 4.3）：统一资格状态标签——四入口同一口径 */}
+                            {item.qualification ? <span className="pe-metric-sub">{item.qualification.labelZh}</span> : null}
                             <span className="pe-metric-sub">权威 {item.authorityScore}</span>
                           </div>
                         </td>

@@ -88,6 +88,7 @@ import {
   probeDataSource,
   type DataSourceHealthStore,
 } from '../workflows/data-source-probes.js';
+import { qualificationStatusOf } from '../workflows/qualification-status.js';
 import {
   REGION_PRESET_PACKS,
   getGlobalMarketPortfolio,
@@ -600,7 +601,8 @@ export async function registerAiDossierRoutes(app: FastifyInstance, deps: AiDoss
       chatProvider: deps.chatProvider,
       ensureAiBlueprint: false,
     });
-    return { frontier, prospects };
+    // 批次 B（方案 4.3）：统一资格状态随条目下发——市场页与托管/对话读同一份服务端事实
+    return { frontier, prospects: prospects.map((item) => ({ ...item, qualification: qualificationStatusOf(item) })) };
   });
 
   app.post('/api/v1/companies/:companyId/discovery/frontier/replan', { preHandler: requireRole(...writeRoles) }, async (request) => {

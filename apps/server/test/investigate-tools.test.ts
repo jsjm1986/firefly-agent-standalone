@@ -90,6 +90,17 @@ async function fixture(opts?: { webTools?: ReturnType<typeof fakeWebTools>; chat
   return { ...app, principal, seeded, ctx, tools, investigationKey: inv.investigationKey };
 }
 
+/** 批次 B 合法流程辅助：先资格研判拿 ID（登记必经闸）。 */
+async function qualifyFor(f: Awaited<ReturnType<typeof fixture>>, legalName: string, domain: string, url: string): Promise<string> {
+  const q = await findTool(f.tools, 'investigate_qualify').execute(f.ctx, {
+    investigationKey: f.investigationKey,
+    candidate: { legalName, domain, url },
+  });
+  const id = (q.output as { qualificationId?: string }).qualificationId;
+  if (!id) throw new Error('qualify 未返回 qualificationId');
+  return id;
+}
+
 describe('调查能力工具集', () => {
   it('十二工具全部注册进 server 工具表', async () => {
     const tools = createServerTools();
@@ -220,11 +231,19 @@ describe('调查能力工具集', () => {
     expect(data.evidenceCache.some((e) => e.url.includes('empty'))).toBe(false);
   });
 
-  it('锚定负例一：证据缓存无该来源抓取记录——拒绝登记（禁止凭记忆编造）', async () => {
+  it('锚定负例一（批次 B 语义升级）：未抓取即无法研判——闸零+材料闸联合封闭凭空登记路径', async () => {
     const f = await fixture({ webTools: fakeWebTools() });
-    const tool = findTool(f.tools, 'investigate_register_candidate');
+    // 批次 B 后「无抓取直接登记」在逻辑上已不可能：闸零要求研判 ID，而 qualify 自身要求已抓取材料——
+    // 原「证据缓存无记录」场景被前移到 qualify 阶段封闭。本测试验证该联合封闭性。
     await expect(
-      tool.execute(f.ctx, {
+      findTool(f.tools, 'investigate_qualify').execute(f.ctx, {
+        investigationKey: f.investigationKey,
+        candidate: { legalName: 'WeMott GmbH', domain: 'wemott.example.de', url: 'https://wemott.example.de/' },
+      }),
+    ).rejects.toThrow(/尚未抓取/);
+    // 无研判 ID 直接登记——闸零拒绝
+    await expect(
+      findTool(f.tools, 'investigate_register_candidate').execute(f.ctx, {
         investigationKey: f.investigationKey,
         candidate: {
           legalName: 'WeMott GmbH',
@@ -234,11 +253,10 @@ describe('调查能力工具集', () => {
           sourceName: '官网',
           sourceUrl: 'https://wemott.example.de/',
           evidenceQuote: 'Importeur und Grosshaendler fuer elektrische Nutzfahrzeuge',
-          verdict: 'QUALIFIED_BUYER',
-          matchScore: 80,
+          qualificationId: '00000000-0000-0000-0000-000000000000',
         },
       }),
-    ).rejects.toThrow(/证据缓存中没有/);
+    ).rejects.toThrow(/资格研判/);
   });
 
   it('锚定负例二：quote 非材料逐字切片（转述/编造/翻译）——拒绝登记', async () => {
@@ -248,6 +266,7 @@ describe('调查能力工具集', () => {
       url: 'https://wemott.example.de/',
     });
     const tool = findTool(f.tools, 'investigate_register_candidate');
+    const qid = await qualifyFor(f, 'WeMott GmbH', 'wemott.example.de', 'https://wemott.example.de/');
     // 编造（材料中不存在的中文转述）
     await expect(
       tool.execute(f.ctx, {
@@ -260,8 +279,7 @@ describe('调查能力工具集', () => {
           sourceName: '官网',
           sourceUrl: 'https://wemott.example.de/',
           evidenceQuote: '该公司是德国最大的电动三轮车进口商',
-          verdict: 'QUALIFIED_BUYER',
-          matchScore: 80,
+          qualificationId: qid,
         },
       }),
     ).rejects.toThrow(/逐字切片/);
@@ -277,8 +295,7 @@ describe('调查能力工具集', () => {
           sourceName: '官网',
           sourceUrl: 'https://wemott.example.de/',
           evidenceQuote: 'Importeur und Grosshaendler fuer elektrische Luxusfahrzeuge',
-          verdict: 'QUALIFIED_BUYER',
-          matchScore: 80,
+          qualificationId: qid,
         },
       }),
     ).rejects.toThrow(/逐字切片/);
@@ -287,6 +304,8 @@ describe('调查能力工具集', () => {
   it('信息源机械拦截：ratsinfo 议事系统域名拒绝入候选池', async () => {
     const f = await fixture({ webTools: fakeWebTools() });
     await findTool(f.tools, 'investigate_web_search').execute(f.ctx, { investigationKey: f.investigationKey, query: 'test', count: 3 });
+    // 批次 B 合法流程：先研判（议事系统亦可被研判——拦截发生在登记闸一非研判环节）
+    const qid = await qualifyFor(f, 'Gemeinde Lauchringen', 'ratsinfo.lauchringen.de', 'https://ratsinfo.lauchringen.de/session/123');
     const tool = findTool(f.tools, 'investigate_register_candidate');
     await expect(
       tool.execute(f.ctx, {
@@ -299,8 +318,7 @@ describe('调查能力工具集', () => {
           sourceName: '议事系统',
           sourceUrl: 'https://ratsinfo.lauchringen.de/session/123',
           evidenceQuote: 'Der Gemeinderat beschließt die Beschaffung',
-          verdict: 'QUALIFIED_BUYER',
-          matchScore: 75,
+          qualificationId: qid,
         },
       }),
     ).rejects.toThrow(/MUNICIPAL_SYSTEM|信息源/);
@@ -312,6 +330,7 @@ describe('调查能力工具集', () => {
       investigationKey: f.investigationKey,
       url: 'https://wemott.example.de/',
     });
+    const qid = await qualifyFor(f, 'WeMott GmbH', 'wemott.example.de', 'https://wemott.example.de/');
     const tool = findTool(f.tools, 'investigate_register_candidate');
     const result = await tool.execute(f.ctx, {
       investigationKey: f.investigationKey,
@@ -323,9 +342,7 @@ describe('调查能力工具集', () => {
         sourceName: '官网',
         sourceUrl: 'https://wemott.example.de/',
         evidenceQuote: 'Importeur und Grosshaendler fuer elektrische Nutzfahrzeuge',
-        verdict: 'QUALIFIED_BUYER',
-        matchScore: 82,
-        demandReason: '进口销售电动商用车，与我方产品直接对口',
+        qualificationId: qid,
       },
     });
     const out = result.output as { ok: boolean; stage: string };
@@ -339,12 +356,108 @@ describe('调查能力工具集', () => {
     expect(items[0]!.aiEvidenceQuote).toContain('Importeur und Grosshaendler');
   });
 
+  it('批次 B：未执行资格研判直接登记即拒——verdict/score 禁止自报（方案 4.2 零研判不能产生高分）', async () => {
+    const f = await fixture({ webTools: fakeWebTools() });
+    await findTool(f.tools, 'investigate_fetch_page').execute(f.ctx, {
+      investigationKey: f.investigationKey,
+      url: 'https://wemott.example.de/',
+    });
+    const tool = findTool(f.tools, 'investigate_register_candidate');
+    // 内存负例原型：未研判自报 QUALIFIED_BUYER 97 分——必须被拒
+    await expect(
+      tool.execute(f.ctx, {
+        investigationKey: f.investigationKey,
+        candidate: {
+          legalName: 'WeMott GmbH',
+          countryCode: 'DE',
+          domain: 'wemott.example.de',
+          summary: '德国电动商用车进口商',
+          sourceName: '官网',
+          sourceUrl: 'https://wemott.example.de/',
+          evidenceQuote: 'Importeur und Grosshaendler fuer elektrische Nutzfahrzeuge',
+          verdict: 'QUALIFIED_BUYER',
+          matchScore: 97,
+        },
+      }),
+    ).rejects.toThrow(/资格研判|qualification/i);
+  });
+
+  it('批次 B：研判持久化+登记引用研判 ID——verdict/score 取自研判记录而非自报', async () => {
+    const f = await fixture({ webTools: fakeWebTools() });
+    await findTool(f.tools, 'investigate_fetch_page').execute(f.ctx, {
+      investigationKey: f.investigationKey,
+      url: 'https://wemott.example.de/',
+    });
+    // 先研判（无 AI 路径——UNVERIFIED 亦系合法研判结论）
+    const qual = await findTool(f.tools, 'investigate_qualify').execute(f.ctx, {
+      investigationKey: f.investigationKey,
+      candidate: { legalName: 'WeMott GmbH', domain: 'wemott.example.de', url: 'https://wemott.example.de/' },
+    });
+    const qualOut = qual.output as { qualificationId?: string; verdict: string };
+    expect(qualOut.qualificationId).toBeTruthy();
+    // 研判记录持久化可查证
+    const invRows = await f.repository.listWorkspaceRecords(f.principal, f.seeded.company.id, INVESTIGATION_KIND, f.investigationKey);
+    const quals = (invRows[0]!.data as unknown as { qualifications?: Array<{ id: string; verdict: string }> }).qualifications ?? [];
+    expect(quals.length).toBe(1);
+    expect(quals[0]!.id).toBe(qualOut.qualificationId);
+    // 登记引用研判 ID——即使自报 97 分 QUALIFIED_BUYER，落库须为研判记录值（UNVERIFIED/0）
+    const reg = await findTool(f.tools, 'investigate_register_candidate').execute(f.ctx, {
+      investigationKey: f.investigationKey,
+      candidate: {
+        legalName: 'WeMott GmbH',
+        countryCode: 'DE',
+        domain: 'wemott.example.de',
+        summary: '德国电动商用车进口商',
+        sourceName: '官网',
+        sourceUrl: 'https://wemott.example.de/',
+        evidenceQuote: 'Importeur und Grosshaendler fuer elektrische Nutzfahrzeuge',
+        qualificationId: qualOut.qualificationId,
+        verdict: 'QUALIFIED_BUYER',
+        matchScore: 97,
+      },
+    });
+    const regOut = reg.output as { ok: boolean };
+    expect(regOut.ok).toBe(true);
+    const pool = await f.repository.listWorkspaceRecords(f.principal, f.seeded.company.id, 'PROSPECT_POOL', 'DE::电动三轮车');
+    const items = (pool[0]!.data as { items: Array<{ aiVerdict: string; matchScore: number }> }).items;
+    expect(items[0]!.aiVerdict).toBe('UNVERIFIED');
+    expect(items[0]!.matchScore).not.toBe(97);
+  });
+
+  it('批次 B：张冠李戴拦截——研判 A 企业的 ID 不得用于登记 B 企业', async () => {
+    const f = await fixture({ webTools: fakeWebTools() });
+    await findTool(f.tools, 'investigate_fetch_page').execute(f.ctx, {
+      investigationKey: f.investigationKey,
+      url: 'https://wemott.example.de/',
+    });
+    const qual = await findTool(f.tools, 'investigate_qualify').execute(f.ctx, {
+      investigationKey: f.investigationKey,
+      candidate: { legalName: 'WeMott GmbH', domain: 'wemott.example.de', url: 'https://wemott.example.de/' },
+    });
+    const qid = (qual.output as { qualificationId?: string }).qualificationId;
+    await expect(
+      findTool(f.tools, 'investigate_register_candidate').execute(f.ctx, {
+        investigationKey: f.investigationKey,
+        candidate: {
+          legalName: '完全不同的另一家企业',
+          countryCode: 'DE',
+          summary: '试图借用他人研判登记',
+          sourceName: '官网',
+          sourceUrl: 'https://wemott.example.de/',
+          evidenceQuote: 'Importeur und Grosshaendler fuer elektrische Nutzfahrzeuge',
+          qualificationId: qid,
+        },
+      }),
+    ).rejects.toThrow(/主体|不一致| mismatch/i);
+  });
+
   it('去重闸：同域名二次登记返回 duplicate 不入池', async () => {
     const f = await fixture({ webTools: fakeWebTools() });
     await findTool(f.tools, 'investigate_fetch_page').execute(f.ctx, {
       investigationKey: f.investigationKey,
       url: 'https://wemott.example.de/',
     });
+    const qid = await qualifyFor(f, 'WeMott GmbH', 'wemott.example.de', 'https://wemott.example.de/');
     const tool = findTool(f.tools, 'investigate_register_candidate');
     const candidate = {
       legalName: 'WeMott GmbH',
@@ -354,8 +467,7 @@ describe('调查能力工具集', () => {
       sourceName: '官网',
       sourceUrl: 'https://wemott.example.de/',
       evidenceQuote: 'Importeur und Grosshaendler fuer elektrische Nutzfahrzeuge',
-      verdict: 'QUALIFIED_BUYER',
-      matchScore: 82,
+      qualificationId: qid,
     };
     await tool.execute(f.ctx, { investigationKey: f.investigationKey, candidate });
     const second = await tool.execute(f.ctx, { investigationKey: f.investigationKey, candidate });
@@ -371,6 +483,8 @@ describe('调查能力工具集', () => {
       url: 'https://wemott.example.de/',
     });
     const tool = findTool(f.tools, 'investigate_register_candidate');
+    const qid1 = await qualifyFor(f, 'WeMott GmbH', 'wemott.example.de', 'https://wemott.example.de/');
+    const qid2 = await qualifyFor(f, 'WeMott Servicepartner GmbH', 'wemott-service.example.de', 'https://wemott.example.de/');
     const wemott = {
       legalName: 'WeMott GmbH',
       countryCode: 'DE',
@@ -379,8 +493,7 @@ describe('调查能力工具集', () => {
       sourceName: '官网',
       sourceUrl: 'https://wemott.example.de/',
       evidenceQuote: 'Importeur und Grosshaendler fuer elektrische Nutzfahrzeuge',
-      verdict: 'QUALIFIED_BUYER',
-      matchScore: 82,
+      qualificationId: qid1,
     };
     const partner = {
       legalName: 'WeMott Servicepartner GmbH',
@@ -390,8 +503,7 @@ describe('调查能力工具集', () => {
       sourceName: '官网',
       sourceUrl: 'https://wemott.example.de/',
       evidenceQuote: 'Lastendreiräder und kleine Lieferwagen',
-      verdict: 'POTENTIAL_PARTNER',
-      matchScore: 55,
+      qualificationId: qid2,
     };
     await tool.execute(f.ctx, { investigationKey: f.investigationKey, candidate: wemott });
     await tool.execute(f.ctx, { investigationKey: f.investigationKey, candidate: partner });
@@ -412,8 +524,10 @@ describe('调查能力工具集', () => {
     const counts = (fin.output as { finalCounts: Record<string, number> }).finalCounts;
     // 方案纪律：以已提交的唯一记录计数——池中 2 家唯一企业（非「登记动作 2 次+报告写 3」式误判）
     expect(counts['poolUnique']).toBe(2);
-    expect(counts['poolBuyers']).toBe(1);
-    expect(counts['poolPartners']).toBe(1);
+    // 批次 B 后 verdict 取自研判记录——无 AI 环境全 UNVERIFIED（诚实未知）：
+    // buyers/partners 分类计数为零系正确口径，自报 QUALIFIED_BUYER 已不可伪造
+    expect(counts['poolBuyers']).toBe(0);
+    expect(counts['poolPartners']).toBe(0);
     // 分别展示：本调查新增 2、去重拦截 1
     expect(counts['registered']).toBe(2);
     expect(counts['deduped']).toBe(1);

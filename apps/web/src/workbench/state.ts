@@ -56,6 +56,9 @@ export type Buyer = {
   modelMode?: string;
   identityPending?: boolean;
   score?: number;
+  /** 批次 B（方案 4.3）：服务端统一资格状态——四入口同一份事实。 */
+  qualificationStatus?: string;
+  qualificationLabel?: string;
   /** FE-09④：锚定链保证的需求研判与逐字证据摘录，缺失即无证据（获客页留空）。 */
   aiDemandReason?: string;
   aiEvidenceQuote?: string;
@@ -129,7 +132,11 @@ export function candidates(data: Snapshot): Buyer[] {
           countryCode: item.countryCode,
           buyerType: item.aiBuyerCategory || item.buyerRole || item.sliceLabel,
           status: item.status,
-          score: item.matchScore,
+          // 批次 B（方案 4.3）：分数以服务端统一资格视图为准——未研判 displayScore 为 null 不显示百分比；
+          // 服务端未下发 qualification 的旧版响应回退裸分（兼容期，随部署推进自然消亡）
+          score: item.qualification ? (item.qualification.displayScore ?? undefined) : item.matchScore,
+          qualificationStatus: item.qualification?.status,
+          qualificationLabel: item.qualification?.labelZh,
           evidence: [
             {
               sourceExcerpt: item.evidenceExcerpt,

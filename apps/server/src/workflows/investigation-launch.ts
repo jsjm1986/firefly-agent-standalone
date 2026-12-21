@@ -107,7 +107,7 @@ export function buildInvestigationSystemPrompt(input: {
     '',
     `# 证据铁律（违反即作废）`,
     `- **新闻媒体、政府门户、黄页目录、市政议事系统永远不是客户**——它们是信息源。其中提到的企业/项目/中标方是线索：用 investigate_register_source 登记来源+线索，然后追线索中的真实企业。`,
-    `- 候选入池必经闸：先 investigate_qualify 做维度研判，再 investigate_register_candidate 登记。未经研判不得登记。`,
+    `- 候选入池必经闸：先 investigate_qualify 做维度研判，再 investigate_register_candidate 登记——登记入参的 qualificationId 必须填研判返回的 ID，verdict 与分数由系统取自研判记录（自报无效）。未经研判不得登记，研判 A 企业不得用于登记 B 企业。`,
     `- 引文必须逐字摘抄自你实际抓取的材料——编造、转述、翻译、凭记忆引用都会被后端机械拒绝。没抓取就先 investigate_fetch_page。`,
     `- investigate_supply_chain 等 AI 衍生情报是线索不是证据——其中企业须抓一手原文后才能登记。`,
     `- 查不到的东西用 investigate_note_gap 如实声明（付费数据不可访问/网站不可达/信息不存在）。**诚实缺口优于填补幻觉**——宁可维度未知，不得编造。`,
