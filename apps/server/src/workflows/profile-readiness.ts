@@ -55,9 +55,11 @@ export function profileProducts(facts: Claim[], profile?: ProfileVersion): strin
     )
       labels.push(name);
   }
+  // 去重键走 canonicalProductKey（含型字后缀归一）：「三伞」与「三伞型」同一物只出一条——
+  // 不归一则同一产品两种措辞各出一条目，空壳噪音沿核心链放大（安玻电力 12 条目实证）。
   return [
     ...new Map(
-      labels.filter((name) => name.trim() && !/待确认|待核验/.test(name)).map((name) => [normalizedFactText(name), name]),
+      labels.filter((name) => name.trim() && !/待确认|待核验/.test(name)).map((name) => [canonicalProductKey(name), name]),
     ).values(),
   ];
 }
@@ -105,10 +107,13 @@ function mentionsOtherKnownProduct(claim: Claim, productKey: string, otherProduc
 }
 
 export function factsForProduct(facts: Claim[], product: string): Claim[] {
-  const key = normalizedFactText(product);
+  // 归属匹配走归一键：claim 归因到「三伞型」而产品条目是「三伞」（或反之）仍命中——
+  // 否则变体归因的事实孤死，合并后的产品说明书反而丢失信息（与提取层归一同一个不变量）。
+  const key = canonicalProductKey(product);
+  const textKey = normalizedFactText(product);
   return key
     ? facts.filter((claim) =>
-        claim.product ? normalizedFactText(claim.product) === key : normalizedFactText(claim.claimText).includes(key),
+        claim.product ? canonicalProductKey(claim.product) === key : normalizedFactText(claim.claimText).includes(textKey),
       )
     : [];
 }
