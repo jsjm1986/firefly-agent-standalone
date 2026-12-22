@@ -256,3 +256,152 @@ it('重复决策竞态安全：第二次批准跳过（草稿已非 DRAFT）', a
   expect(second.processed).toBe(0);
   expect(second.approved).toBe(0);
 });
+
+/* ---------- 回复草稿决策路径 + 单项错误边界（深审补缺行为锁） ---------- */
+
+async function seedNakedReplyDraft(repo: any, p: any, companyId: string, name = 'Reply Naked Ltd') {
+  const [row] = await repo.createCustomerIntake(
+    p,
+    companyId,
+    [{ legalName: name, countryCode: 'BR', email: 'r@replynaked.example' }],
+    false,
+  );
+  const customerId = row!.customerId;
+  await verifyFixture(repo, p, customerId);
+  const channel = await repo.createCustomerChannel(p, {
+    companyId,
+    customerId,
+    contactId: null,
+    type: 'EMAIL',
+    scope: 'COMPANY',
+    address: 'r@replynaked.example',
+    displayName: 'Buyer',
+    verificationStatus: 'OPERATOR_CONFIRMED',
+    sourceUrl: null,
+  });
+  const convo = await repo.ensureConversation(p, companyId, customerId);
+  const draft = await repo.createReplyDraft(p, {
+    companyId,
+    conversationId: convo.id,
+    customerId,
+    channelId: channel.id,
+    channelType: 'EMAIL',
+    targetLanguage: 'pt',
+    subject: 'Re: cotacao',
+    chineseText: '您好，回复您的询价。',
+    localizedText: 'Ola, segue resposta a sua cotacao.',
+    rationale: [],
+    communicationSummary: '询价往来',
+    missingInformation: [],
+    recommendedNextAction: '回复',
+    warnings: [],
+    evidenceClaimIds: [],
+    modelProvider: 'fake',
+    modelName: 'fake',
+    modelMode: 'simulated',
+    parentDraftId: null,
+  });
+  return { customerId, channel, draft, convo };
+}
+
+it('批准裸回复草稿：DRAFT→REVIEWED 且脱离待审面', async () => {
+  const { app, repository: repo } = await createTestApp();
+  const user = await registerUser(app);
+  const p = { ...user.principal, role: 'OWNER' as const };
+  const companyId = user.company.id;
+  await approvedMarketFixture(repo, p, companyId);
+  const { draft } = await seedNakedReplyDraft(repo, p, companyId);
+
+  // 非空虚前提：回复草稿确已合成 pseudo 项
+  const before = await getAutopilotDashboard(repo, p, companyId);
+  const merged = before.pendingApprovals.find((a) => a.id === `conv-draft-${draft.id}`);
+  expect(merged).toBeDefined();
+  expect(merged!.draftKind).toBe('reply');
+
+  const deps = { env: {}, repository: repo, modelGateway: {} } as any;
+  const result = await decideAutopilotApprovals(deps, p, companyId, { ids: [`conv-draft-${draft.id}`], decision: 'APPROVE' });
+  expect(result.processed).toBe(1);
+  expect(result.approved).toBe(1);
+  expect(result.manualCopyCount).toBe(1);
+  expect(result.failed).toHaveLength(0);
+
+  const after = await repo.getReplyDraft(p, draft.id);
+  expect(after?.status).toBe('REVIEWED');
+  expect(after?.executionNote).toContain('批示包批复准发');
+
+  const dashboard = await getAutopilotDashboard(repo, p, companyId);
+  expect(dashboard.pendingApprovals.find((a) => a.id === `conv-draft-${draft.id}`)).toBeUndefined();
+});
+
+it('驳回裸回复草稿：SUPERSEDED 且驳回理由落 executionNote', async () => {
+  const { app, repository: repo } = await createTestApp();
+  const user = await registerUser(app);
+  const p = { ...user.principal, role: 'OWNER' as const };
+  const companyId = user.company.id;
+  await approvedMarketFixture(repo, p, companyId);
+  const { draft } = await seedNakedReplyDraft(repo, p, companyId, 'Rejectable Reply Ltd');
+
+  const deps = { env: {}, repository: repo, modelGateway: {} } as any;
+  const result = await decideAutopilotApprovals(deps, p, companyId, {
+    ids: [`conv-draft-${draft.id}`],
+    decision: 'REJECT',
+    reason: '报价口径错误',
+  });
+  expect(result.processed).toBe(1);
+  expect(result.rejected).toBe(1);
+  const after = await repo.getReplyDraft(p, draft.id);
+  expect(after?.status).toBe('SUPERSEDED');
+  expect(after?.executionNote).toContain('报价口径错误');
+});
+
+it('单项错误边界：联系偏好查询抛错时该项入 failed 呈报而非炸沉整批', async () => {
+  const { app, repository: repo } = await createTestApp();
+  const user = await registerUser(app);
+  const p = { ...user.principal, role: 'OWNER' as const };
+  const companyId = user.company.id;
+  await approvedMarketFixture(repo, p, companyId);
+  const { draft } = await seedNakedDraft(repo, p, companyId, 'Boundary Ltd');
+
+  // 包装仓储使联系偏好查询抛错——模拟库抖动
+  const wrapped = new Proxy(repo, {
+    get(target, prop, receiver) {
+      if (prop === 'listContactOptOuts')
+        return async () => {
+          throw new Error('connection reset');
+        };
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+  const deps = { env: {}, repository: wrapped, modelGateway: {} } as any;
+  // 关键断言一：不抛——整批存活
+  const result = await decideAutopilotApprovals(deps, p, companyId, { ids: [`conv-draft-${draft.id}`], decision: 'APPROVE' });
+  // 关键断言二：该项如实入 failed 且载明原因，未被静默吞掉
+  expect(result.failed).toHaveLength(1);
+  expect(result.failed[0]!.error).toContain('connection reset');
+  expect(result.approved).toBe(0);
+  // 关键断言三：草稿未被错误转移——保持 DRAFT 待重试
+  const after = await repo.getOutreachDraft(p, draft.id);
+  expect(after?.status).toBe('DRAFT');
+});
+
+it('端点级权限闸：VIEWER 角色调 decide 端点被 403 拦截', async () => {
+  const { app, repository: repo } = await createTestApp();
+  const user = await registerUser(app);
+  const p = { ...user.principal, role: 'OWNER' as const };
+  const companyId = user.company.id;
+  await approvedMarketFixture(repo, p, companyId);
+  const { draft } = await seedNakedDraft(repo, p, companyId, 'Acl Ltd');
+
+  // VIEWER 角色令牌（同一用户身份、权限降级）
+  const viewerToken = app.jwt.sign({ ...user.principal, role: 'VIEWER' });
+  const res = await app.inject({
+    method: 'POST',
+    url: `/api/v1/companies/${companyId}/autopilot/approvals/decide`,
+    headers: { authorization: `Bearer ${viewerToken}` },
+    payload: { ids: [`conv-draft-${draft.id}`], decision: 'APPROVE' },
+  });
+  expect(res.statusCode).toBe(403);
+  // 草稿未受影响
+  const after = await repo.getOutreachDraft(p, draft.id);
+  expect(after?.status).toBe('DRAFT');
+});

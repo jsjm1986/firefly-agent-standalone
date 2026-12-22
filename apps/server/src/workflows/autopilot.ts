@@ -2891,72 +2891,77 @@ export async function decideAutopilotApprovals(
       const customer = await repo.getCustomer(p, naked.customerId).catch(() => null);
       if (!customer) continue;
       processed++;
-      const transition = (target: 'REVIEWED' | 'SUPERSEDED', note: string) =>
-        draftKind === 'outreach'
-          ? repo.transitionOutreachDraft(p, draftId, 'DRAFT', target, { executionNote: note })
-          : repo.transitionReplyDraft(p, draftId, 'DRAFT', target, { executionNote: note });
+      // 单项错误边界：库抖动等意外按该项失败如实呈报，不得炸沉整批决策
+      try {
+        const transition = (target: 'REVIEWED' | 'SUPERSEDED', note: string) =>
+          draftKind === 'outreach'
+            ? repo.transitionOutreachDraft(p, draftId, 'DRAFT', target, { executionNote: note })
+            : repo.transitionReplyDraft(p, draftId, 'DRAFT', target, { executionNote: note });
 
-      if (input.decision === 'REJECT') {
-        const note = input.reason ? `批示驳回：${input.reason}` : '批示驳回';
-        const moved = await transition('SUPERSEDED', note)
+        if (input.decision === 'REJECT') {
+          const note = input.reason ? `批示驳回：${input.reason}` : '批示驳回';
+          const moved = await transition('SUPERSEDED', note)
+            .then(() => true)
+            .catch(() => false);
+          if (!moved) {
+            processed--;
+            continue;
+          }
+          if (input.reason?.trim()) {
+            const synthesized: AutopilotApprovalItem = {
+              id,
+              companyId,
+              kind: draftKind === 'outreach' ? 'OUTREACH_FIRST' : 'ROUTINE_REPLY',
+              riskTier: 'L2_BATCH',
+              status: 'REJECTED',
+              customerId: naked.customerId,
+              customerName: customer.legalName,
+              countryCode: customer.countryCode ?? '',
+              channelId: naked.channelId,
+              toEmail: '',
+              draftId,
+              draftKind,
+              subject: naked.subject ?? '会话草稿',
+              previewText: naked.chineseText.slice(0, 120),
+              chineseSummary: naked.chineseText.slice(0, 120),
+              createdAt: naked.createdAt ?? nowIso,
+              revision: 0,
+            };
+            const learned = await learnFromApprovalRejection(repo, p, companyId, synthesized, input.reason).catch(() => ({
+              learnedBuyerRedline: false,
+              learnedCompanyMemory: false,
+            }));
+            if (learned.learnedBuyerRedline || learned.learnedCompanyMemory) learnedCount++;
+          }
+          rejected++;
+          continue;
+        }
+
+        if (customer.status === 'DISQUALIFIED') {
+          failed.push({ id, customerName: customer.legalName, error: '客户已排除，请先确认是否恢复联系' });
+          continue;
+        }
+        const blockedRule = (await contactPolicies(repo, p, companyId, naked.customerId)).blocked.get(naked.customerId);
+        if (blockedRule) {
+          failed.push({
+            id,
+            customerName: customer.legalName,
+            error: (blockedRule.until ? '已暂停联系至 ' + blockedRule.until : '已停止联系') + '。' + blockedRule.reason,
+          });
+          continue;
+        }
+        const moved = await transition('REVIEWED', '批示包批复准发，请在全渠道沟通中心复制发送后一键登记')
           .then(() => true)
           .catch(() => false);
         if (!moved) {
           processed--;
           continue;
         }
-        if (input.reason?.trim()) {
-          const synthesized: AutopilotApprovalItem = {
-            id,
-            companyId,
-            kind: draftKind === 'outreach' ? 'OUTREACH_FIRST' : 'ROUTINE_REPLY',
-            riskTier: 'L2_BATCH',
-            status: 'REJECTED',
-            customerId: naked.customerId,
-            customerName: customer.legalName,
-            countryCode: customer.countryCode ?? '',
-            channelId: naked.channelId,
-            toEmail: '',
-            draftId,
-            draftKind,
-            subject: naked.subject ?? '会话草稿',
-            previewText: naked.chineseText.slice(0, 120),
-            chineseSummary: naked.chineseText.slice(0, 120),
-            createdAt: naked.createdAt ?? nowIso,
-            revision: 0,
-          };
-          const learned = await learnFromApprovalRejection(repo, p, companyId, synthesized, input.reason).catch(() => ({
-            learnedBuyerRedline: false,
-            learnedCompanyMemory: false,
-          }));
-          if (learned.learnedBuyerRedline || learned.learnedCompanyMemory) learnedCount++;
-        }
-        rejected++;
-        continue;
+        approved++;
+        manualCopyCount++;
+      } catch (err) {
+        failed.push({ id, customerName: customer.legalName, error: err instanceof Error ? err.message : '处理失败' });
       }
-
-      if (customer.status === 'DISQUALIFIED') {
-        failed.push({ id, customerName: customer.legalName, error: '客户已排除，请先确认是否恢复联系' });
-        continue;
-      }
-      const blockedRule = (await contactPolicies(repo, p, companyId, naked.customerId)).blocked.get(naked.customerId);
-      if (blockedRule) {
-        failed.push({
-          id,
-          customerName: customer.legalName,
-          error: (blockedRule.until ? '已暂停联系至 ' + blockedRule.until : '已停止联系') + '。' + blockedRule.reason,
-        });
-        continue;
-      }
-      const moved = await transition('REVIEWED', '批示包批复准发，请在全渠道沟通中心复制发送后一键登记')
-        .then(() => true)
-        .catch(() => false);
-      if (!moved) {
-        processed--;
-        continue;
-      }
-      approved++;
-      manualCopyCount++;
       continue;
     }
     const item = byId.get(id);
