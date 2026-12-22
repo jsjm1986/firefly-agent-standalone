@@ -23,6 +23,7 @@ import {
   executeFrontierExplorationRound,
   initializeDiscoveryFrontier,
   makeFrontierKey,
+  shouldAutoSpawnContactInvestigation,
   type BuyerDnsResolver,
   type BuyerWebsiteReader,
   type BuyerContactExtractor,
@@ -61,6 +62,15 @@ export type DiscoveryFrontierDeps = {
   contactExtractor?: BuyerContactExtractor;
   enrichmentClient?: EnrichmentClient;
   announce?: AnnounceDeps;
+  /** 升级通道：spawn 联系方式专项调查（server.ts 在 runtime 就绪后回填真实实现）。 */
+  startContactInvestigation?: (input: {
+    principal: Principal;
+    companyId: string;
+    goal: string;
+    countryCode: string;
+    productName: string;
+    autoTrigger: { kind: 'contact-enrichment'; prospectId: string; frontierKey: string };
+  }) => Promise<void>;
 };
 
 type FrontierScopeInput = {
@@ -551,7 +561,7 @@ async function runStage2DeepEnrich(
       }).catch(() => null)
     : null;
 
-  return deepEnrichFrontierProspect(prospect, {
+  const enriched = await deepEnrichFrontierProspect(prospect, {
     productName: frontier.productName,
     ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
     ...(deps.dnsResolver ? { dnsResolver: deps.dnsResolver } : {}),
@@ -564,6 +574,46 @@ async function runStage2DeepEnrich(
         }
       : {}),
   });
+
+  // 升级通道触发器：深抓穷尽仍零联系方式的高潜候选 → 自动 spawn 联络专项调查。
+  // 三闸咬合：①纯判定四闸（一生一次/未排除/零产出/分达标）②每日预算硬顶 ③spawn 失败不污染深抓成果。
+  if (deps.startContactInvestigation && shouldAutoSpawnContactInvestigation(enriched)) {
+    const DAILY_CAP = 3;
+    const todayStart = new Date();
+    todayStart.setHours(0, 0, 0, 0);
+    const invRows = await deps.repository.listWorkspaceRecords(p, companyId, 'INVESTIGATION').catch(() => []);
+    const todayAutoCount = invRows.filter((row) => {
+      const data = row.data as { autoTrigger?: { kind?: string }; createdAt?: string };
+      if (data?.autoTrigger?.kind !== 'contact-enrichment') return false;
+      const created = Date.parse(data.createdAt ?? '') || 0;
+      return created >= todayStart.getTime();
+    }).length;
+    if (todayAutoCount < DAILY_CAP) {
+      const frontierKey = frontier.frontierKey ?? makeFrontierKey(frontier.countryCode, frontier.productName);
+      const siteHint = enriched.domain ?? enriched.websiteUrl ?? '未知';
+      const goal =
+        `核实企业 ${enriched.legalName}（${enriched.countryCode}，官网/域名 ${siteHint}）的全部公开商务联络渠道——` +
+        `采购邮箱、电话、Zalo/WhatsApp、官网联系表单页，逐项附逐字证据锚定。` +
+        `背景：该企业被我方勘探管线判定为高潜买家（匹配分 ${enriched.matchScore}），但官网深抓未获得任何联系方式。` +
+        `若找到联系方式，务必通过 register_candidate 的 contacts 字段结构化回写（该企业已在候选池，将走合并路径回写）。` +
+        `若公开渠道确实穷尽不可得，如实声明缺口——诚实缺口优于编造。`;
+      try {
+        await deps.startContactInvestigation({
+          principal: p,
+          companyId,
+          goal,
+          countryCode: frontier.countryCode,
+          productName: frontier.productName,
+          autoTrigger: { kind: 'contact-enrichment', prospectId: enriched.id, frontierKey },
+        });
+        enriched.contactInvestigationAt = new Date().toISOString();
+      } catch {
+        // spawn 失败不回标——下次深抓仍可再触发，不吞掉深抓成果本身
+      }
+    }
+  }
+
+  return enriched;
 }
 
 /** Stage-2 按需深度验真：只对选中的高潜候选执行 T1 法人核验 + 官网采购入口/公开邮箱深抓 + AI 官网全文需求核实。 */

@@ -867,3 +867,161 @@ describe('1.4 成本刹车（调查级预算确定性强制）', () => {
     expect(counters.zeroYieldStreak).toBe(1);
   });
 });
+
+describe('升级通道拼图 1：联系方式回写裁判闸', () => {
+  const CONTACT_PAGE = MATERIAL + ' Kontakt: einkauf@wemott.example.de oder Tel +49 3012345678. Anfragen bitte an den Einkauf richten.';
+
+  function contactWebTools() {
+    const base = fakeWebTools();
+    return {
+      ...base,
+      async fetchUrl(url: string) {
+        if (url.includes('wemott')) return { title: 'WeMott GmbH', content: CONTACT_PAGE };
+        return base.fetchUrl(url);
+      },
+    };
+  }
+
+  async function registerBase(
+    f: Awaited<ReturnType<typeof fixture>>,
+    contacts?: Array<{ type: string; value: string; evidenceQuote: string; role?: string }>,
+  ) {
+    await findTool(f.tools, 'investigate_fetch_page').execute(f.ctx, {
+      investigationKey: f.investigationKey,
+      url: 'https://wemott.example.de/',
+    });
+    const qid = await qualifyFor(f, 'WeMott GmbH', 'wemott.example.de', 'https://wemott.example.de/');
+    const tool = findTool(f.tools, 'investigate_register_candidate');
+    return tool.execute(f.ctx, {
+      investigationKey: f.investigationKey,
+      candidate: {
+        legalName: 'WeMott GmbH',
+        countryCode: 'DE',
+        domain: 'wemott.example.de',
+        summary: '德国电动商用车进口商',
+        sourceName: '官网',
+        sourceUrl: 'https://wemott.example.de/',
+        evidenceQuote: 'Importeur und Grosshaendler fuer elektrische Nutzfahrzeuge',
+        qualificationId: qid,
+        ...(contacts ? { contacts } : {}),
+      },
+    });
+  }
+
+  async function poolItem(f: Awaited<ReturnType<typeof fixture>>) {
+    const pool = await f.repository.listWorkspaceRecords(f.principal, f.seeded.company.id, 'PROSPECT_POOL', 'DE::电动三轮车');
+    const items = (pool[0]!.data as { items: Array<Record<string, unknown>> }).items;
+    return items.find((it) => it['legalName'] === 'WeMott GmbH');
+  }
+
+  it('正道：登记附联系方式——邮箱电话过闸入池条目', async () => {
+    const f = await fixture({ webTools: contactWebTools() });
+    const res = await registerBase(f, [
+      { type: 'EMAIL', value: 'einkauf@wemott.example.de', evidenceQuote: 'Kontakt: einkauf@wemott.example.de oder Tel', role: '采购部' },
+      { type: 'PHONE', value: '+49 3012345678', evidenceQuote: 'Tel +49 3012345678.', role: '总机' },
+    ]);
+    expect((res.output as { ok: boolean }).ok).toBe(true);
+    const item = await poolItem(f);
+    expect(item).toBeTruthy();
+    expect((item!['discoveredEmails'] as string[]).includes('einkauf@wemott.example.de')).toBe(true);
+    expect((item!['discoveredPhones'] as string[]).length).toBe(1);
+  });
+
+  it('裁判闸一：evidenceQuote 非抓取材料逐字切片——联系方式拒收但登记不受累', async () => {
+    const f = await fixture({ webTools: contactWebTools() });
+    const res = await registerBase(f, [
+      { type: 'EMAIL', value: 'einkauf@wemott.example.de', evidenceQuote: '这段引文是编造的根本不在材料里' },
+    ]);
+    expect((res.output as { ok: boolean }).ok).toBe(true);
+    const item = await poolItem(f);
+    expect(item!['discoveredEmails']).toBeUndefined();
+  });
+
+  it('裁判闸二：张冠李戴——引文真但值本体不在引文中即拒', async () => {
+    const f = await fixture({ webTools: contactWebTools() });
+    const res = await registerBase(f, [
+      // 引文是真实切片但不含所报邮箱值——防「引 A 段报 B 值」
+      { type: 'EMAIL', value: 'sales@wemott.example.de', evidenceQuote: 'Kontakt: einkauf@wemott.example.de oder Tel' },
+    ]);
+    expect((res.output as { ok: boolean }).ok).toBe(true);
+    const item = await poolItem(f);
+    expect(item!['discoveredEmails']).toBeUndefined();
+  });
+
+  it('裁判闸三：电话位数不足（3 位）硬拒', async () => {
+    const f = await fixture({ webTools: contactWebTools() });
+    await registerBase(f, [{ type: 'PHONE', value: '123', evidenceQuote: 'Kontakt: einkauf@wemott.example.de oder Tel' }]);
+    const item = await poolItem(f);
+    expect(item!['discoveredPhones']).toBeUndefined();
+  });
+
+  it('合并回写正道：企业已在池——contacts 走 dup 合并路径免资格闸回写', async () => {
+    const f = await fixture({ webTools: contactWebTools() });
+    await registerBase(f);
+    // 二次登记同企业（无 qualificationId——合并路径豁免资格闸）带联系方式
+    const tool = findTool(f.tools, 'investigate_register_candidate');
+    const res = await tool.execute(f.ctx, {
+      investigationKey: f.investigationKey,
+      candidate: {
+        legalName: 'WeMott GmbH',
+        countryCode: 'DE',
+        domain: 'wemott.example.de',
+        summary: '德国电动商用车进口商',
+        sourceName: '官网',
+        sourceUrl: 'https://wemott.example.de/',
+        evidenceQuote: 'Importeur und Grosshaendler fuer elektrische Nutzfahrzeuge',
+        contacts: [{ type: 'EMAIL', value: 'einkauf@wemott.example.de', evidenceQuote: 'Kontakt: einkauf@wemott.example.de oder Tel' }],
+      },
+    });
+    const out = res.output as { ok: boolean; merged?: boolean; emails?: string[] };
+    expect(out.ok).toBe(true);
+    expect(out.merged).toBe(true);
+    const item = await poolItem(f);
+    expect((item!['discoveredEmails'] as string[]).includes('einkauf@wemott.example.de')).toBe(true);
+    expect(item!['contactEnrichedBy']).toBeTruthy();
+  });
+
+  it('合并回写裁判闸：dup 路径联系方式全部未过闸——诚实拒绝零产出', async () => {
+    const f = await fixture({ webTools: contactWebTools() });
+    await registerBase(f);
+    const tool = findTool(f.tools, 'investigate_register_candidate');
+    const res = await tool.execute(f.ctx, {
+      investigationKey: f.investigationKey,
+      candidate: {
+        legalName: 'WeMott GmbH',
+        countryCode: 'DE',
+        domain: 'wemott.example.de',
+        summary: '德国电动商用车进口商',
+        sourceName: '官网',
+        sourceUrl: 'https://wemott.example.de/',
+        evidenceQuote: 'Importeur und Grosshaendler fuer elektrische Nutzfahrzeuge',
+        contacts: [{ type: 'EMAIL', value: 'fake@nowhere.com', evidenceQuote: '这引文不存在于材料' }],
+      },
+    });
+    const out = res.output as { ok: boolean; rejectedContacts?: unknown[] };
+    expect(out.ok).toBe(false);
+    expect(out.rejectedContacts).toBeTruthy();
+    const item = await poolItem(f);
+    expect(item!['discoveredEmails']).toBeUndefined();
+  });
+
+  it('dup 无 contacts 仍走经典去重拦截——不误伤原纪律', async () => {
+    const f = await fixture({ webTools: contactWebTools() });
+    await registerBase(f);
+    const tool = findTool(f.tools, 'investigate_register_candidate');
+    const res = await tool.execute(f.ctx, {
+      investigationKey: f.investigationKey,
+      candidate: {
+        legalName: 'WeMott GmbH',
+        countryCode: 'DE',
+        domain: 'wemott.example.de',
+        summary: '德国电动商用车进口商',
+        sourceName: '官网',
+        sourceUrl: 'https://wemott.example.de/',
+        evidenceQuote: 'Importeur und Grosshaendler fuer elektrische Nutzfahrzeuge',
+      },
+    });
+    const out = res.output as { duplicate?: boolean };
+    expect(out.duplicate).toBe(true);
+  });
+});

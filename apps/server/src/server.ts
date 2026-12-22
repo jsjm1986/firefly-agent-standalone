@@ -134,6 +134,7 @@ import { formatMarketPlaybooksForPrompt, listMarketAiPlaybooks } from './workflo
 import { formatAssessmentDirectivesCompact, getAssessmentAiDirectives } from './workflows/assessment-ai-directives.js';
 import { evaluateFullAutoReadiness } from './workflows/autonomy-readiness.js';
 import { announceToMainThread } from './workflows/announce.js';
+import { scanCompletedInvestigations } from './workflows/investigation-announce.js';
 import type { ImapTransport, SmtpTransport } from './mail/smtp-imap.js';
 import type { EnrichmentClient } from './workflows/enrichment-pipeline.js';
 import {
@@ -1012,6 +1013,17 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
   const announceDeps = { runtime, harnessStore };
   autopilotDeps.announce = announceDeps;
   discoveryFrontierDeps.announce = announceDeps;
+  // 升级通道真实实现回填：深抓零产出高潜候选自动 spawn 联络专项调查。
+  // forceNew 强制独立线程——同 scope 不同 prospect 的调查不得相互复用（去重闸在 prospect.contactInvestigationAt）。
+  discoveryFrontierDeps.startContactInvestigation = async (input) => {
+    await startInvestigationLoop({ repository, runtime }, input.principal, input.companyId, {
+      goal: input.goal,
+      countryCode: input.countryCode,
+      productName: input.productName,
+      forceNew: true,
+      autoTrigger: input.autoTrigger,
+    });
+  };
   autopilotDeps.harnessStore = harnessStore;
   if (realCompactionProvider) autopilotDeps.compactionProvider = realCompactionProvider;
 
@@ -1219,6 +1231,10 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
     workflowRunner: workflowRunner!,
     websiteReader: websiteSourceFetcher,
     announce: announceDeps,
+    ...(discoveryFrontierDeps.startContactInvestigation
+      ? { startContactInvestigation: discoveryFrontierDeps.startContactInvestigation }
+      : {}),
+    ...(discoveryFrontierDeps.contactExtractor ? { contactExtractor: discoveryFrontierDeps.contactExtractor } : {}),
     ...(deepseekWebTools ? { deepseekWebTools } : {}),
     ...(options.fetchFn ? { fetchFn: options.fetchFn } : {}),
     ...(options.dnsResolver ? { dnsResolver: options.dnsResolver } : {}),
@@ -1410,6 +1426,27 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
   socialScanTimer.unref();
   const socialScanBoot = setTimeout(() => void socialScan(), 8_000);
   socialScanBoot.unref();
+  // 调查成果送达桥：周期巡检终态调查并 announce 主对话（幂等，重启免疫）。
+  let invScanRunning = false;
+  const invScan = async () => {
+    if (closing || invScanRunning || !pool) return;
+    invScanRunning = true;
+    try {
+      const rows = await pool.query<{ id: string }>("SELECT id FROM tenants WHERE COALESCE(status,'ACTIVE')='ACTIVE'");
+      const tenantIds = rows.rows.map((row) => row.id);
+      if (!tenantIds.length) return;
+      const res = await scanCompletedInvestigations(repository, announceDeps, tenantIds);
+      if (res.announced > 0) app.log.info(`调查成果送达：新宣告 ${res.announced} 项终态调查`);
+    } catch (error) {
+      if (!closing) app.log.warn({ err: error }, '调查成果送达巡检失败');
+    } finally {
+      invScanRunning = false;
+    }
+  };
+  const invScanTimer = setInterval(() => void invScan(), 60_000);
+  invScanTimer.unref();
+  const invScanBoot = setTimeout(() => void invScan(), 12_000);
+  invScanBoot.unref();
   const resume = () => {
     if (closing) return;
     void runtime.resumeDeferredTools().catch((error) => {

@@ -134,6 +134,8 @@ export {
   executeFrontierExplorationRound,
   initializeDiscoveryFrontier,
   makeFrontierKey,
+  shouldAutoSpawnContactInvestigation,
+  CONTACT_INVESTIGATION_MIN_SCORE,
   type ExecuteFrontierRoundOptions,
   type ExecuteFrontierRoundResult,
 } from './intelligence/discovery-frontier.js';

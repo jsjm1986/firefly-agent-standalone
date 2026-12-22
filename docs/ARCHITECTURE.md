@@ -619,6 +619,16 @@ AI-first 扩展不另建跨租户共享表：`COMPANY_AI_PROFILE`、`MARKET_AI_P
 - **中断恢复**：`recoverInterruptedInvestigations` 在服务启动时（initialRecovery 后）跨租户扫描 RUNNING 调查——无活跃 run 者注入「继续」指令重驱（预算计数器在案续跑不重置），重驱上限 2 次防崩溃循环，超上限诚实标 FAILED 不假 RUNNING 泄漏。扫描按托管看门狗模式（systemPrincipal+成员归属，急停尊重）。
 - **安全红线·工具白名单**：`runtime.resolveAllowedToolNames` 按线程解析允许工具集——**声明面**（模型看不到集合外工具）+**执行面**（幻觉调用机械拒绝）双重过滤。调查线程白名单=调查十二件（minus investigate_start——嵌套禁止）+内部研究读取件；红线三件：无外发（email_send——触达系对外承诺级必经人）、无审批决定（claim_decide 等人工位不可代劳）、无嵌套调查。人格是软约束，装载是硬约束。非调查线程返回 null 不限制（有人在场，由人格与审批流治理）。
 
+### 2026-12-22 升级通道：管线穷尽自动升级调查自主体（三块拼图）
+
+确定性管线与通用调查自主体之间的桥——管线穷尽不再静默失败，泛化能力不再闲置：
+
+- **拼图 1·联系方式回写通道**：`register_candidate` schema 增加 `contacts`（type/value/evidenceQuote/role）。裁判闸 `validateReportedContacts` 三验——引文须为本调查抓取材料逐字切片、值本体须在引文中（防张冠李戴）、格式硬校验（邮箱形状/电话归一化 7-15 位）；不强制邮箱同域（越南等市场小企业常用公共邮箱，真实性由逐字锚定保证）。dedupe 前置重排：**dup 合并路径天然覆盖升级场景**——已入池企业回写联系方式免资格闸（无新主体入池），合并写 discoveredEmails/discoveredPhones（电话按数字串去重）并标 contactEnrichedBy。
+- **拼图 2·成果送达链**：`workflows/investigation-announce.ts` 周期扫描（60s，对齐 socialScan 惯例）终态调查（COMPLETED/EXHAUSTED/FAILED）→ `announceToMainThread` 送达主对话，dedupeKey+announcedAt 双幂等重启免疫。**诚实闭环纪律**：EXHAUSTED/FAILED 同样宣告——「查过了不可得/中断」与「查到了」都是用户须知的事实。新鲜度闸门：终态超 48h 的历史调查静默埋葬防上线首扫噪音洪水。
+- **拼图 3·自动触发器**：`shouldAutoSpawnContactInvestigation` 纯判定四闸（一生一次/未排除/深抓零联系方式/matchScore≥70）+每日每企业 3 次硬顶。`runStage2DeepEnrich` 尾部评估触发（单一事实源覆盖手动/轮后/入池前三路径），spawn 失败不污染深抓成果不回标（下次可再触发）。autoTrigger 元数据随调查入账，终态扫描器据此回写池条目 `contactInvestigationOutcome`——ENRICHED（联系方式已在池）/UNAVAILABLE（公开渠道穷尽）/INCONCLUSIVE（调查未竟）——UX 三态的第三态由此获得真实支撑。
+- **接线纪律教训**：ai-dossiers 路由自建独立 frontierDeps 对象而非共享 discoveryFrontierDeps——跨对象的能力注入必须在路由注册处显式传递（contactExtractor/startContactInvestigation 双断线实证），ts 类型无法捕获可选字段的装配缺失。
+- 端到端实证：TORASUNG（torasung.vn 死站）深抓零产出→自动 spawn→调查纠错发现 torasung.com.vn→合并回写 support@torasung.com.vn+Zalo/电话×2→COMPLETED→池条目 ENRICHED→主对话送达。
+
 **批次 E 完成商业跟进（执行方案 7.1-7.4 · 完成标志「每个优先对象都有证据、缺口和下一动作，已结束采购不算近期商机」）**：
 - **两状态真实可达**：`qualificationStatusOf` 扩展九维证据驱动派生——`purchaseTiming=在期+逐字证据` 攀升 PROVEN_DEMAND（已证实需求）；再叠 `contactability=已定位+证据` 攀升 ACTIONABLE_OPPORTUNITY（可跟进商机）。**机械红线：purchaseTiming=历史禁攀升——已结束采购无论联系人多完备都不算近期商机**（mutation 红绿闭环）。存储不变（verdict 仍 QUALIFIED_BUYER）派生统一——架构干净。
 - **装配联查**：`buildQualificationDimsIndex` 一次性构建 qualificationId→九维证据索引（防 N+1），workbench snapshot 与 frontier 路由双装配点共用——四入口同一份派生事实。pool item 的 investigationKey+qualificationId 引用链（批次 B 落库）为联查路径。

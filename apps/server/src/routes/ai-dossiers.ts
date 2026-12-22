@@ -71,6 +71,7 @@ import { getPriceCatalog } from '../workflows/autopilot.js';
 import { buildMarketSearchAiContext, buildOutreachReplyAiContext } from '../workflows/ai-execution-context.js';
 import { detectAiDossierConflicts, evaluateFullAutoReadiness } from '../workflows/autonomy-readiness.js';
 import {
+  type DiscoveryFrontierDeps,
   batchFrontierProspectAction,
   dismissFrontierPoolProspect,
   enrichFrontierPoolProspect,
@@ -110,6 +111,7 @@ export type AiDossierRouteDeps = {
   enrichmentClient?: EnrichmentClient;
   announce?: AnnounceDeps;
   deepseekWebTools?: DeepSeekWebTools;
+  startContactInvestigation?: DiscoveryFrontierDeps['startContactInvestigation'];
 };
 
 export async function registerAiDossierRoutes(app: FastifyInstance, deps: AiDossierRouteDeps): Promise<void> {
@@ -324,6 +326,7 @@ export async function registerAiDossierRoutes(app: FastifyInstance, deps: AiDoss
     ...(deps.contactExtractor ? { contactExtractor: deps.contactExtractor } : {}),
     ...(deps.enrichmentClient ? { enrichmentClient: deps.enrichmentClient } : {}),
     ...(deps.announce ? { announce: deps.announce } : {}),
+    ...(deps.startContactInvestigation ? { startContactInvestigation: deps.startContactInvestigation } : {}),
   };
 
   const healthStore = deps.dataSourceHealth ?? createMemoryDataSourceHealthStore();
@@ -540,6 +543,7 @@ export async function registerAiDossierRoutes(app: FastifyInstance, deps: AiDoss
     ...(deps.deepseekWebTools ? { deepseekWebTools: deps.deepseekWebTools } : {}),
     ...(deps.enrichmentClient ? { enrichmentClient: deps.enrichmentClient } : {}),
     ...(deps.announce ? { announce: deps.announce } : {}),
+    ...(deps.startContactInvestigation ? { startContactInvestigation: deps.startContactInvestigation } : {}),
   };
 
   app.get('/api/v1/companies/:companyId/discovery/opportunities', { preHandler: authenticate }, async (request) => {

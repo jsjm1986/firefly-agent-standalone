@@ -1613,6 +1613,28 @@ export async function executeFrontierExplorationRound(
  * Stage-2 按需深度验真：对探索池中的单家高潜买家执行完整 T1/T2 权威核验（GLEIF LEI + Wikidata + 招采 + RDAP/DNS + 官网采购门户与邮箱深抓）。
  * 若企业官网屏蔽直抓且提供 deepseekWebTools，则自动回退 /v1/tools/fetch 提取官网正文与邮箱！
  */
+
+/** 升级通道触发阈值：深抓零产出且匹配分达到此线的高潜候选才值得消耗专项调查预算。 */
+export const CONTACT_INVESTIGATION_MIN_SCORE = 70;
+
+/**
+ * 升级通道纯判定：深抓完成后是否应自动 spawn 联系方式专项调查。
+ * 四闸全过才触发——未触发过（一生一次）、未排除、深抓零联系方式产出、匹配分达标。
+ */
+export function shouldAutoSpawnContactInvestigation(prospect: {
+  matchScore: number;
+  status: string;
+  contactInvestigationAt?: string;
+  discoveredEmails?: string[];
+  discoveredPhones?: string[];
+}): boolean {
+  if (prospect.contactInvestigationAt) return false;
+  if (prospect.status === 'DISMISSED') return false;
+  const contactCount = (prospect.discoveredEmails?.length ?? 0) + (prospect.discoveredPhones?.length ?? 0);
+  if (contactCount > 0) return false;
+  return prospect.matchScore >= CONTACT_INVESTIGATION_MIN_SCORE;
+}
+
 export async function deepEnrichFrontierProspect(
   prospect: ProspectPoolItem,
   opts?: {

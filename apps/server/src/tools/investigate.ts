@@ -102,7 +102,9 @@ export type InvestigationData = {
   scope: { countryCode?: string; productName?: string; industryLabel?: string };
   /** 候选池连续性键（CC::product）——与勘探管道共享 PROSPECT_POOL，去重跨调查累积。 */
   frontierKey: string;
-  status: 'RUNNING' | 'COMPLETED' | 'EXHAUSTED' | 'PAUSED';
+  status: 'RUNNING' | 'COMPLETED' | 'EXHAUSTED' | 'PAUSED' | 'FAILED';
+  /** 升级通道元数据：管线穷尽自动 spawn 时记录来源——终态扫描器据此回写池条目诚实闭环。 */
+  autoTrigger?: { kind: 'contact-enrichment'; prospectId: string; frontierKey: string };
   plan: InvestigationPlan | null;
   qualifications: QualificationRecord[];
   sources: InvestigationSource[];
@@ -282,6 +284,70 @@ function domainOf(url: string): string {
 }
 
 // ---------- 信息源/主体机械判别（分类而非仅拦截——agent 拿判别做分流决策） ----------
+
+/** 联系方式回写类型（登记/合并共用）。 */
+type ReportedContact = { type: string; value: string; evidenceQuote: string };
+
+/**
+ * 联系方式回写裁判闸（与登记四道闸同纪律）：
+ * 1. evidenceQuote 必须是本调查任一实际抓取材料的逐字切片——虚构物理拒收；
+ * 2. 值本体必须出现在引文中——防张冠李戴（引文是 A 段却声称 B 值）；
+ * 3. 格式硬校验：邮箱形状；电话/Zalo/WhatsApp 归一化 7-15 位。
+ * 不强制邮箱同域——越南等市场小企业常用 Gmail 类公共邮箱，真实性由逐字锚定保证。
+ */
+function validateReportedContacts(
+  contacts: ReportedContact[],
+  data: InvestigationData,
+): { emails: string[]; phones: string[]; rejected: Array<{ value: string; reason: string }> } {
+  const emails: string[] = [];
+  const phones: string[] = [];
+  const phoneDigitsSeen = new Set<string>();
+  const rejected: Array<{ value: string; reason: string }> = [];
+  for (const contact of contacts.slice(0, 8)) {
+    const value = (contact.value ?? '').trim();
+    const quote = (contact.evidenceQuote ?? '').trim();
+    if (!value || !quote) {
+      rejected.push({ value: value || '(空)', reason: 'value/evidenceQuote 缺失' });
+      continue;
+    }
+    const anchorEntry = data.evidenceCache.find((e) => isVerbatimAnchor(quote, e.excerpt));
+    if (!anchorEntry) {
+      rejected.push({ value, reason: 'evidenceQuote 不是本调查抓取材料的逐字切片——禁止凭记忆/转述回填' });
+      continue;
+    }
+    const type = (contact.type ?? '').trim().toLowerCase();
+    if (type === 'email') {
+      const email = value.toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        rejected.push({ value, reason: '邮箱格式非法' });
+        continue;
+      }
+      if (!quote.toLowerCase().includes(email)) {
+        rejected.push({ value, reason: '邮箱本体不在引文中——引文与值必须同源' });
+        continue;
+      }
+      if (!emails.includes(email)) emails.push(email);
+    } else if (type === 'phone' || type === 'zalo' || type === 'whatsapp') {
+      const digits = value.replace(/[^\d]/g, '');
+      if (digits.length < 7 || digits.length > 15) {
+        rejected.push({ value, reason: `电话位数越界（${digits.length} 位，须 7-15）` });
+        continue;
+      }
+      const quoteDigits = quote.replace(/[^\d]/g, '');
+      if (!quoteDigits.includes(digits) && !digits.includes(quoteDigits)) {
+        rejected.push({ value, reason: '电话数字序列不在引文中——引文与值必须同源' });
+        continue;
+      }
+      if (!phoneDigitsSeen.has(digits)) {
+        phoneDigitsSeen.add(digits);
+        phones.push(value.slice(0, 32));
+      }
+    } else {
+      rejected.push({ value, reason: `未支持的联系方式类型「${contact.type}」——仅 email/phone/zalo/whatsapp` });
+    }
+  }
+  return { emails, phones, rejected };
+}
 
 const MUNICIPAL_PATTERNS = ['ratsinfo', 'gremien.info', 'ratsinfomanagement', 'sessionnet', 'sdnet.', 'kommune-info'];
 const NEWS_PATTERNS = [
@@ -1082,7 +1148,7 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
     {
       name: 'investigate_register_candidate',
       description:
-        '登记一家企业进候选池。后端强制四道闸：⓪资格引用——qualificationId 必须来自本调查 investigate_qualify 的持久化研判记录，主体须一致，verdict/分数禁止自报①信息源域名机械拦截（议事系统/新闻/目录/政府门户永不入池）②evidenceQuote 必须是本调查实际抓取材料的逐字切片③域名/名称去重。',
+        '登记一家企业进候选池；若企业已在池中，可携带 contacts 合并回写联系方式（无需重复研判）。后端强制：⓪资格引用——新主体入池必须经 investigate_qualify 持久化研判，主体须一致，verdict/分数禁止自报①信息源域名机械拦截②evidenceQuote 必须是本调查实际抓取材料的逐字切片③域名/名称去重。可选 contacts（email/phone/zalo/whatsapp）每项须带 evidenceQuote 逐字锚定且值本体在引文中——调查发现公开联系方式时务必随登记/合并结构化回写，不要只写在叙述里。',
       riskLevel: 'write',
       approval: 'never',
       inputSchema: z.object({
@@ -1100,12 +1166,24 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
           evidenceQuote: z.string().trim().min(8).max(120),
           // 批次 B（方案 4.2）：资格研判是入池必经闸——verdict/matchScore 只取自持久化研判记录，
           // 调用方禁止自报有效分数或研判阶段；qualificationId 为 investigate_qualify 的返回凭证。
-          qualificationId: z.string().trim().min(8).max(64),
+          qualificationId: z.string().trim().min(8).max(64).optional(),
           verdict: z.string().trim().max(40).optional(),
           matchScore: z.number().int().min(0).max(100).optional(),
           demandReason: z.string().trim().max(300).optional(),
           outreachAngle: z.string().trim().max(200).optional(),
           buyerCategory: z.string().trim().max(120).optional(),
+          // 联系方式回写（可选）：调查发现的公开商务联络通道随登记/合并结构化入池。
+          // 每项 evidenceQuote 必须是本调查抓取材料的逐字切片——后端裁判闸机械校验。
+          contacts: z
+            .array(
+              z.object({
+                type: z.enum(['email', 'phone', 'zalo', 'whatsapp']),
+                value: z.string().trim().min(3).max(200),
+                evidenceQuote: z.string().trim().min(8).max(200),
+              }),
+            )
+            .max(8)
+            .optional(),
         }),
       }),
       execute: async (ctx, input) => {
@@ -1122,7 +1200,8 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
             sourceName: string;
             sourceUrl: string;
             evidenceQuote: string;
-            qualificationId: string;
+            qualificationId?: string;
+            contacts?: ReportedContact[];
             verdict?: string;
             matchScore?: number;
             demandReason?: string;
@@ -1140,32 +1219,14 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
 
         // 闸零（批次 B · 方案 4.2）：资格引用核验——verdict/matchScore 只取自持久化研判记录。
         // 未执行资格研判直接登记（自报 97 分内存负例原型）/借用他企业研判 ID 均机械拒绝。
-        const qualification = data.qualifications.find((q) => q.id === c.qualificationId);
-        if (!qualification)
-          throw new Error('拒绝登记：资格研判是入池必经闸——先 investigate_qualify 获取研判 ID（qualificationId），禁止未研判自评分数登记');
-        const nameMatches = normalizeForAnchor(qualification.legalName) === normalizeForAnchor(c.legalName);
-        const domainMatches = !qualification.domain || !domain || qualification.domain === domain;
-        if (!nameMatches || !domainMatches)
-          throw new Error(`拒绝登记：研判记录主体（${qualification.legalName}）与登记候选不一致——资格研判与登记必须同一主体，不得张冠李戴`);
-
-        // 闸一：信息源机械拦截——议事系统/新闻/目录/政府门户永不入候选池
+        // 闸一：信息源机械拦截——议事系统/新闻/目录/政府门户永不入候选池（两条路径共用）
         const mechanical = classifyHostMechanical(domain);
         if (mechanical?.kind === 'INFO_SOURCE' && mechanical.confidence === 'HIGH')
           throw new Error(
             `拒绝登记：${domain} 机械判别为${mechanical.subtype}（${mechanical.reasons[0]}）——信息源应走 investigate_register_source 登记线索`,
           );
 
-        // 闸二：证据逐字锚定——quote 必须是本调查实际检索/抓取材料的逐字切片
-        const cacheEntry =
-          data.evidenceCache.find((e) => e.url === c.sourceUrl) ?? data.evidenceCache.find((e) => domain && domainOf(e.url) === domain);
-        if (!cacheEntry)
-          throw new Error(
-            `拒绝登记：证据缓存中没有 ${c.sourceUrl} 的抓取记录——先用 investigate_fetch_page/investigate_web_search 获取一手材料，禁止凭记忆编造引文`,
-          );
-        if (!isVerbatimAnchor(c.evidenceQuote, cacheEntry.excerpt))
-          throw new Error(`拒绝登记：evidenceQuote 不是来源材料（${cacheEntry.url}）的逐字切片——逐字摘抄原文片段，不得改写/翻译/概括/编造`);
-
-        // 闸三：pool 去重（域名或名称规范形，排除已 dismiss 项）
+        // 闸二：pool 去重前置——dup 分叉：无联系方式纯重复拒绝；带联系方式走合并回写（升级通道关键路径）。
         const poolRows = await ctx.repository.listWorkspaceRecords(ctx.principal, companyId, 'PROSPECT_POOL', data.frontierKey);
         const poolRecord = poolRows.find((row) => row.recordKey === data.frontierKey);
         const items =
@@ -1178,19 +1239,94 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
           const itName = normalizeForAnchor(String(it['legalName'] ?? '')).replace(/[^a-z0-9一-鿿]/g, '');
           return itName && itName === nameKey;
         });
+        const stampEarly = new Date().toISOString();
         if (dup) {
-          data.counters.candidatesDeduped += 1;
+          if (!c.contacts?.length) {
+            data.counters.candidatesDeduped += 1;
+            await saveInvestigation(ctx.repository, ctx.principal, companyId, investigationKey, data);
+            return {
+              output: {
+                ok: false,
+                duplicate: true,
+                existingId: dup['id'],
+                honest:
+                  '该企业已在候选池——去重是后端约束，重复调查消耗应转向新线索。若你掌握该企业的新联系方式，可带 contacts 重试合并回写',
+              },
+              summary: `去重拦截：${c.legalName.slice(0, 20)} 已在池中`,
+            };
+          }
+          // 合并回写路径：企业已在池——无新主体入池故资格闸不适用；联系方式逐项过裁判闸后合并。
+          const validated = validateReportedContacts(c.contacts, data);
+          if (!validated.emails.length && !validated.phones.length) {
+            return {
+              output: {
+                ok: false,
+                duplicate: true,
+                rejectedContacts: validated.rejected,
+                honest: '企业已在池中且所报联系方式全部未过裁判闸——evidenceQuote 须为抓取材料逐字切片且值本体须在引文中',
+              },
+              summary: '合并零产出：联系方式未过裁判闸',
+            };
+          }
+          const existingEmails = Array.isArray(dup['discoveredEmails']) ? (dup['discoveredEmails'] as string[]) : [];
+          const mergedEmails = [...new Set([...existingEmails, ...validated.emails])].slice(0, 6);
+          const existingPhones = Array.isArray(dup['discoveredPhones']) ? (dup['discoveredPhones'] as string[]) : [];
+          const phoneByDigits = new Map<string, string>();
+          for (const ph of [...existingPhones, ...validated.phones]) {
+            const d = ph.replace(/[^\d]/g, '');
+            if (!phoneByDigits.has(d)) phoneByDigits.set(d, ph);
+          }
+          const mergedPhones = [...phoneByDigits.values()].slice(0, 4);
+          dup['discoveredEmails'] = mergedEmails;
+          dup['discoveredPhones'] = mergedPhones;
+          dup['contactEnrichedAt'] = stampEarly;
+          dup['contactEnrichedBy'] = investigationKey;
+          await ctx.repository.updateWorkspaceRecord(ctx.principal, companyId, 'PROSPECT_POOL', data.frontierKey, {
+            frontierKey: data.frontierKey,
+            countryCode: c.countryCode.toUpperCase(),
+            productName: data.scope.productName ?? '',
+            items: items as unknown as Record<string, unknown>[],
+            updatedAt: stampEarly,
+          } as unknown as Record<string, unknown>);
+          trackYield(data);
           await saveInvestigation(ctx.repository, ctx.principal, companyId, investigationKey, data);
+          const rejectedNote = validated.rejected.length ? `；${validated.rejected.length} 项未过闸已拒` : '';
           return {
             output: {
-              ok: false,
-              duplicate: true,
+              ok: true,
+              merged: true,
               existingId: dup['id'],
-              honest: '该企业已在候选池——去重是后端约束，重复调查消耗应转向新线索',
+              emails: mergedEmails,
+              phones: mergedPhones,
+              ...(validated.rejected.length ? { rejectedContacts: validated.rejected } : {}),
             },
-            summary: `去重拦截：${c.legalName.slice(0, 20)} 已在池中`,
+            summary: `联系方式合并回写：${c.legalName.slice(0, 20)} +${validated.emails.length}邮/${validated.phones.length}话${rejectedNote}`,
           };
         }
+
+        // 以下为新主体入池路径——资格闸强制（qualificationId 必填）
+        if (!c.qualificationId)
+          throw new Error('拒绝登记：资格研判是入池必经闸——先 investigate_qualify 获取研判 ID（qualificationId），禁止未研判自评分数登记');
+        const qualification = data.qualifications.find((q) => q.id === c.qualificationId);
+        if (!qualification)
+          throw new Error('拒绝登记：资格研判是入池必经闸——先 investigate_qualify 获取研判 ID（qualificationId），禁止未研判自评分数登记');
+        const nameMatches = normalizeForAnchor(qualification.legalName) === normalizeForAnchor(c.legalName);
+        const domainMatches = !qualification.domain || !domain || qualification.domain === domain;
+        if (!nameMatches || !domainMatches)
+          throw new Error(`拒绝登记：研判记录主体（${qualification.legalName}）与登记候选不一致——资格研判与登记必须同一主体，不得张冠李戴`);
+
+        // 闸三：证据逐字锚定——quote 必须是本调查实际检索/抓取材料的逐字切片
+        const cacheEntry =
+          data.evidenceCache.find((e) => e.url === c.sourceUrl) ?? data.evidenceCache.find((e) => domain && domainOf(e.url) === domain);
+        if (!cacheEntry)
+          throw new Error(
+            `拒绝登记：证据缓存中没有 ${c.sourceUrl} 的抓取记录——先用 investigate_fetch_page/investigate_web_search 获取一手材料，禁止凭记忆编造引文`,
+          );
+        if (!isVerbatimAnchor(c.evidenceQuote, cacheEntry.excerpt))
+          throw new Error(`拒绝登记：evidenceQuote 不是来源材料（${cacheEntry.url}）的逐字切片——逐字摘抄原文片段，不得改写/翻译/概括/编造`);
+
+        // 新主体联系方式裁判闸（可选项，随登记入池）
+        const newContacts = c.contacts?.length ? validateReportedContacts(c.contacts, data) : null;
 
         const stamp = new Date().toISOString();
         const item = {
@@ -1222,6 +1358,8 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
           status: 'NEW',
           discoveredAt: stamp,
           investigationKey: investigationKey,
+          ...(newContacts && newContacts.emails.length ? { discoveredEmails: newContacts.emails.slice(0, 6) } : {}),
+          ...(newContacts && newContacts.phones.length ? { discoveredPhones: newContacts.phones.slice(0, 4) } : {}),
         };
         items.push(item as unknown as Record<string, unknown>);
         await ctx.repository.updateWorkspaceRecord(ctx.principal, companyId, 'PROSPECT_POOL', data.frontierKey, {

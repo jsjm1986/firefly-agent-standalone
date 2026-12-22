@@ -226,6 +226,10 @@ export type ProspectPoolItem = {
   customerId?: string;
   discoveredAt: string;
   enrichedAt?: string;
+  /** 升级通道：联系方式专项调查自动触发时间——一候选一生一次（去重闸）。 */
+  contactInvestigationAt?: string;
+  /** 升级通道：专项调查终态结果——ENRICHED 已回写联系方式 / UNAVAILABLE 公开渠道不可得 / INCONCLUSIVE 调查未竟。 */
+  contactInvestigationOutcome?: 'ENRICHED' | 'UNAVAILABLE' | 'INCONCLUSIVE';
 };
 
 export type FrontierRoundLog = {

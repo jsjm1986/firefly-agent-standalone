@@ -29,6 +29,8 @@ export type InvestigationLaunchInput = {
   forceNew?: boolean;
   /** 复用时追加的限制/补充说明——作为新消息注入正在执行的调查线程。 */
   additionalConstraint?: string;
+  /** 自动触发元数据（升级通道）——管线穷尽自动 spawn 时记录来源，供终态回写池条目。 */
+  autoTrigger?: { kind: 'contact-enrichment'; prospectId: string; frontierKey: string };
 };
 
 /** 启动一个后台调查循环：建线程→建调查记录（键=线程 id）→发初始指令（run 即发即走）。 */
@@ -78,6 +80,19 @@ export async function startInvestigationLoop(
     },
     investigationKey: thread.id,
   });
+  // 升级通道元数据入账——终态扫描器据此回写池条目结果（诚实闭环）
+  if (input.autoTrigger) {
+    const rows = await deps.repository.listWorkspaceRecords(principal, companyId, INVESTIGATION_KIND, thread.id).catch(() => []);
+    const rec = rows.find((row) => row.recordKey === thread.id);
+    if (rec) {
+      await deps.repository
+        .updateWorkspaceRecord(principal, companyId, INVESTIGATION_KIND, thread.id, {
+          ...(rec.data as unknown as Record<string, unknown>),
+          autoTrigger: input.autoTrigger as unknown as Record<string, unknown>,
+        })
+        .catch(() => undefined);
+    }
+  }
   const initial = [
     `开始执行调查任务。`,
     `调查目标：${input.goal}`,
