@@ -1,3 +1,4 @@
+import { profileReadiness } from './profile-readiness.js';
 import { marketBlocks } from './global-market-portfolio.js';
 /**
  * 全球三维非重复勘探图谱（DISCOVERY_FRONTIER）与宽网潜在客户候选池（PROSPECT_POOL）持久化服务：
@@ -1160,6 +1161,25 @@ export function defineFrontierExploreWorkflow(deps: DiscoveryFrontierDeps): Work
           { shouldAbort: () => ctx.isCancelled() },
         );
         const countryLabel = result.frontier.countryNameZh || input.countryCode.toUpperCase();
+        // 画像完备度如实提醒（克制版）：仅在真实缺口时附一句，补全后自然消失。
+        // 补全引导走自然路径——对话告知或上传资料解析，不推僵化问卷。
+        let profileNote = '';
+        try {
+          const profile = await deps.repository.getLatestProfile(principal, input.companyId);
+          if (profile) {
+            const claims = await deps.repository.listClaims(principal, profile.id);
+            const backed = claims.filter((c) => c.status === 'APPROVED');
+            const ready = profileReadiness(backed, result.frontier.productName);
+            const gaps: string[] = [];
+            if (!ready.hasProduct) gaps.push('产品目录');
+            if (!ready.hasUse) gaps.push('应用场景');
+            if (gaps.length) {
+              profileNote = ` 提醒：企业画像中${gaps.join('、')}缺少已核准依据，本轮匹配的贴合精度受限——可以直接在对话里告诉助手产品与用途情况，或上传资料文档由助手解析补全，之后匹配会明显更准。`;
+            }
+          }
+        } catch {
+          /* 完备度评估失败绝不拖累主链路 */
+        }
         // 部分搜索切片降级如实呈报——全灭已在轮级抛硬失败走死信，此处只会有部分降级
         const roundFailures = result.roundLog.searchFailures ?? [];
         const searchFailureNote = roundFailures.length
@@ -1174,8 +1194,8 @@ export function defineFrontierExploreWorkflow(deps: DiscoveryFrontierDeps): Work
             summary: result.aborted
               ? `本轮「${countryLabel}」勘探在写入前已停止：已研判的 ${result.newProspects.length} 家候选按要求全部丢弃，候选池未发生任何变化。`
               : !result.newProspects.length
-                ? `「${countryLabel}」第 ${result.roundLog.round} 轮没有新增候选买家。已有线索仍可在买方线索页核对。本次结果不能说明当地没有采购需求。${searchFailureNote}`
-                : `「${countryLabel}」第 ${result.roundLog.round} 轮新增 ${result.newProspects.length} 家候选买家${result.filteredOut.length > 0 ? `，另排除 ${result.filteredOut.length} 家不匹配企业` : ''}。请先核对企业主体与采购依据，再决定是否存入客户池。${searchFailureNote}`,
+                ? `「${countryLabel}」第 ${result.roundLog.round} 轮没有新增候选买家。已有线索仍可在买方线索页核对。本次结果不能说明当地没有采购需求。${searchFailureNote}${profileNote}`
+                : `「${countryLabel}」第 ${result.roundLog.round} 轮新增 ${result.newProspects.length} 家候选买家${result.filteredOut.length > 0 ? `，另排除 ${result.filteredOut.length} 家不匹配企业` : ''}。请先核对企业主体与采购依据，再决定是否存入客户池。${searchFailureNote}${profileNote}`,
           }).catch(() => undefined);
         }
         // 步骤结果只保留精简投影——完整候选对象体积大且不重现业务状态（落库为准）。

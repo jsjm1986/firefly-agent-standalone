@@ -1305,6 +1305,7 @@ export class OpenAiModelGateway implements ModelGateway {
       {
         model: this.researchModel,
         store: false,
+        reasoning: { effort: 'high' },
         tools: [{ type: 'deepseek_web_search' }, { type: 'deepseek_read_url' }],
         max_output_tokens: 16_000,
         input: [
@@ -1366,6 +1367,7 @@ export class OpenAiModelGateway implements ModelGateway {
       {
         model: this.workbenchModel,
         store: false,
+        reasoning: { effort: 'high' },
         max_output_tokens: 30_000,
         input: [
           {
