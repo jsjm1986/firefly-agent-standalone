@@ -208,7 +208,9 @@ export function Studio({ buyer, close, initialTab }: { buyer: Buyer; close: () =
                   ['AI 画像匹配度', source.score == null ? '待评估' : source.score + '%'],
                   ['预估年度采购潜力', '待核实'],
                   ['企业类型', c.buyerType || '待核实'],
-                  ['已核实联系渠道', list.filter((v) => v.confirmed && v.type !== 'WEBSITE').length + ' 个'],
+                  // 口径如实化：计数刻意排除官网（官网是信息源不是触达直联），标签必须传达该边界——
+                  // 否则与下方官网「归属已确认」章视觉矛盾，用户误读为计数错误。
+                  ['已核实直联渠道', list.filter((v) => v.confirmed && v.type !== 'WEBSITE').length + ' 个'],
                 ].map(([title, v]) => (
                   <div key={title} className="panel p-3.5">
                     <div className="wb-muted">{title}</div>

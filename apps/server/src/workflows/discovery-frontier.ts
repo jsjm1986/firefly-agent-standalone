@@ -770,11 +770,15 @@ export async function promoteFrontierPoolProspect(
         ...(target.domain ? { domain: target.domain } : {}),
         buyerType: target.aiBuyerCategory || target.buyerRole || target.sliceLabel,
         ...(primaryEmail ? { email: primaryEmail } : {}),
-        source: `${target.sourceName}（第 ${target.discoveryRound} 轮 · ${target.sliceLabel}）`,
+        // 轮次语义不变量：frontier 勘探从第 1 轮计；专题调查登记候选 discoveryRound 恒为 0（sentinel），
+        // 对用户呈报「第 0 轮」是程序员计数法泄漏——如实呈报其真实来源性质。
+        source: `${target.sourceName}（${target.discoveryRound >= 1 ? `第 ${target.discoveryRound} 轮` : '专题调查'} · ${target.sliceLabel}）`,
         sourceType: 'DISCOVERY',
         researchOrigin: {
           jobId: batch?.batchId ?? `frontier:${frontierKey}:r${target.discoveryRound}`,
-          batchLabel: batch?.batchLabel ?? `「${frontier.countryNameZh || frontier.countryCode}」第 ${target.discoveryRound} 轮勘探`,
+          batchLabel:
+            batch?.batchLabel ??
+            `「${frontier.countryNameZh || frontier.countryCode}」${target.discoveryRound >= 1 ? `第 ${target.discoveryRound} 轮` : '专题'}勘探`,
           leadId: target.id,
           product: frontier.productName,
           sourceUrl: target.sourceUrl,
