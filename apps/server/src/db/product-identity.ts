@@ -4,7 +4,14 @@
 
 const CJK = /[\u2e80-\u9fff\uf900-\ufaff\uff01-\uff5e]/u;
 
-export const canonicalProductKey = (name: string): string => name.normalize('NFKC').trim().toLowerCase().replace(/\s+/gu, '');
+// 结构型后缀归一：「三伞型钢化玻璃绝缘子」与「三伞钢化玻璃绝缘子」同一物——
+// 「型」作类型名词化后缀不携带区分信息（安玻电力实证：同一产品两种措辞腐蚀出双条目）。
+// 仅在键空间剥离（显示原文不动），且保护「型号」词；两件真品不可能仅以「型」字有无相区分。
+// 与上方保守原则一致：阶梯只并「差异 solely 为型字」的高置信变体，型号码变体仍不并。
+const stripTypeSuffix = (key: string): string => key.replace(/型(?!号)/gu, '');
+
+export const canonicalProductKey = (name: string): string =>
+  stripTypeSuffix(name.normalize('NFKC').trim().toLowerCase().replace(/\s+/gu, ''));
 
 type Candidate = { canonical: string; key: string };
 

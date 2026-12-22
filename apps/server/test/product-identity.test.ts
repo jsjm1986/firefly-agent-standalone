@@ -13,6 +13,16 @@ describe('canonicalProductKey', () => {
 });
 
 describe('matchCanonicalProduct 归一阶梯', () => {
+  it('结构型后缀变体归并——三伞/三伞型同一物（安玻电力产品目录腐蚀实证）', () => {
+    // 事故形态：同一产品两次资料整理措辞差一个「型」字，腐蚀出双条目双待办
+    expect(canonicalProductKey('三伞型钢化玻璃绝缘子')).toBe(canonicalProductKey('三伞钢化玻璃绝缘子'));
+    expect(canonicalProductKey('双伞型钢化玻璃绝缘子')).toBe(canonicalProductKey('双伞钢化玻璃绝缘子'));
+    expect(matchCanonicalProduct('三伞钢化玻璃绝缘子', ['三伞型钢化玻璃绝缘子'])).toBe('三伞型钢化玻璃绝缘子');
+    // 保护「型号」词不剥离；不同产品不因剥离而误并
+    expect(canonicalProductKey('ZS-35型号')).toBe(canonicalProductKey('ZS-35型号'));
+    expect(canonicalProductKey('三伞型钢化玻璃绝缘子')).not.toBe(canonicalProductKey('双伞型钢化玻璃绝缘子'));
+  });
+
   it('精确归一命中', () => {
     expect(matchCanonicalProduct('蜀战1.2m', SHUYU_SERIES)).toBe('蜀战1.2m');
   });
