@@ -222,6 +222,32 @@ export class MemoryRepository implements Repository {
     return row;
   }
 
+  async mutateWorkspaceRecord(
+    p: Principal,
+    companyId: string,
+    kind: string,
+    recordKey: string,
+    mutate: (current: JsonObject | null) => JsonObject | null | undefined,
+  ): Promise<'written' | 'noop'> {
+    const key = [p.tenantId, companyId, kind, recordKey].join('/');
+    const previous = this.workspaceRecords.get(key);
+    const next = mutate(previous?.data ? (JSON.parse(JSON.stringify(previous.data)) as JsonObject) : null);
+    if (!next) return 'noop';
+    const stamp = now();
+    this.workspaceRecords.set(key, {
+      id: previous?.id || randomUUID(),
+      tenantId: p.tenantId,
+      companyId,
+      kind,
+      recordKey,
+      data: next,
+      createdAt: previous?.createdAt || stamp,
+      updatedAt: stamp,
+      updatedBy: p.userId,
+    });
+    return 'written';
+  }
+
   async writeWorkspaceRevision(
     p: Principal,
     companyId: string,

@@ -1117,6 +1117,40 @@ describe('升级通道拼图 1：联系方式回写裁判闸', () => {
     expect((pool[0]!.data as { items: unknown[] }).items.length).toBe(2);
   });
 
+  it('合并回写电话等价去重：国际/本地同号异写不并存（E2E 病灶锁定）', async () => {
+    // 页面同时载有国际与本地两种书写（真实站点常见：页眉国际格式/页脚本地格式）——
+    // 两条均能独立过逐字锚定，等价类判定须在合并层去重
+    const dualPage =
+      MATERIAL + ' Kontakt: einkauf@wemott.example.de. Tel +49 3012345678. Oder erreichen Sie uns unter 030 12345678 werktags.';
+    const dualTools = () => ({
+      ...fakeWebTools(),
+      async fetchUrl(url: string) {
+        if (url.includes('wemott')) return { title: 'WeMott GmbH', content: dualPage };
+        return { title: 'Seite', content: 'irrelevant content without useful information but long enough to pass minimum length checks' };
+      },
+    });
+    const f = await fixture({ webTools: dualTools() });
+    await registerBase(f, [{ type: 'PHONE', value: '+49 3012345678', evidenceQuote: 'Tel +49 3012345678.', role: '总机' }]);
+    const tool = findTool(f.tools, 'investigate_register_candidate');
+    const res = await tool.execute(f.ctx, {
+      investigationKey: f.investigationKey,
+      candidate: {
+        legalName: 'WeMott GmbH',
+        countryCode: 'DE',
+        domain: 'wemott.example.de',
+        summary: '德国电动商用车进口商',
+        sourceName: '官网',
+        sourceUrl: 'https://wemott.example.de/',
+        evidenceQuote: 'Importeur und Grosshaendler fuer elektrische Nutzfahrzeuge',
+        contacts: [{ type: 'PHONE', value: '030 12345678', evidenceQuote: 'unter 030 12345678 werktags', role: '本地座机' }],
+      },
+    });
+    // 本地格式独立过闸（其数字序列逐字在引文中）但合并层等价去重——不得并存两条
+    expect((res.output as { ok: boolean }).ok).toBe(true);
+    const item = await poolItem(f);
+    expect((item!['discoveredPhones'] as string[]).length).toBe(1);
+  });
+
   it('dup 无 contacts 仍走经典去重拦截——不误伤原纪律', async () => {
     const f = await fixture({ webTools: contactWebTools() });
     await registerBase(f);

@@ -19,6 +19,7 @@ import {
   applyAiBlueprintToFrontier,
   buildGlobalDiscoveryPlan,
   cleanDomainHost,
+  dedupePhonesByEquivalence,
   deepEnrichFrontierProspect,
   executeFrontierExplorationRound,
   initializeDiscoveryFrontier,
@@ -196,35 +197,98 @@ async function loadFrontierContext(
   return null;
 }
 
+/**
+ * 池写入意图（竞态根治 · 行锁 delta）：池记录 items 是多写入方共享数组——
+ * 全量覆写在并发下丢更新（深抓与调查合并同发即互冲）。改为按写入意图声明 delta，
+ * 在 mutateWorkspaceRecord 的行锁内对最新状态重放：
+ * - prepend-new：勘探轮末纯增量——新候选前置，已存在条目一律以最新为准（轮子从不修改旧条目）
+ * - replace-item：单条目语义替换（深抓/晋级/排重/恢复）——升级通道字段只进不退、联系方式并集保全部落
+ * - preserve：不动 items——仅确保记录存在（蓝图重推演等不触碰候选的持久化路径）
+ */
+type PoolWriteIntent =
+  | { kind: 'prepend-new'; newItems: ProspectPoolItem[] }
+  | { kind: 'replace-item'; item: ProspectPoolItem }
+  | { kind: 'preserve' };
+
+// 升级通道状态机字段：write-once 只进不退，任何管线替换写都以最新值为准——
+// 丢失 contactInvestigationAt 即重复 spawn，丢失 outcome 即诚实闭环断裂。
+const ESCALATION_WRITE_ONCE_KEYS = [
+  'contactInvestigationAt',
+  'contactInvestigationId',
+  'contactInvestigationThreadId',
+  'contactInvestigationOutcome',
+  'contactEnrichedAt',
+  'contactEnrichedBy',
+] as const;
+
+export function mergeReplacementWithLatest(latest: ProspectPoolItem, replacement: ProspectPoolItem): ProspectPoolItem {
+  const out = { ...replacement } as Record<string, unknown>;
+  const latestRaw = latest as unknown as Record<string, unknown>;
+  for (const key of ESCALATION_WRITE_ONCE_KEYS) {
+    if (latestRaw[key] !== undefined) out[key] = latestRaw[key];
+  }
+  // 联系方式各写入方只增不减（深抓收集/调查合并均追加）——并集是并发下唯一不丢的语义
+  const latestEmails = Array.isArray(latestRaw['discoveredEmails']) ? (latestRaw['discoveredEmails'] as string[]) : [];
+  const replEmails = Array.isArray(out['discoveredEmails']) ? (out['discoveredEmails'] as string[]) : [];
+  const unionEmails = [...new Set([...latestEmails, ...replEmails])].slice(0, 6);
+  if (unionEmails.length) out['discoveredEmails'] = unionEmails;
+  else delete out['discoveredEmails'];
+  const latestPhones = Array.isArray(latestRaw['discoveredPhones']) ? (latestRaw['discoveredPhones'] as string[]) : [];
+  const replPhones = Array.isArray(out['discoveredPhones']) ? (out['discoveredPhones'] as string[]) : [];
+  const unionPhones = dedupePhonesByEquivalence([...latestPhones, ...replPhones]).slice(0, 4);
+  if (unionPhones.length) out['discoveredPhones'] = unionPhones;
+  else delete out['discoveredPhones'];
+  return out as unknown as ProspectPoolItem;
+}
+
 async function saveFrontierAndPool(
   repo: Repository,
   p: Principal,
   companyId: string,
   frontier: MarketDiscoveryFrontier,
-  prospects: ProspectPoolItem[],
+  intent: PoolWriteIntent,
   opts?: { persistFrontier?: boolean },
 ): Promise<void> {
   const persistFrontier = opts?.persistFrontier ?? true;
-  await Promise.all([
-    ...(persistFrontier
-      ? [
-          repo.updateWorkspaceRecord(
-            p,
-            companyId,
-            DISCOVERY_FRONTIER_KIND,
-            frontier.frontierKey,
-            frontier as unknown as Record<string, unknown>,
-          ),
-        ]
-      : []),
-    repo.updateWorkspaceRecord(p, companyId, PROSPECT_POOL_KIND, frontier.frontierKey, {
+  const frontierWrite = persistFrontier
+    ? repo.updateWorkspaceRecord(
+        p,
+        companyId,
+        DISCOVERY_FRONTIER_KIND,
+        frontier.frontierKey,
+        frontier as unknown as Record<string, unknown>,
+      )
+    : Promise.resolve(undefined);
+  const poolWrite = repo.mutateWorkspaceRecord(p, companyId, PROSPECT_POOL_KIND, frontier.frontierKey, (current) => {
+    const curItems = ((current?.['items'] as Array<Record<string, unknown>> | undefined) ?? []) as unknown as ProspectPoolItem[];
+    const base = current ?? {
       frontierKey: frontier.frontierKey,
       countryCode: frontier.countryCode,
       productName: frontier.productName,
-      items: prospects,
-      updatedAt: frontier.updatedAt,
-    }),
-  ]);
+    };
+    if (intent.kind === 'preserve') {
+      if (current) return null; // 记录已存在——本意图无任何写必要
+      return { ...base, items: [], updatedAt: frontier.updatedAt };
+    }
+    if (intent.kind === 'prepend-new') {
+      const curIds = new Set(curItems.map((item) => item.id));
+      const fresh = intent.newItems.filter((item) => !curIds.has(item.id));
+      if (!fresh.length && current) return null;
+      return {
+        ...base,
+        items: [...fresh, ...curItems] as unknown as Record<string, unknown>[],
+        updatedAt: frontier.updatedAt,
+      };
+    }
+    const idx = curItems.findIndex((item) => item.id === intent.item.id);
+    if (idx < 0) return null; // 条目已不存在（极端并发）——语义替换无处附着，noop 而非复活
+    const latest = curItems[idx]!;
+    const merged = mergeReplacementWithLatest(latest, intent.item);
+    const nextItems = curItems.slice();
+    nextItems[idx] = merged;
+    return { ...base, items: nextItems as unknown as Record<string, unknown>[], updatedAt: frontier.updatedAt };
+  });
+  await Promise.all([frontierWrite, poolWrite]);
 }
 
 function recomputeFrontierCounts(frontier: MarketDiscoveryFrontier, prospects: ProspectPoolItem[]): MarketDiscoveryFrontier {
@@ -529,7 +593,7 @@ export async function runMarketFrontierExploreRound(
   }
 
   const mergedProspects = [...result.newProspects, ...prospects];
-  await saveFrontierAndPool(deps.repository, p, companyId, finalFrontier, mergedProspects);
+  await saveFrontierAndPool(deps.repository, p, companyId, finalFrontier, { kind: 'prepend-new', newItems: result.newProspects });
 
   // F2 轮后轻量自动深抓：高分新候选联系方式自动补全（限额 3/轮，异步串行不阻塞勘探响应）
   scheduleAutoEnrichAfterRound(deps, p, companyId, finalFrontier.frontierKey, pickAutoEnrichCandidates(result.newProspects));
@@ -642,7 +706,14 @@ export async function enrichFrontierPoolProspect(
   const nextProspects = prospects.slice();
   nextProspects[idx] = enriched;
   const nextFrontier = recomputeFrontierCounts(frontier, nextProspects);
-  await saveFrontierAndPool(deps.repository, p, companyId, nextFrontier, nextProspects, { persistFrontier: ctx.persisted });
+  await saveFrontierAndPool(
+    deps.repository,
+    p,
+    companyId,
+    nextFrontier,
+    { kind: 'replace-item', item: enriched },
+    { persistFrontier: ctx.persisted },
+  );
   return { prospect: enriched, frontier: nextFrontier, prospects: nextProspects };
 }
 
@@ -815,7 +886,14 @@ export async function promoteFrontierPoolProspect(
   const nextProspects = prospects.slice();
   nextProspects[idx] = promoted;
   const nextFrontier = recomputeFrontierCounts(frontier, nextProspects);
-  await saveFrontierAndPool(deps.repository, p, companyId, nextFrontier, nextProspects, { persistFrontier: ctx.persisted });
+  await saveFrontierAndPool(
+    deps.repository,
+    p,
+    companyId,
+    nextFrontier,
+    { kind: 'replace-item', item: promoted },
+    { persistFrontier: ctx.persisted },
+  );
 
   // 异步编译单客 AI 档案 + 刷新完整权威档案（非单测模式）
   if (deps.env?.NODE_ENV !== 'test') {
@@ -879,7 +957,14 @@ export async function dismissFrontierPoolProspect(
   );
   // 排重锁（seenDomains/seenNames）随图谱持久化；图谱缺失的调查路径不创建虚假图谱——
   // 调查循环自身的去重读 pool 内 DISMISSED 状态（闸三），语义闭环不依赖排重锁。
-  await saveFrontierAndPool(repo, p, companyId, nextFrontier, nextProspects, { persistFrontier: ctx.persisted });
+  await saveFrontierAndPool(
+    repo,
+    p,
+    companyId,
+    nextFrontier,
+    { kind: 'replace-item', item: dismissed },
+    { persistFrontier: ctx.persisted },
+  );
   return { prospect: dismissed, frontier: nextFrontier, prospects: nextProspects };
 }
 
@@ -914,7 +999,7 @@ export async function restoreFrontierPoolProspect(
     },
     nextProspects,
   );
-  await saveFrontierAndPool(repo, p, companyId, nextFrontier, nextProspects, { persistFrontier: ctx.persisted });
+  await saveFrontierAndPool(repo, p, companyId, nextFrontier, { kind: 'replace-item', item: restored }, { persistFrontier: ctx.persisted });
   return { prospect: restored, frontier: nextFrontier, prospects: nextProspects };
 }
 
@@ -1011,7 +1096,7 @@ export async function updateFrontierBlueprint(
     throw new AppError(400, 'BLUEPRINT_NOT_FOUND', '当前图谱尚未生成 AI 需求蓝图，请先点击「AI 推演找客蓝图」');
   }
 
-  await saveFrontierAndPool(repo, p, companyId, nextFrontier, prospects);
+  await saveFrontierAndPool(repo, p, companyId, nextFrontier, { kind: 'preserve' });
   return { frontier: nextFrontier, prospects };
 }
 

@@ -471,6 +471,64 @@ describe.skipIf(!reachable)('PostgresRepository · 真实 Postgres 集成', () =
     expect((await repo.listRecentConversationMessages(owner, [], 2)).size).toBe(0);
   });
 
+  it('mutateWorkspaceRecord 并发串行化：双写者不丢更新（行锁 delta 根治证明）', async () => {
+    // 竞态原型：深抓与调查合并同发时全数组覆写互冲——本测试两路并发 prepend 不同条目，
+    // 行锁串行化+mutation 对最新状态重放，最终两者都必须存在。
+    const companyId = (await repo.createCompany(owner, { legalName: '并发测试公司A', displayName: '并发A' })).id;
+    const key = `race-${randomUUID()}`;
+    const writer = (itemId: string) =>
+      repo.mutateWorkspaceRecord(owner, companyId, 'PROSPECT_POOL', key, (current) => {
+        const items = (current?.['items'] as Array<Record<string, unknown>> | undefined) ?? [];
+        if (items.some((it) => it['id'] === itemId)) return null;
+        const base = current ?? { frontierKey: key };
+        return { ...base, items: [{ id: itemId }, ...items] };
+      });
+    const [r1, r2] = await Promise.all([writer('item-A'), writer('item-B')]);
+    expect([r1, r2]).toContain('written');
+    const rows = await repo.listWorkspaceRecords(owner, companyId, 'PROSPECT_POOL');
+    const hit = rows.find((row) => row.recordKey === key);
+    const ids = ((hit?.data['items'] as Array<Record<string, unknown>>) ?? []).map((it) => it['id']);
+    expect(ids).toContain('item-A');
+    expect(ids).toContain('item-B');
+  });
+
+  it('mutateWorkspaceRecord 插入竞态：双并发写不存在记录——一胜一重试，两成果并存的唯一记录', async () => {
+    // 最锋利竞态：两写者同读 null，一插入成功，另一撞 ON CONFLICT 重试循环重读重放——
+    // 若重放缺失则后到者静默丢失（并发登记撞车病灶的原语级复现）。
+    const companyId = (await repo.createCompany(owner, { legalName: '插入竞态公司', displayName: '插竞' })).id;
+    const key = `ins-race-${randomUUID()}`;
+    const writer = (tag: string) =>
+      repo.mutateWorkspaceRecord(owner, companyId, 'PROSPECT_POOL', key, (current) => {
+        const items = (current?.['items'] as Array<Record<string, unknown>> | undefined) ?? [];
+        if (items.some((it) => it['id'] === tag)) return null;
+        const base = current ?? { frontierKey: key };
+        return { ...base, items: [{ id: tag }, ...items] };
+      });
+    await Promise.all([writer('first'), writer('second')]);
+    const rows = await repo.listWorkspaceRecords(owner, companyId, 'PROSPECT_POOL');
+    const hits = rows.filter((row) => row.recordKey === key);
+    expect(hits).toHaveLength(1); // 绝无重复记录
+    const ids = ((hits[0]?.data['items'] as Array<Record<string, unknown>>) ?? []).map((it) => it['id']);
+    expect(ids.sort()).toEqual(['first', 'second']);
+  });
+
+  it('mutateWorkspaceRecord noop 语义：mutation 返回 null 不写库且报 noop', async () => {
+    const companyId = (await repo.createCompany(owner, { legalName: 'noop测试公司', displayName: 'noop' })).id;
+    const key = `noop-${randomUUID()}`;
+    const res = await repo.mutateWorkspaceRecord(owner, companyId, 'PROSPECT_POOL', key, () => null);
+    expect(res).toBe('noop');
+    const rows = await repo.listWorkspaceRecords(owner, companyId, 'PROSPECT_POOL');
+    expect(rows.find((row) => row.recordKey === key)).toBeUndefined();
+  });
+
+  it('mutateWorkspaceRecord 租户隔离：他租户不可见不可写（行锁不跨租户泄漏）', async () => {
+    const companyId = (await repo.createCompany(owner, { legalName: '租户隔离公司', displayName: '租隔' })).id;
+    const key = `tenant-${randomUUID()}`;
+    await repo.mutateWorkspaceRecord(owner, companyId, 'PROSPECT_POOL', key, () => ({ items: [{ id: 'x' }] }));
+    const outRows = await repo.listWorkspaceRecords(outsider, companyId, 'PROSPECT_POOL');
+    expect(outRows.find((row) => row.recordKey === key)).toBeUndefined();
+  });
+
   it('【生产阻断修复】checkHealth 跟踪最新迁移水位：全量迁移后健康；期望更新迁移则不健康', async () => {
     const healthy = await repo.checkHealth();
     expect(healthy.ok).toBe(true);

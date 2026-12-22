@@ -20,6 +20,7 @@ import {
   restoreFrontierPoolProspect,
   enrichFrontierPoolProspect,
   promoteFrontierPoolProspect,
+  mergeReplacementWithLatest,
 } from '../src/workflows/discovery-frontier.js';
 
 const FRONTIER_KEY = 'DE::蜀战1.2m';
@@ -119,6 +120,74 @@ describe('批次 A-1：候选操作与旧勘探图谱解耦', () => {
     const after = await poolItems(repository, principal, company.id);
     expect(after[0]?.['status']).toBe('PROMOTED');
     expect(await frontierExists(repository, principal, company.id)).toBe(false);
+  });
+
+  it('mergeReplacementWithLatest 直测：陈旧替换写不丢并发 merge 的联系方式与调查状态（非空虚）', () => {
+    // 竞态时序：深抓读取快照 → 调查 merge 落库（最新）→ 深抓替换写到达。
+    // replacement 系快照衍生物（无 merge 成果），latest 系 merge 后状态——
+    // 合并层必须把 latest 的升级通道字段与联系方式并集进替换写，否则并发 merge 成果被冲掉。
+    const latest = {
+      ...seedPoolItem(),
+      status: 'NEW',
+      contactInvestigationAt: '2026-01-01T00:00:00.000Z',
+      contactInvestigationOutcome: 'ENRICHED',
+      discoveredEmails: ['merge@found.de'],
+      discoveredPhones: ['+49 30 123456'],
+    } as never;
+    const replacement = {
+      ...seedPoolItem(),
+      status: 'ENRICHED',
+      enrichedAt: '2026-01-01T02:00:00.000Z',
+      discoveredPhones: ['030 123456', '+49 170 999'], // 本地等价同号 + 深抓新号
+    } as never;
+    const merged = mergeReplacementWithLatest(latest, replacement) as unknown as Record<string, unknown>;
+    // 管线字段替换写胜（深抓成果生效）
+    expect(merged['status']).toBe('ENRICHED');
+    // 升级通道字段只进不退——latest 为准
+    expect(merged['contactInvestigationOutcome']).toBe('ENRICHED');
+    expect(merged['contactInvestigationAt']).toBe('2026-01-01T00:00:00.000Z');
+    // 联系方式并集：merge 邮箱不丢
+    expect(merged['discoveredEmails']).toEqual(['merge@found.de']);
+    // 电话并集+等价去重：'+49 30 123456' 与 '030 123456' 同号异写不并存，深抓新号保留
+    const phones = merged['discoveredPhones'] as string[];
+    expect(phones.length).toBe(2);
+    expect(phones).toContain('+49 170 999');
+  });
+
+  it('升级通道字段存活锁：dismiss/restore 语义替换不丢调查状态机与联系方式（竞态根治回归）', async () => {
+    // 病灶原型：replace-item 覆写若按调用方快照整体回填——调查进行中（contactInvestigationAt）
+    // 或已合并的联系方式在深抓/排重/恢复写后被静默冲掉，诚实闭环断裂+重复 spawn。
+    const repository = new MemoryRepository();
+    const principal: Principal = { tenantId: randomUUID(), userId: randomUUID(), email: 't@t.com', role: 'OWNER' };
+    const companyId = randomUUID();
+    const item = {
+      ...seedPoolItem(),
+      contactInvestigationAt: '2026-01-01T00:00:00.000Z',
+      contactInvestigationId: 'inv-1',
+      contactInvestigationThreadId: 'th-1',
+      contactInvestigationOutcome: 'ENRICHED',
+      contactEnrichedAt: '2026-01-01T01:00:00.000Z',
+      contactEnrichedBy: 'inv-1',
+      discoveredEmails: ['sales@voga-ecommerce.de'],
+      discoveredPhones: ['+49 30 123456'],
+    };
+    await repository.updateWorkspaceRecord(principal, companyId, PROSPECT_POOL_KIND, FRONTIER_KEY, {
+      frontierKey: FRONTIER_KEY,
+      countryCode: 'DE',
+      productName: '蜀战1.2m',
+      items: [item],
+      updatedAt: new Date().toISOString(),
+    });
+    await dismissFrontierPoolProspect(repository, principal, companyId, FRONTIER_KEY, item.id);
+    await restoreFrontierPoolProspect(repository, principal, companyId, FRONTIER_KEY, item.id);
+    const rows = await repository.listWorkspaceRecords(principal, companyId, PROSPECT_POOL_KIND);
+    const stored = (rows[0]!.data['items'] as Array<Record<string, unknown>>)[0]!;
+    expect(stored['contactInvestigationAt']).toBe('2026-01-01T00:00:00.000Z');
+    expect(stored['contactInvestigationOutcome']).toBe('ENRICHED');
+    expect(stored['contactEnrichedBy']).toBe('inv-1');
+    expect(stored['discoveredEmails']).toEqual(['sales@voga-ecommerce.de']);
+    expect(stored['discoveredPhones']).toEqual(['+49 30 123456']);
+    expect(stored['status']).toBe('NEW'); // restore 语义本身不回归
   });
 
   it('回归：有真实图谱时 dismiss 仍写 seenDomains 排重锁且图谱保持更新', async () => {

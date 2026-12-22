@@ -7,16 +7,32 @@ import { describe, expect, it } from 'vitest';
 import { writeBackProspectOutcome } from '../src/workflows/investigation-announce.js';
 import type { InvestigationData } from '../src/tools/investigate.js';
 
-function makeRepo(items: Array<Record<string, unknown>>) {
+function makeRepo(initialItems: Array<Record<string, unknown>>) {
   const writes: Array<Record<string, unknown>> = [];
+  let stored: Record<string, unknown> | null = { items: initialItems };
   const repo = {
     async listWorkspaceRecords(_p: unknown, _c: unknown, kind: string, key?: string) {
       if (kind !== 'PROSPECT_POOL') return [];
-      return [{ recordKey: key ?? 'SA::绝缘子', data: { items } }];
+      return [{ recordKey: key ?? 'SA::绝缘子', data: stored }];
     },
     async updateWorkspaceRecord(_p: unknown, _c: unknown, kind: string, key: string, data: Record<string, unknown>) {
       if (kind === 'PROSPECT_POOL') writes.push(data);
       return {};
+    },
+    // 行锁 delta 变异（竞态根治）——mock 复刻 memory 语义：mutation 接收最新存储态
+    async mutateWorkspaceRecord(
+      _p: unknown,
+      _c: unknown,
+      kind: string,
+      _key: string,
+      mutate: (current: Record<string, unknown> | null) => Record<string, unknown> | null | undefined,
+    ) {
+      if (kind !== 'PROSPECT_POOL') return 'noop';
+      const next = mutate(stored ? (JSON.parse(JSON.stringify(stored)) as Record<string, unknown>) : null);
+      if (!next) return 'noop';
+      stored = next;
+      writes.push(next);
+      return 'written';
     },
     writes,
   };

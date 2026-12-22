@@ -630,6 +630,13 @@ AI-first 扩展不另建跨租户共享表：`COMPANY_AI_PROFILE`、`MARKET_AI_P
 - 端到端实证：TORASUNG（torasung.vn 死站）深抓零产出→自动 spawn→调查纠错发现 torasung.com.vn→合并回写 support@torasung.com.vn+Zalo/电话×2→COMPLETED→池条目 ENRICHED→主对话送达。
 - **全面审查加固（同日二审）**：①电话锚定反向包含须引文数字≥7 位——零数字/零星数字引文的 includes 空串语义曾是任意编造号码的借壳通道；②调查目标书注入消毒——企业名/域名源自抓取不可信内容，剥离控制字符防任务书结构改写；③每日预算闸 fail-closed（计数查询失败不 spawn）；④去重强化——域名品牌词（首段≥5 字符：torasung.vn≡torasung.com.vn）+名称包含匹配（≥6 字符：完整法人名含池内简写），防 agent 发现全名时回写落错条目致原候选误判「不可得」；⑤扫描器 outcomeWrittenAt 闸+写失败不标记重试——防每周期重复读池与瞬时故障固化；⑥前端补齐电话/Zalo 渲染与 outcome 三态 surface（调查中/不可得/未竟——与「从未调查」视觉可辨）。
 
+### 2026-12-23 升级通道收尾加固：并发写根治+提取噪声过滤+时钟域纪律
+
+- **池记录并发写根治（行锁 delta 变异）**：`PROSPECT_POOL` 系单条 jsonb 记录、items 数组级覆写——深抓与调查合并同发互冲（合并成果被静默冲掉即诚实闭环断裂）。新增 `Repository.mutateWorkspaceRecord` 原语：tenantTx 内 SELECT FOR UPDATE 行锁串行化读-改-写，mutation 纯函数契约（重试可重放），插入竞态 ON CONFLICT 重试循环（双并发写不存在记录——一胜一重放，两成果并存唯一记录），noop/written 精确语义、重试耗尽抛错不静默。五写入方按意图全迁移：①轮末 prepend-new（轮子从不修改旧条目，纯增量前置+id 去重）②enrich/promote/dismiss/restore replace-item（`mergeReplacementWithLatest`——升级通道 write-once 字段 contactInvestigation*/contactEnriched* 以最新为准只进不退，联系方式数组并集保全部落，管线字段替换写胜）③蓝图重推演 preserve（零触碰 items）④register 合并/入池行锁 delta（并发登记竞态重检红利：双调查同登新主体外侧去重双 miss，锁内 id 确定性重检后到者拦截）⑤扫描器 outcome 回写。PG 真实并发行为锁在案（max:10 池真并行非空虚证明）。
+- **回复草稿时钟域纪律（flake 根治）**：`draftMatchesLatest` 跨时钟域比较曾是全量回归 flake 与生产误报 409 同源——draft.createdAt 系 DB 容器时钟、occurredAt 系 app 宿主机时钟，docker VM 毫秒级漂移致相邻写入偶发倒挂。修复后只比较 createdAt 同域时钟：「草稿后是否有新往来」本由插入序完整表达；occurredAt 因发件人时钟错误落未来的场景用它拦截反致永久误锁。
+- **噪声邮箱语义过滤（证据驱动）**：Al-Haitam 实证 john@/jane@/jdoe@/doej@ 系表单模板演示残留——`TEMPLATE_RESIDUE_EMAIL_RE` 语言/市场中立格式判别（doe 族个体+whistleblow 举报通道——逐字真实但永非采购联络）+模板簇规则（doe 族命中且裸 john/jane 同页并存即 John&Jane Doe 签名对实锤整簇剔除；单发裸 john/jane 不动——真人名误伤代价高于漏判）。regex 兜底路径同款簇过滤接入，提取器 AI 主路径与兜底互斥不破。存量数据已按同一套域层逻辑 scrub（dev 3 条/prod 0 条）。
+- **电话等价类去重**：`phonesEquivalent`/`dedupePhonesByEquivalence`——归一化（剥非数字+剥前导零：00 国际前缀与 0 干线前缀同剥）后较短串 ≥8 位且互为后缀即同号（'0962 775 187'↔'+84 962 775 187' 实证病灶）；短于 8 位退化为精确相等（市内短号后缀碰撞风险不可接受）。三处接入：深抓收集点（domain deepEnrich）/调查合并路径/replace-item 并集合并。
+
 **批次 E 完成商业跟进（执行方案 7.1-7.4 · 完成标志「每个优先对象都有证据、缺口和下一动作，已结束采购不算近期商机」）**：
 - **两状态真实可达**：`qualificationStatusOf` 扩展九维证据驱动派生——`purchaseTiming=在期+逐字证据` 攀升 PROVEN_DEMAND（已证实需求）；再叠 `contactability=已定位+证据` 攀升 ACTIONABLE_OPPORTUNITY（可跟进商机）。**机械红线：purchaseTiming=历史禁攀升——已结束采购无论联系人多完备都不算近期商机**（mutation 红绿闭环）。存储不变（verdict 仍 QUALIFIED_BUYER）派生统一——架构干净。
 - **装配联查**：`buildQualificationDimsIndex` 一次性构建 qualificationId→九维证据索引（防 N+1），workbench snapshot 与 frontier 路由双装配点共用——四入口同一份派生事实。pool item 的 investigationKey+qualificationId 引用链（批次 B 落库）为联查路径。

@@ -15,7 +15,7 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { ToolDefinition } from '@firefly/shared';
-import { createPublicProcurement, type ProcurementLookup } from '@firefly/domain';
+import { dedupePhonesByEquivalence, phonesEquivalent, createPublicProcurement, type ProcurementLookup } from '@firefly/domain';
 import { FakeChatProvider, type ChatProvider } from '@firefly/harness';
 import { isVerbatimAnchor, normalizeForAnchor } from '../workflows/evidence-anchor.js';
 import type { Principal, Repository } from '../db/types.js';
@@ -343,7 +343,7 @@ function validateReportedContacts(
         rejected.push({ value, reason: '电话数字序列不在引文中——引文与值必须同源' });
         continue;
       }
-      if (!phoneDigitsSeen.has(digits)) {
+      if (!phoneDigitsSeen.has(digits) && !phones.some((kept) => phonesEquivalent(kept, value))) {
         phoneDigitsSeen.add(digits);
         phones.push(value.slice(0, 32));
       }
@@ -1288,26 +1288,39 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
             };
           }
           data.counters.candidatesDeduped += 1;
-          const existingEmails = Array.isArray(dup['discoveredEmails']) ? (dup['discoveredEmails'] as string[]) : [];
-          const mergedEmails = [...new Set([...existingEmails, ...validated.emails])].slice(0, 6);
-          const existingPhones = Array.isArray(dup['discoveredPhones']) ? (dup['discoveredPhones'] as string[]) : [];
-          const phoneByDigits = new Map<string, string>();
-          for (const ph of [...existingPhones, ...validated.phones]) {
-            const d = ph.replace(/[^\d]/g, '');
-            if (!phoneByDigits.has(d)) phoneByDigits.set(d, ph);
+          // 行锁 delta 合并（竞态根治）：mutation 内按条目最新状态重算并集——
+          // 与深抓/扫描器回写并发时互不丢更新；联系方式并集天然幂等可重入（重试安全）。
+          let mergeApplied = false;
+          let mergedEmails: string[] = [];
+          let mergedPhones: string[] = [];
+          await ctx.repository.mutateWorkspaceRecord(ctx.principal, companyId, 'PROSPECT_POOL', data.frontierKey, (current) => {
+            if (!current) return null;
+            const curItems = (current['items'] as Array<Record<string, unknown>> | undefined) ?? [];
+            const idx = curItems.findIndex((it) => it['id'] === dup['id']);
+            if (idx < 0) return null;
+            const target = curItems[idx]!;
+            const existingEmails = Array.isArray(target['discoveredEmails']) ? (target['discoveredEmails'] as string[]) : [];
+            mergedEmails = [...new Set([...existingEmails, ...validated.emails])].slice(0, 6);
+            const existingPhones = Array.isArray(target['discoveredPhones']) ? (target['discoveredPhones'] as string[]) : [];
+            // 等价类去重：国际/本地格式同号异写识别（E2E 实证 '+84' 与 '0' 前缀同号并存病灶）
+            mergedPhones = dedupePhonesByEquivalence([...existingPhones, ...validated.phones]).slice(0, 4);
+            const nextItems = curItems.slice();
+            nextItems[idx] = {
+              ...target,
+              discoveredEmails: mergedEmails,
+              discoveredPhones: mergedPhones,
+              contactEnrichedAt: stampEarly,
+              contactEnrichedBy: investigationKey,
+            };
+            mergeApplied = true;
+            return { ...current, items: nextItems, updatedAt: stampEarly };
+          });
+          if (!mergeApplied) {
+            return {
+              output: { ok: false, honest: '候选池条目并发变更或已移除——请重新核查池状态后再试' },
+              summary: '合并中断：池条目并发变更',
+            };
           }
-          const mergedPhones = [...phoneByDigits.values()].slice(0, 4);
-          dup['discoveredEmails'] = mergedEmails;
-          dup['discoveredPhones'] = mergedPhones;
-          dup['contactEnrichedAt'] = stampEarly;
-          dup['contactEnrichedBy'] = investigationKey;
-          await ctx.repository.updateWorkspaceRecord(ctx.principal, companyId, 'PROSPECT_POOL', data.frontierKey, {
-            frontierKey: data.frontierKey,
-            countryCode: c.countryCode.toUpperCase(),
-            productName: data.scope.productName ?? '',
-            items: items as unknown as Record<string, unknown>[],
-            updatedAt: stampEarly,
-          } as unknown as Record<string, unknown>);
           trackYield(data);
           await saveInvestigation(ctx.repository, ctx.principal, companyId, investigationKey, data);
           const rejectedNote = validated.rejected.length ? `；${validated.rejected.length} 项未过闸已拒` : '';
@@ -1381,19 +1394,34 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
           ...(newContacts && newContacts.emails.length ? { discoveredEmails: newContacts.emails.slice(0, 6) } : {}),
           ...(newContacts && newContacts.phones.length ? { discoveredPhones: newContacts.phones.slice(0, 4) } : {}),
         };
-        items.push(item as unknown as Record<string, unknown>);
-        await ctx.repository.updateWorkspaceRecord(ctx.principal, companyId, 'PROSPECT_POOL', data.frontierKey, {
-          frontierKey: data.frontierKey,
-          countryCode: c.countryCode.toUpperCase(),
-          productName: data.scope.productName ?? '',
-          items: items as unknown as Record<string, unknown>[],
-          updatedAt: stamp,
-        } as unknown as Record<string, unknown>);
+        // 行锁 delta 入池 + 并发登记竞态重检：两个调查并行登记同一新主体时——
+        // 外侧去重读可能双双 miss，锁内按最新状态重检（id 由主体确定性生成，同主体必同 id），后到者去重拦截。
+        let racedDuplicate = false;
+        await ctx.repository.mutateWorkspaceRecord(ctx.principal, companyId, 'PROSPECT_POOL', data.frontierKey, (current) => {
+          const curItems = (current?.['items'] as Array<Record<string, unknown>> | undefined) ?? [];
+          if (curItems.some((it) => it['id'] === item.id)) {
+            racedDuplicate = true;
+            return null;
+          }
+          const base = current ?? {
+            frontierKey: data.frontierKey,
+            countryCode: c.countryCode.toUpperCase(),
+            productName: data.scope.productName ?? '',
+          };
+          return { ...base, items: [item as unknown as Record<string, unknown>, ...curItems], updatedAt: stamp };
+        });
+        if (racedDuplicate) {
+          return {
+            output: { ok: false, duplicate: true, honest: '该企业已被并发调查登记入池——去重是后端约束，重复调查消耗应转向新线索' },
+            summary: `去重拦截：${c.legalName.slice(0, 20)} 并发登记撞车`,
+          };
+        }
         data.counters.candidatesRegistered += 1;
         trackYield(data);
         await saveInvestigation(ctx.repository, ctx.principal, companyId, investigationKey, data);
+        const poolSize = items.length + 1;
         return {
-          output: { ok: true, prospectId: item.id, stage: item.aiQualificationStage, poolSize: items.length },
+          output: { ok: true, prospectId: item.id, stage: item.aiQualificationStage, poolSize },
           summary: `候选入池：${c.legalName.slice(0, 24)}（${qualification.verdict}，锚定✓）`,
         };
       },

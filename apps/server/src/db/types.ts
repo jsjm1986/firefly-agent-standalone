@@ -1461,6 +1461,19 @@ export interface Repository {
   listReachableCustomerIds(p: Principal, companyId: string): Promise<string[]>;
   listWorkspaceRecords(p: Principal, companyId: string, kind: string, prefix?: string): Promise<WorkspaceRecord[]>;
   updateWorkspaceRecord(p: Principal, companyId: string, kind: string, recordKey: string, change: JsonObject): Promise<WorkspaceRecord>;
+  /**
+   * 行锁 delta 变异：读-改-写在单行锁内串行化——并发写者不丢更新（jsonb 数组级覆写竞态的根治）。
+   * mutate 契约：纯函数，接收最新 record_data（不存在为 null），返回全量新数据；
+   * 返回 null/undefined 即放弃写入（noop）。重试场景下可能被多次调用——不得携带副作用。
+   * 返回 'written' 已落库 / 'noop' 放弃；插入冲突重试耗尽抛错（调用方按故障处理，绝不静默）。
+   */
+  mutateWorkspaceRecord(
+    p: Principal,
+    companyId: string,
+    kind: string,
+    recordKey: string,
+    mutate: (current: JsonObject | null) => JsonObject | null | undefined,
+  ): Promise<'written' | 'noop'>;
   writeWorkspaceRevision(
     p: Principal,
     companyId: string,

@@ -315,6 +315,41 @@ export class PostgresRepository implements Repository {
     });
   }
 
+  async mutateWorkspaceRecord(
+    p: Principal,
+    companyId: string,
+    kind: string,
+    recordKey: string,
+    mutate: (current: Record<string, unknown> | null) => Record<string, unknown> | null | undefined,
+  ): Promise<'written' | 'noop'> {
+    return this.tenantTx(p.tenantId, async (c) => {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const { rows } = await c.query(
+          'SELECT record_data FROM workspace_business_records WHERE tenant_id=$1 AND company_id=$2 AND kind=$3 AND record_key=$4 FOR UPDATE',
+          [p.tenantId, companyId, kind, recordKey],
+        );
+        const current = rows[0] ? (rows[0].record_data as Record<string, unknown>) : null;
+        const next = mutate(current);
+        if (!next) return 'noop' as const;
+        if (!rows[0]) {
+          const ins = await c.query(
+            `INSERT INTO workspace_business_records(id,tenant_id,company_id,kind,record_key,record_data,updated_by)
+             VALUES($1,$2,$3,$4,$5,$6::jsonb,$7) ON CONFLICT (tenant_id,company_id,kind,record_key) DO NOTHING RETURNING id`,
+            [randomUUID(), p.tenantId, companyId, kind, recordKey, JSON.stringify(next), p.userId],
+          );
+          if (ins.rowCount) return 'written' as const;
+          continue; // 并发插入竞争——重读最新状态重放 mutation（纯函数契约保证安全）
+        }
+        await c.query(
+          'UPDATE workspace_business_records SET record_data=$1::jsonb,updated_by=$2,updated_at=now() WHERE tenant_id=$3 AND company_id=$4 AND kind=$5 AND record_key=$6',
+          [JSON.stringify(next), p.userId, p.tenantId, companyId, kind, recordKey],
+        );
+        return 'written' as const;
+      }
+      throw new Error(`mutateWorkspaceRecord 插入冲突重试耗尽：${kind}/${recordKey}`);
+    });
+  }
+
   async writeWorkspaceRevision(
     p: Principal,
     companyId: string,

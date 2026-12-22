@@ -61,30 +61,29 @@ export async function writeBackProspectOutcome(
 ): Promise<boolean> {
   const trigger = data.autoTrigger;
   if (!trigger || trigger.kind !== 'contact-enrichment') return true;
-  const rows = await repository.listWorkspaceRecords(principal, companyId, 'PROSPECT_POOL', trigger.frontierKey).catch(() => []);
-  const hit = rows.find((row) => row.recordKey === trigger.frontierKey);
-  if (!hit) return true;
-  const items = (hit.data?.['items'] as Array<Record<string, unknown>> | undefined) ?? [];
-  const idx = items.findIndex((item) => item['id'] === trigger.prospectId);
-  if (idx < 0) return true;
-  const item = items[idx]!;
-  if (item['contactInvestigationOutcome']) return true;
-  let outcome: 'ENRICHED' | 'UNAVAILABLE' | 'INCONCLUSIVE';
-  if (data.status === 'COMPLETED') {
-    const emails = (item['discoveredEmails'] as unknown[] | undefined)?.length ?? 0;
-    const phones = (item['discoveredPhones'] as unknown[] | undefined)?.length ?? 0;
-    outcome = emails + phones > 0 ? 'ENRICHED' : 'UNAVAILABLE';
-  } else {
-    outcome = 'INCONCLUSIVE';
-  }
-  const nextItems = items.slice();
-  nextItems[idx] = { ...item, contactInvestigationOutcome: outcome };
-  // 写入失败即 resolved=false——扫描器不标 outcomeWrittenAt，下轮重试；
-  // 静默吞错会把瞬时故障固化成永久缺失（诚实闭环纪律）。
+  // 行锁 delta 变异：outcome 只落在目标条目上，并发的深抓/登记写互不丢失——
+  // 全数组覆写在此处的竞态代价是联系方式合并成果被静默冲掉（升级通道的命门）。
+  // noop（条目不在/已被写过）与 written 均为 resolved；只有真写失败才 resolved=false——
+  // 扫描器不标 outcomeWrittenAt，下轮重试；静默吞错会把瞬时故障固化成永久缺失。
   try {
-    await repository.updateWorkspaceRecord(principal, companyId, 'PROSPECT_POOL', trigger.frontierKey, {
-      ...(hit.data as Record<string, unknown>),
-      items: nextItems,
+    await repository.mutateWorkspaceRecord(principal, companyId, 'PROSPECT_POOL', trigger.frontierKey, (current) => {
+      if (!current) return null;
+      const items = (current['items'] as Array<Record<string, unknown>> | undefined) ?? [];
+      const idx = items.findIndex((item) => item['id'] === trigger.prospectId);
+      if (idx < 0) return null;
+      const item = items[idx]!;
+      if (item['contactInvestigationOutcome']) return null;
+      let outcome: 'ENRICHED' | 'UNAVAILABLE' | 'INCONCLUSIVE';
+      if (data.status === 'COMPLETED') {
+        const emails = (item['discoveredEmails'] as unknown[] | undefined)?.length ?? 0;
+        const phones = (item['discoveredPhones'] as unknown[] | undefined)?.length ?? 0;
+        outcome = emails + phones > 0 ? 'ENRICHED' : 'UNAVAILABLE';
+      } else {
+        outcome = 'INCONCLUSIVE';
+      }
+      const nextItems = items.slice();
+      nextItems[idx] = { ...item, contactInvestigationOutcome: outcome };
+      return { ...current, items: nextItems };
     });
     return true;
   } catch {
