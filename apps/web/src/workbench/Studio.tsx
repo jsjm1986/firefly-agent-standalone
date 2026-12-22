@@ -18,8 +18,11 @@ export function addresses(c: Buyer, data: Snapshot) {
   const byKey = new Map<string, { type: string; address: string; confirmed: boolean }>();
   const add = (type: string, address?: string, confirmed = false) => {
     if (!address) return;
+    // 不变量：RFC2606 保留域（.invalid/.example/.test/.localhost）是占位地址，
+    // 不可能存在核验证据——无论数据层状态如何，永不呈报「已核验」（与 inbox/OpsPanel 同一纪律）。
+    const reservedTld = /\.(invalid|example|test|localhost)(\/|$|:)/i.test(address);
     const norm = type === 'WHATSAPP' ? address.replace(/[^0-9]/g, '') || address : address.toLowerCase().replace(/\/$/, '');
-    byKey.set(type + ':' + norm, { type, address, confirmed });
+    byKey.set(type + ':' + norm, { type, address, confirmed: confirmed && !reservedTld });
   };
   for (const p of c.contacts) {
     add('EMAIL', p.email);
