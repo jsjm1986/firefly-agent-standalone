@@ -519,17 +519,29 @@ function buildRenderUnits(entries: AssistantEntry[], collapsedKeys: Set<string>)
 }
 
 function ErrorCard({ item, onRetry }: { item: Extract<StreamItem, { kind: 'error' }>; onRetry?: () => void }) {
+  // 语义分层不变量：失控防护熔断（MAX_STEPS_EXCEEDED）是设计内主动行为，不是故障——
+  // 与真故障（供应商拒绝/网络中断）混用红色「执行出现问题」会让用户误读系统可靠性。
+  const controlledStop = item.code === 'MAX_STEPS_EXCEEDED';
   return (
-    <section className="stream-error-note" aria-label="执行出现问题">
+    <section
+      className={controlledStop ? 'stream-error-note stream-error-note-controlled' : 'stream-error-note'}
+      aria-label={controlledStop ? '已主动暂停' : '执行出现问题'}
+    >
       <div className="stream-error-note-head">
-        <strong title={item.code}>{onRetry ? '执行出现问题' : '此处执行未完成'}</strong>
+        <strong title={item.code}>{controlledStop ? '已主动暂停（失控防护）' : onRetry ? '执行出现问题' : '此处执行未完成'}</strong>
       </div>
       <p>{item.message || '模型服务暂时不可用，任务没有继续执行。'}</p>
       <div className="stream-error-note-foot">
-        <small>{onRetry ? '可重试这次请求，或在下方换个说法继续。' : '请结合后续消息确认处理进度。'}</small>
+        <small>
+          {controlledStop
+            ? '任务规模超出单轮步数预算，不是故障。可让它从关键一步继续，或把任务拆小。'
+            : onRetry
+              ? '可重试这次请求，或在下方换个说法继续。'
+              : '请结合后续消息确认处理进度。'}
+        </small>
         {onRetry ? (
           <button type="button" className="rg-btn rg-btn-sm" onClick={onRetry}>
-            重试上一条
+            {controlledStop ? '继续推进' : '重试上一条'}
           </button>
         ) : null}
       </div>

@@ -1110,10 +1110,12 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
               {stream.runStatus && stream.runStatus !== 'completed' ? (
                 <span
                   role="status"
-                  className={`conv-run-status${stream.runStatus === 'waiting_approval' ? ' conv-run-waiting' : ''}${stream.runStatus === 'failed' ? ' conv-run-failed' : ''}${stream.runStatus === 'cancelled' ? ' conv-run-muted' : ''}`}
+                  className={`conv-run-status${stream.runStatus === 'waiting_approval' ? ' conv-run-waiting' : ''}${stream.runStatus === 'failed' ? (stream.lastErrorCode === 'MAX_STEPS_EXCEEDED' ? ' conv-run-waiting' : ' conv-run-failed') : ''}${stream.runStatus === 'cancelled' ? ' conv-run-muted' : ''}`}
                 >
                   {runActive ? <span className="rg-breath-dot" /> : null}
-                  {RUN_STATUS_ZH[stream.runStatus] ?? ''}
+                  {stream.runStatus === 'failed' && stream.lastErrorCode === 'MAX_STEPS_EXCEEDED'
+                    ? '已主动暂停'
+                    : (RUN_STATUS_ZH[stream.runStatus] ?? '')}
                 </span>
               ) : null}
             </div>

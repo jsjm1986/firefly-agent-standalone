@@ -1075,6 +1075,14 @@
   border-radius: 2px;
   color: var(--ink-soft);
 }
+/* 失控防护熔断：设计内主动暂停用警示色而非故障红——语义分层（见 MessageStream ErrorCard）。 */
+.stream-error-note-controlled {
+  background: var(--warning-soft);
+  border-color: var(--warning-line);
+}
+.stream-error-note-controlled .stream-error-note-head strong {
+  color: var(--warning);
+}
 .stream-error-note-head {
   display: flex;
   flex-wrap: wrap;

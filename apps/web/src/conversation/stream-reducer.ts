@@ -71,10 +71,12 @@ export type StreamState = {
   /** 当前线程最新一次 run 的状态（决定输入区语义与状态指示）。 */
   runStatus: AgentRunStatus | null;
   activeRunId: string | null;
+  /** 最近一次 error 事件的供应商/运行时错误码——失控防护熔断需与真故障分层呈报。 */
+  lastErrorCode: string | null;
 };
 
 export function initialStreamState(): StreamState {
-  return { items: [], runStatus: null, activeRunId: null };
+  return { items: [], runStatus: null, activeRunId: null, lastErrorCode: null };
 }
 
 /** 归并入口同步调用期间持有当前事件时间，upsert 时盖到条目上（卷宗留痕）。 */
@@ -145,6 +147,8 @@ function applyRunStatus(state: StreamState, runId: string, status: string): Stre
     ...state,
     runStatus: parsed,
     activeRunId: active ? runId : null,
+    // 新 run 点火即清旧错误码——否则上一轮的熔断码会污染新一轮的状态呈报。
+    ...(active ? { lastErrorCode: null } : {}),
   };
 }
 
@@ -292,13 +296,14 @@ export function applyHistoryEvent(state: StreamState, event: ThreadEvent): Strea
     case 'error': {
       const message = asString(payload.message, '出现未知错误');
       errorCounter += 1;
+      const code = asString(payload.code, 'INTERNAL_ERROR');
       const item: StreamItem = {
         kind: 'error',
         key: `error:${event.id || `local-${errorCounter}`}`,
-        code: asString(payload.code, 'INTERNAL_ERROR'),
+        code,
         message,
       };
-      return { ...state, items: upsertItem(state.items, item) };
+      return { ...state, items: upsertItem(state.items, item), lastErrorCode: code };
     }
     default:
       return state;
@@ -441,7 +446,7 @@ export function applyAgentEvent(state: StreamState, event: AgentEvent): StreamSt
         code: event.code,
         message: event.message,
       };
-      return { ...state, items: [...state.items, item] };
+      return { ...state, items: [...state.items, item], lastErrorCode: event.code };
     }
     default:
       return state;
