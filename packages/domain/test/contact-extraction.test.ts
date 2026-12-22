@@ -11,6 +11,10 @@ import { describe, expect, it } from 'vitest';
 import type { BuyerWebsiteReader } from '../src/intelligence/buyer-authority.js';
 import { probeBuyerAuthoritativeSources } from '../src/intelligence/buyer-authority.js';
 import {
+  filterTemplateResidueEmails,
+  TEMPLATE_RESIDUE_EMAIL_RE,
+  phonesEquivalent,
+  dedupePhonesByEquivalence,
   compressPageForExtraction,
   prefilterHasContactSignals,
   validateExtractedContacts,
@@ -263,5 +267,75 @@ describe('T2 探针模型提取主路径与 regex 兜底互斥', () => {
     });
     expect(res.discoveredContacts.some((c) => c.email === 'ghost@acme-corp.vn')).toBe(false);
     expect(res.discoveredContacts.some((c) => c.email === 'friend@gmail.com')).toBe(false);
+  });
+});
+
+describe('模板残留过滤（review 加固：Al-Haitam john/jane/jdoe/doej 噪声实证）', () => {
+  it('doe 族个体滤除：jdoe/doej/john.doe/裸 doe 永不收录', () => {
+    expect(TEMPLATE_RESIDUE_EMAIL_RE.test('jdoe@x.com')).toBe(true);
+    expect(TEMPLATE_RESIDUE_EMAIL_RE.test('doej@x.com')).toBe(true);
+    expect(TEMPLATE_RESIDUE_EMAIL_RE.test('john.doe@x.com')).toBe(true);
+    expect(TEMPLATE_RESIDUE_EMAIL_RE.test('doe@x.com')).toBe(true);
+    expect(TEMPLATE_RESIDUE_EMAIL_RE.test('whistleblowing@x.com')).toBe(true);
+    expect(TEMPLATE_RESIDUE_EMAIL_RE.test('sales@x.com')).toBe(false);
+    expect(TEMPLATE_RESIDUE_EMAIL_RE.test('johnny@x.com')).toBe(false);
+  });
+
+  it('簇规则：doe 族与裸 john/jane 同集共现——签名对一并剔除', () => {
+    const out = filterTemplateResidueEmails(['info@x.com', 'john@x.com', 'jane@x.com', 'jdoe@x.com']);
+    expect(out).toEqual(['info@x.com']);
+  });
+
+  it('簇规则边界：单发裸 john 无 doe 族共存——不动（真人名保护）', () => {
+    const out = filterTemplateResidueEmails(['info@x.com', 'john@x.com']);
+    expect(out).toEqual(['info@x.com', 'john@x.com']);
+  });
+
+  it('validateExtractedContacts 集成：同页模板簇整体剔除', () => {
+    const page = 'Contact us: info@acme.com or john@acme.com jane@acme.com jdoe@acme.com for details';
+    const raw = ['info@acme.com', 'john@acme.com', 'jane@acme.com', 'jdoe@acme.com'].map((v) => ({
+      type: 'EMAIL',
+      value: v,
+      evidence: v,
+    }));
+    const out = validateExtractedContacts(raw, page, 'acme.com');
+    expect(out.map((o) => o.value)).toEqual(['info@acme.com']);
+  });
+
+  it('电话证据反向包含加固：零数字证据不得借壳放行（investigate 同洞）', () => {
+    const page = 'Call our office for any inquiries and questions today';
+    const raw = [{ type: 'PHONE', value: '+44999999999', evidence: 'for any inquiries' }];
+    const out = validateExtractedContacts(raw, page, 'acme.com');
+    expect(out).toEqual([]);
+  });
+
+  it('电话正道：完整数字序列在证据中即过闸', () => {
+    const page = 'Hotline: +84 962 775 187 for business';
+    const raw = [{ type: 'PHONE', value: '+84 962 775 187', evidence: '+84 962 775 187' }];
+    const out = validateExtractedContacts(raw, page, 'acme.com');
+    expect(out.length).toBe(1);
+  });
+});
+
+describe('电话等价类去重（E2E 实证病灶：+84 与 0 前缀同号并存）', () => {
+  it('国际↔本地同号识别：剥前导零后缀匹配', () => {
+    expect(phonesEquivalent('(+84) 962 775 187', '0962 775 187')).toBe(true);
+    expect(phonesEquivalent('0084962775187', '+84 962775187')).toBe(true);
+    expect(phonesEquivalent('+49 30 12345678', '030 12345678')).toBe(true);
+  });
+
+  it('真异号不误并', () => {
+    expect(phonesEquivalent('+84 962 775 187', '+84 962 775 188')).toBe(false);
+    expect(phonesEquivalent('+49 30 12345678', '+49 30 12345679')).toBe(false);
+  });
+
+  it('短号退化为精确相等——后缀碰撞保护', () => {
+    expect(phonesEquivalent('1234567', '00841234567')).toBe(false);
+    expect(phonesEquivalent('1234567', '1234567')).toBe(true);
+  });
+
+  it('dedupePhonesByEquivalence 保留先出现完整形态', () => {
+    const out = dedupePhonesByEquivalence(['(+84) 962 775 187', '0962 775 187', '+84 901 222 333']);
+    expect(out).toEqual(['(+84) 962 775 187', '+84 901 222 333']);
   });
 });

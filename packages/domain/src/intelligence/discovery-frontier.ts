@@ -27,7 +27,12 @@ import {
   type BuyerDnsResolver,
   type BuyerWebsiteReader,
 } from './buyer-authority.js';
-import { compressPageForExtraction, validateExtractedContacts, type BuyerContactExtractor } from './contact-extraction.js';
+import {
+  compressPageForExtraction,
+  validateExtractedContacts,
+  type BuyerContactExtractor,
+  dedupePhonesByEquivalence,
+} from './contact-extraction.js';
 import type { DeepSeekWebTools } from './deepseek-search.js';
 import { buildGlobalDiscoveryPlan, type GlobalDiscoveryPlan, type GlobalDiscoveryPlanInput } from './global-buyer-discovery.js';
 
@@ -1822,7 +1827,7 @@ export async function deepEnrichFrontierProspect(
     httpAlive: probe.domainHealth ? probe.domainHealth.httpAlive : (prospect.httpAlive ?? null),
     ...(probe.domainHealth?.mailProvider ? { mailProvider: probe.domainHealth.mailProvider } : {}),
     ...(sortedEmails.length ? { discoveredEmails: sortedEmails } : {}),
-    ...(phones.size ? { discoveredPhones: [...phones].slice(0, 4) } : {}),
+    ...(phones.size ? { discoveredPhones: dedupePhonesByEquivalence([...phones]).slice(0, 4) } : {}),
     ...(probe.supplierPortals[0]?.url ? { supplierPortalUrl: probe.supplierPortals[0].url } : {}),
     status: prospect.status === 'PROMOTED' ? 'PROMOTED' : 'ENRICHED',
     enrichedAt: now,

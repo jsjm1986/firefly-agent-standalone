@@ -48,6 +48,30 @@ export type ValidatedExtractedContact = {
 /** 语言中立通用噪声（跨市场永恒不变，非拟合规则——noreply 在任何语言里都是 noreply）。 */
 const UNIVERSAL_NOISE_EMAIL_RE = /^(?:no-?reply|donotreply|do-not-reply|mailer-daemon|postmaster|abuse|webmaster|unsubscribe|bounce)@/i;
 
+/**
+ * 模板残留邮箱判别——语言/市场中立的格式判别，非市场拟合：
+ * doe 族（jdoe/doej/john[._]doe/jane[._]doe/裸 doe）系表单模板演示地址，现实中几乎不存在
+ * 真实企业以此为商务联络通道；whistleblow 举报通道逐字真实但永非采购联络。
+ * 裸 john/jane 不在此列——真人名邮箱合法存在，由簇规则另行判别。
+ */
+export const TEMPLATE_RESIDUE_EMAIL_RE = /^(?:jdoe|doej|john[._-]?doe|jane[._-]?doe|doe|whistleblow(?:ing)?)@/i;
+
+/**
+ * 模板簇过滤：同一提取结果集中 doe 族命中且裸 john/jane 并存时——
+ * john&jane 对是表单模板演示的经典签名对（John & Jane Doe 示例），
+ * 与 doe 族同页出现即模板残留实锤，连同裸名一并剔除。
+ * 单发裸 john/jane 不动——真人名邮箱的误伤代价高于漏判。
+ */
+export function filterTemplateResidueEmails<T extends string>(emails: readonly T[]): T[] {
+  const kept = emails.filter((em) => !TEMPLATE_RESIDUE_EMAIL_RE.test(em));
+  const hasDoeFamily = kept.length !== emails.length;
+  if (!hasDoeFamily) return [...emails];
+  const bareJohnJane = /^(?:john|jane)@/i;
+  const clusterPresent = kept.some((em) => bareJohnJane.test(em));
+  if (!clusterPresent) return kept;
+  return kept.filter((em) => !bareJohnJane.test(em));
+}
+
 /** 节俭前置筛：页面是否可能含联络信号。语言中立——mailto/tel 协议、@、长数字串在任何市场同构。 */
 export function prefilterHasContactSignals(input: { text: string; url: string; links?: Array<{ url: string }> }): boolean {
   if (input.text.includes('@')) return true;
@@ -65,6 +89,32 @@ const normalizePhoneDigits = (raw: string): string => raw.replace(/[^\d+]/g, '')
  * 裁判闸：逐条校验模型产出，不合规物理丢弃。
  * 返回通过校验的联系人（去重、限量由调用方决定）。
  */
+/**
+ * 电话等价类判定：国际/本地格式同号异写识别。
+ * 归一化（剥非数字+剥前导零——00 国际前缀与 0 干线前缀同被剥除）后较短串 ≥8 位
+ * 且互为后缀即同号：'0962 775 187'→962775187 是 '84962775187' 后缀（越南本地↔国际）。
+ * 短于 8 位退化为精确相等——市内短号后缀碰撞风险不可接受。
+ */
+export function phonesEquivalent(a: string, b: string): boolean {
+  const digitsOf = (v: string) => v.replace(/[^\d]/g, '').replace(/^0+/, '');
+  const da = digitsOf(a);
+  const db = digitsOf(b);
+  if (da === db) return true;
+  const shorter = da.length <= db.length ? da : db;
+  const longer = da.length <= db.length ? db : da;
+  if (shorter.length < 8) return false;
+  return longer.endsWith(shorter);
+}
+
+/** 按等价类去重电话列表，保留先出现形态（通常更完整）。 */
+export function dedupePhonesByEquivalence(phones: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const ph of phones) {
+    if (!out.some((kept) => phonesEquivalent(kept, ph))) out.push(ph);
+  }
+  return out;
+}
+
 export function validateExtractedContacts(raw: RawExtractedContact[], pageText: string, domain: string): ValidatedExtractedContact[] {
   const out: ValidatedExtractedContact[] = [];
   const seen = new Set<string>();
@@ -101,7 +151,10 @@ export function validateExtractedContacts(raw: RawExtractedContact[], pageText: 
       // 硬锚定：归一化后 7-15 位（E.164 上限 15）；证据中必须能找到同数字序列
       if (digits.length < 7 || digits.length > 15) continue;
       const evidenceDigits = normalizePhoneDigits(evidence).replace(/^\+/, '');
-      if (!evidenceDigits.includes(digits) && !digits.includes(evidenceDigits)) continue;
+      // 反向包含（值含证据数字）仅覆盖「证据省略国码」——证据数字须≥7位才有锚定力，
+      // 空串/零星数字的 includes 语义是任意编造号码的借壳通道
+      const reverseAnchored = evidenceDigits.length >= 7 && digits.includes(evidenceDigits);
+      if (!evidenceDigits.includes(digits) && !reverseAnchored) continue;
       if (seen.has(normalized)) continue;
       seen.add(normalized);
       out.push({
@@ -126,7 +179,11 @@ export function validateExtractedContacts(raw: RawExtractedContact[], pageText: 
     }
     // 其他类型（fax/address 等）暂不收录——宁缺毋滥
   }
-  return out;
+  // 模板簇后置过滤：单条判别无法识别 john&jane 签名对——簇语义须集合级判定
+  const filteredEmails = filterTemplateResidueEmails(out.filter((o) => o.kind === 'EMAIL').map((o) => o.value));
+  const dropSet = new Set(out.filter((o) => o.kind === 'EMAIL' && !filteredEmails.includes(o.value)).map((o) => o.value));
+  if (!dropSet.size) return out;
+  return out.filter((o) => o.kind !== 'EMAIL' || !dropSet.has(o.value));
 }
 
 /** 提取器输入压缩：控制 token 成本，保留联络信息富集区。 */

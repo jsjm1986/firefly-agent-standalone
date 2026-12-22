@@ -19,6 +19,7 @@ import type {
 } from '@firefly/shared';
 import type { WebsiteFetchResult } from '../source/website-fetcher.js';
 import {
+  filterTemplateResidueEmails,
   compressPageForExtraction,
   prefilterHasContactSignals,
   validateExtractedContacts,
@@ -123,7 +124,7 @@ function detectMailProvider(mxHosts: string[]): string | undefined {
 }
 
 const NOISE_EMAIL_RE =
-  /^(?:noreply|no-reply|donotreply|do-not-reply|privacy|dpo|gdpr|legal|abuse|postmaster|webmaster|hostmaster|careers?|jobs?|hr|recruit|talent|press|investor|ir|security|dmca|copyright|unsubscribe|bounce|mailer-daemon|tuyendung|tuyen-dung|nhansu|nhan-su|vieclam|viec-lam|ungtuyen|john[._]?doe|jane[._]?doe|doe|test|sample|demo)@/i;
+  /^(?:noreply|no-reply|donotreply|do-not-reply|privacy|dpo|gdpr|legal|abuse|postmaster|webmaster|hostmaster|careers?|jobs?|hr|recruit|talent|press|investor|ir|security|dmca|copyright|unsubscribe|bounce|mailer-daemon|whistleblow(?:ing)?|tuyendung|tuyen-dung|nhansu|nhan-su|vieclam|viec-lam|ungtuyen|john[._]?doe|jane[._]?doe|jdoe|doej|doe|test|sample|demo)@/i;
 const ROLE_EMAIL_RE =
   /^(?:procurement|purchasing|purchase|sourcing|supply|vendor|supplier|tender|rfq|bid|bidding|compras|einkauf|achats|sales|export|import|commercial|business|info|contact|enquir|inquir|office|general|hello|trade|projects?)@/i;
 
@@ -1308,7 +1309,12 @@ async function probeOfficialBuyerWebsite(
       // regex 降级兜底路径——仅在模型提取本轮缺席/失败时启用
       if (!aiContacts) {
         // 提取官网公开同域邮箱（严格剔除 noreply/privacy/hr 噪音）
-        const rawEmails = [...(page.supplierHelp ?? []).map((h) => h.email), ...(page.text.match(EMAIL_EXTRACT_RE) ?? [])];
+        // 页级模板簇过滤：doe 族与 john&jane 签名对同页共现即模板残留实锤——
+        // 单发裸名不动（真人名邮箱误伤代价高于漏判），集合级语义在入 loop 前判定
+        const rawEmails = filterTemplateResidueEmails([
+          ...(page.supplierHelp ?? []).map((h) => h.email),
+          ...(page.text.match(EMAIL_EXTRACT_RE) ?? []),
+        ]);
         for (const rawEmail of rawEmails) {
           const email = rawEmail.trim().toLowerCase();
           const host = email.split('@')[1] ?? '';
