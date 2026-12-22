@@ -2220,7 +2220,7 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
         const approved = claimsForCustomer(claims, customer, input.product).filter((claim) => !claim.sensitive);
         if (!approved.length)
           throw new AppError(409, 'APPROVED_CLAIM_REQUIRED', '至少需要一条已批准企业事实才能生成触达内容，请先确认有可公开的依据');
-        await assertContact(repository, p, input, 'outreach');
+        await assertContact(repository, p, input, 'outreach', undefined, { preparation: true });
         const drafts = await repository.listOutreachDrafts(p, input.customerId);
         return { customer, channel, profile, company, claims: approved, drafts };
       });
@@ -2261,7 +2261,7 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
         const row = obj(generated);
         const evidenceClaimIds = draftEvidenceIds(row['evidenceClaimIds'], loaded.claims);
         await assertCurrentClaimBasis(repository, p, input.companyId, evidenceClaimIds, true);
-        await assertContact(repository, p, input, 'outreach');
+        await assertContact(repository, p, input, 'outreach', undefined, { preparation: true });
         const draft = await repository.createOutreachDraft(p, {
           id: ctx.runId,
           companyId: input.companyId,
@@ -2330,7 +2330,16 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
         }
         if (!channel) throw new AppError(404, 'CHANNEL_NOT_FOUND', '联系渠道不存在');
         if (inbound && inbound.channelId !== channel.id) throw new AppError(409, 'REPLY_CHANNEL_CHANGED', '请使用本次来信的原渠道回复');
-        await assertContact(repository, p, { companyId: input.companyId, customerId: customer.id, channelId: channel.id }, 'reply');
+        await assertContact(
+          repository,
+          p,
+          { companyId: input.companyId, customerId: customer.id, channelId: channel.id },
+          'reply',
+          undefined,
+          {
+            preparation: true,
+          },
+        );
         const drafts = await repository.listReplyDrafts(p, conversation.id);
         const targetLanguage = input.targetLanguage ?? inferReplyLanguage(customer.countryCode);
         const existing =
@@ -2382,6 +2391,8 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
           p,
           { companyId: input.companyId, customerId: loaded.customer.id, channelId: loaded.channel.id },
           'reply',
+          undefined,
+          { preparation: true },
         );
         const currentDrafts = await repository.listReplyDrafts(p, input.conversationId);
         const draft = await repository.createReplyDraft(p, {
@@ -2906,7 +2917,7 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
           if (loaded.existing) {
             await assertReplyCurrent(repository, principal, loaded.existing);
             await assertCurrentClaimBasis(repository, principal, input.companyId, loaded.existing.evidenceClaimIds ?? [], true);
-            await assertContact(repository, principal, loaded.existing, 'reply');
+            await assertContact(repository, principal, loaded.existing, 'reply', undefined, { preparation: true });
             draft = loaded.existing;
           } else {
             draft = (

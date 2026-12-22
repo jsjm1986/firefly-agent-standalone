@@ -142,7 +142,8 @@ function handlers(ctx: ThreadRoutesContext): Record<string, UiHandler> {
       throw new AppError(404, 'DRAFT_NOT_FOUND', '草稿不存在');
     await assertCurrentClaimBasis(ctx.repository, input.principal, found.draft.companyId, found.draft.evidenceClaimIds ?? [], true);
     if (found.kind === 'reply') await assertReplyCurrent(ctx.repository, input.principal, found.draft);
-    await assertContact(ctx.repository, input.principal, found.draft, found.kind);
+    // 复核（→REVIEWED）属内部准备相位，培育节奏闸豁免；复制外发（→COPIED）是人工发送最后控制点，全闸保留
+    await assertContact(ctx.repository, input.principal, found.draft, found.kind, undefined, { preparation: next === 'REVIEWED' });
     const transitioned =
       found.kind === 'outreach'
         ? await ctx.repository.transitionOutreachDraft(input.principal, draftId, expected, next, {})

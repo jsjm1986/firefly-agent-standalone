@@ -30,6 +30,7 @@ export async function assertContact(
   target: { companyId: string; customerId: string; channelId: string },
   kind: 'outreach' | 'reply' | 'quotation' | 'template',
   ownSendingId?: string,
+  opts?: { preparation?: boolean },
 ) {
   const { companyId, customerId, channelId } = target;
   const customer = await repository.getCustomer(principal, customerId);
@@ -43,7 +44,11 @@ export async function assertContact(
       (rule.until ? '已暂停联系至 ' + rule.until : '已停止联系') + '。' + rule.reason,
     );
   const conversation = await repository.getCustomerConversation(principal, customerId);
+  // 培育节奏闸只约束真实联络（执行/复制外发），不约束内部准备（拟稿/复核）——
+  // 拟稿不联络客户：预先备好稿件恰是培育期结束即发的正确姿势；若连准备都闸，
+  // 与「依据过期须重拟」合成用户死锁（批不准×拟不出，仿真实测复现）。
   if (
+    !opts?.preparation &&
     customer.status === 'NURTURING' &&
     customer.nextActionAt &&
     Date.parse(customer.nextActionAt) > Date.now() &&

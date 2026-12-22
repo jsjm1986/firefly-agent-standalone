@@ -247,7 +247,11 @@ export function OutreachDraftEditorBlock(props: {
   const act = async (action: string, payload?: Record<string, unknown>) => {
     if (!props.draftId || busy) return;
     setBusy(action);
-    const ok = await send(action, { draftId: props.draftId, ...payload });
+    const ok = await send(action, {
+      draftId: props.draftId,
+      ...(props.customerName ? { customerName: props.customerName } : {}),
+      ...payload,
+    });
     if (ok) {
       if (action === 'mark-copied') await copyBody();
       if (action === 'edit-draft') {

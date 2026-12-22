@@ -29,7 +29,7 @@ import {
   useEffect,
   useState,
 } from 'react';
-import { apiRequest } from '../api/client';
+import { apiRequest, ApiError } from '../api/client';
 import { loadSessionUser } from '../auth/session';
 import { RUN_STATUS_ZH } from '../utils/zh';
 import { Composer, type ComposerControls, type ComposerSuggestion } from './Composer';
@@ -104,7 +104,7 @@ function guideCollapseKey(threadId: string, title: string): string {
 }
 
 export function ConversationPage({ onLogout }: { onLogout: () => void }) {
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
   const [params] = useSearchParams();
   const { role, companies } = useWorkspace();
   const canWrite = !['VIEWER', 'REVIEWER'].includes(role);
@@ -670,11 +670,38 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
         }
         return true;
       } catch (error) {
-        message.error(error instanceof Error ? error.message : '操作未能完成，请稍后重试');
+        // 依据失效错误动作化：死锁复盘教训——「请重新拟稿」的纯文字指引把用户丢进
+        // 三轮隐藏关卡（找框/反问/确认闸），直动按钮一键吩咐助手重拟才是出路。
+        if (error instanceof ApiError && error.code === 'DRAFT_EVIDENCE_CHANGED') {
+          const customerName = typeof action.payload?.['customerName'] === 'string' ? (action.payload['customerName'] as string) : '';
+          modal.confirm({
+            title: '草稿引用的依据已失效',
+            content: (
+              <div>
+                <div>{error.message}</div>
+                <div style={{ marginTop: 8, color: 'rgba(0,0,0,0.55)' }}>
+                  {customerName
+                    ? `可让助手基于当前已核准的企业事实，为「${customerName}」重新拟稿。`
+                    : '可让助手基于当前已核准的企业事实重新拟稿。'}
+                </div>
+              </div>
+            ),
+            okText: '重新拟稿',
+            cancelText: '稍后处理',
+            onOk: () => {
+              const instruction = customerName
+                ? `「${customerName}」的草稿引用依据已失效，请基于当前已核准的企业事实重新拟稿`
+                : '刚才复核的草稿引用依据已失效，请基于当前已核准的企业事实重新拟稿';
+              void handleSend(instruction, false);
+            },
+          });
+        } else {
+          message.error(error instanceof Error ? error.message : '操作未能完成，请稍后重试');
+        }
         return false;
       }
     },
-    [message],
+    [message, modal, handleSend],
   );
 
   // 后台工作流完成、主动汇报到达或本轮对话完成时自动刷新右侧进度本与顶部托管栏
