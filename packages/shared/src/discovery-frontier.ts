@@ -243,6 +243,8 @@ export type FrontierRoundLog = {
   aiFilteredCount?: number;
   aiQualifiedCount?: number;
   adaptiveSlicesAdded?: number;
+  /** 本轮联网搜索切片降级记录——部分失败如实留存，全失败则整轮抛错不到此 */
+  searchFailures?: string[];
   mode: 'AUTO_NEXT' | 'TARGETED_SLICE' | 'SNOWBALL';
 };
 

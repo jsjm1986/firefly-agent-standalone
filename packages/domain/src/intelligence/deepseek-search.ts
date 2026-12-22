@@ -90,7 +90,12 @@ export function createDeepSeekWebTools(opts: {
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(10_000),
       });
-      if (!res.ok) return [];
+      // 语义分界：HTTP 错误（余额耗尽/鉴权失败/限流）是故障，必须抛出——
+      // 绝不能伪装成「该市场无候选」的空结果，否则用户会对市场得出错误结论。
+      if (!res.ok) {
+        const detail = (await res.text().catch(() => '')).slice(0, 200);
+        throw new Error(`DeepSeek 联网搜索失败（HTTP ${res.status}）${detail ? `：${detail}` : ''}`);
+      }
       const json = (await res.json()) as {
         results?: Array<{
           title?: string;
@@ -128,8 +133,10 @@ export function createDeepSeekWebTools(opts: {
           ...(r.site_name ? { siteName: r.site_name.trim() } : {}),
           date: r.date ?? null,
         }));
-    } catch {
-      return [];
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith('DeepSeek 联网搜索失败')) throw err;
+      // 网络异常/超时同样是故障而非空结果——包装传播，由调用方切片级容错决定降级或硬失败
+      throw new Error(`DeepSeek 联网搜索异常：${err instanceof Error ? err.message : String(err)}`);
     }
   }
 

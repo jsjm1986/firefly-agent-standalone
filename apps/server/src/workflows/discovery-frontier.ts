@@ -1160,6 +1160,11 @@ export function defineFrontierExploreWorkflow(deps: DiscoveryFrontierDeps): Work
           { shouldAbort: () => ctx.isCancelled() },
         );
         const countryLabel = result.frontier.countryNameZh || input.countryCode.toUpperCase();
+        // 部分搜索切片降级如实呈报——全灭已在轮级抛硬失败走死信，此处只会有部分降级
+        const roundFailures = result.roundLog.searchFailures ?? [];
+        const searchFailureNote = roundFailures.length
+          ? ` 注意：本轮 ${roundFailures.length} 条搜索切片因检索故障未完成（${roundFailures[0]!.slice(0, 120)}），已探索部分结果不受影响，但市场覆盖不完整。`
+          : '';
         // 如实汇报与落库在同一 durable 步骤：取消只能停在步骤边界，汇报绝不被抑制。
         if (deps.announce) {
           await announceToMainThread(deps.announce, principal, input.companyId, {
@@ -1169,8 +1174,8 @@ export function defineFrontierExploreWorkflow(deps: DiscoveryFrontierDeps): Work
             summary: result.aborted
               ? `本轮「${countryLabel}」勘探在写入前已停止：已研判的 ${result.newProspects.length} 家候选按要求全部丢弃，候选池未发生任何变化。`
               : !result.newProspects.length
-                ? `「${countryLabel}」第 ${result.roundLog.round} 轮没有新增候选买家。已有线索仍可在买方线索页核对。本次结果不能说明当地没有采购需求。`
-                : `「${countryLabel}」第 ${result.roundLog.round} 轮新增 ${result.newProspects.length} 家候选买家${result.filteredOut.length > 0 ? `，另排除 ${result.filteredOut.length} 家不匹配企业` : ''}。请先核对企业主体与采购依据，再决定是否存入客户池。`,
+                ? `「${countryLabel}」第 ${result.roundLog.round} 轮没有新增候选买家。已有线索仍可在买方线索页核对。本次结果不能说明当地没有采购需求。${searchFailureNote}`
+                : `「${countryLabel}」第 ${result.roundLog.round} 轮新增 ${result.newProspects.length} 家候选买家${result.filteredOut.length > 0 ? `，另排除 ${result.filteredOut.length} 家不匹配企业` : ''}。请先核对企业主体与采购依据，再决定是否存入客户池。${searchFailureNote}`,
           }).catch(() => undefined);
         }
         // 步骤结果只保留精简投影——完整候选对象体积大且不重现业务状态（落库为准）。

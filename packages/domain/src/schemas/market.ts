@@ -6,6 +6,21 @@ import { z } from 'zod';
 
 const sourceTier = z.enum(['PRIMARY', 'AUTHORITATIVE', 'SECONDARY']);
 
+/**
+ * LLM 百分制评分归一化——根治量纲腐蚀：
+ * 模型对同一语义时而输出 86、时而输出 0.86，范围校验 min(0).max(100) 无法区分（两者都在区间内）。
+ * 业务上 (0,1] 区间在百分制语义里不可能是「1 分极差评」——发现管线根本不留存 1 分候选——
+ * 故 (0,1] 一律视为小数分制放大百倍；0 保持 0（无信号语义）。
+ * 12-22 实证：TNB 0.78（实为 78%）在降序排名中沉底于所有演示数据之后，下游深抓触发阈值同步失效。
+ */
+export const normalizeHundredScore = (value: number): number => {
+  if (!Number.isFinite(value)) return 0;
+  const scaled = value > 0 && value <= 1 ? value * 100 : value;
+  return Math.min(100, Math.max(0, scaled));
+};
+
+const hundredScoreSchema = z.number().transform(normalizeHundredScore).pipe(z.number().min(0).max(100));
+
 export const evidenceSchema = z.object({
   sourceName: z.string().nullish(),
   sourceRole: z.string().nullish(),
@@ -92,9 +107,9 @@ export const discoveryGenerationSchema = z.object({
       domain: z.string().nullable(),
       countryCode: z.string().length(2),
       buyerType: z.string().min(1),
-      fitScore: z.number().min(0).max(100),
-      intentScore: z.number().min(0).max(100),
-      reachabilityScore: z.number().min(0).max(100),
+      fitScore: hundredScoreSchema,
+      intentScore: hundredScoreSchema,
+      reachabilityScore: hundredScoreSchema,
       profile: leadProfileSchema,
       evidence: z.array(evidenceSchema),
       contacts: z.array(

@@ -887,7 +887,12 @@ export class OpenAiModelGateway implements ModelGateway {
           domain,
           contacts,
           evidence: evidence.map((item) => ({ ...item, accessedAt: new Date().toISOString() })),
-          intentScore: recent ? lead.intentScore : 0,
+          // 意向分阶梯核验而非悬崖归零：recent 已核验近期信号→全额采信；
+          // 有信号但未标注日期/历史性（真实世界采购证据的常态）→减半表达「意向不明」，
+          // 保留 AI 序数判断供排序；全无信号→归零（语义正确）。
+          // 悬崖归零曾致 TNB/DMED 等深研买家 intent 全灭——「无法核验」被错当成「无意向」，
+          // 且与同层 sourceQuality 的三态诚实区分自相矛盾。
+          intentScore: recent ? lead.intentScore : signals.length ? Math.round(lead.intentScore / 2) : 0,
           reachabilityScore: contacts.length ? lead.reachabilityScore : 0,
           profile: {
             ...lead.profile,

@@ -1058,14 +1058,23 @@ async function harvestDeepSeekWebBuyerSeeds(
   const queries = uniqueClean([...webQueries, ...fallbackQueries], 3);
   const byDomain = new Map<string, GlobalBuyerSeed & { rank: number }>();
 
+  // 查询级容错：单查询故障不拖垮兄弟查询；全灭则抛出由编排层记 ERROR 覆盖度——
+  // 故障与「真空无候选」的语义分界（根治静默量纲之外的第二条吞错链）。
+  const queryFailures: string[] = [];
   await Promise.all(
     queries.map(async (q) => {
-      const results = await tools.searchWeb({
-        query: q,
-        count: 8,
-        oriQuestion: `Find real B2B buyer companies or distributors in ${plan.countryNameEn} for ${plan.productName}`,
-        needContent: false,
-      });
+      let results: Awaited<ReturnType<typeof tools.searchWeb>>;
+      try {
+        results = await tools.searchWeb({
+          query: q,
+          count: 8,
+          oriQuestion: `Find real B2B buyer companies or distributors in ${plan.countryNameEn} for ${plan.productName}`,
+          needContent: false,
+        });
+      } catch (err) {
+        queryFailures.push(err instanceof Error ? err.message : String(err));
+        return;
+      }
       for (const item of results) {
         const domain = cleanDomainHost(item.url);
         if (!domain || isNonBuyerWebHost(domain, plan.countryCode)) continue;
@@ -1099,11 +1108,16 @@ async function harvestDeepSeekWebBuyerSeeds(
     }),
   );
 
+  if (queries.length > 0 && queryFailures.length >= queries.length) {
+    throw new Error(`DeepSeek 全网寻客全部 ${queries.length} 条查询失败——检索链路故障：${queryFailures[0]!.slice(0, 200)}`);
+  }
+
   const seeds = [...byDomain.values()]
     .sort((a, b) => b.rank - a.rank)
     .slice(0, 8)
     .map(({ rank: _r, ...seed }) => seed);
 
+  const degradeNote = queryFailures.length ? `（注意：${queryFailures.length}/${queries.length} 条查询因检索故障未完成，覆盖不完整）` : '';
   return {
     seeds,
     coverage: {
@@ -1113,8 +1127,8 @@ async function harvestDeepSeekWebBuyerSeeds(
       status: seeds.length ? 'HIT' : 'EMPTY',
       hitCount: seeds.length,
       detail: seeds.length
-        ? `按当地细分专业词直查目标国真实买方/分销商官网，命中 ${seeds.length} 家高相关企业`
-        : '本轮全网直查未命中高相关官网，已结合 T1 法人库补全',
+        ? `按当地细分专业词直查目标国真实买方/分销商官网，命中 ${seeds.length} 家高相关企业${degradeNote}`
+        : `本轮全网直查未命中高相关官网，已结合 T1 法人库补全${degradeNote}`,
       checkedAt,
     },
   };
@@ -1641,8 +1655,25 @@ export async function harvestGlobalBuyerSeeds(
     };
   }
 
+  // 采集器级故障隔离：DeepSeek 检索通道故障降级为 ERROR 覆盖度如实呈现，
+  // 不拖垮 GLEIF/Wikidata/SEC/新闻四个免费权威通道（类型联合中预留的 ERROR 状态正式接线）。
+  const dsWebHarvest = dsTools
+    ? harvestDeepSeekWebBuyerSeeds(plan, dsTools, queryPack?.webSearchQueries ?? [], extraExcludeTerms).catch((err) => ({
+        seeds: [],
+        coverage: {
+          sourceKey: 'deepseek_web_buyers',
+          sourceName: `DeepSeek 官方全网精准寻客（${plan.countryNameZh}）`,
+          tier: 'T2_FIRST_PARTY' as const,
+          status: 'ERROR' as const,
+          hitCount: 0,
+          detail: `检索通道故障：${err instanceof Error ? err.message : String(err)}`.slice(0, 240),
+          checkedAt: new Date().toISOString(),
+        },
+      }))
+    : Promise.resolve(null);
+
   const [dsWeb, gleif, wiki, sec, news] = await Promise.all([
-    dsTools ? harvestDeepSeekWebBuyerSeeds(plan, dsTools, queryPack?.webSearchQueries ?? [], extraExcludeTerms) : Promise.resolve(null),
+    dsWebHarvest,
     harvestGleifCountrySeeds(plan, fetchFn, extraExcludeTerms),
     harvestWikidataCountrySeeds(plan, fetchFn, extraExcludeTerms),
     harvestSecIndustrySeeds(plan, fetchFn, extraExcludeTerms),

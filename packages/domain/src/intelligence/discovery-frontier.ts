@@ -1230,6 +1230,11 @@ export async function executeFrontierExplorationRound(
     return true;
   };
 
+  // 联网搜索故障收集——切片级容错记录降级、轮级全灭抛硬错误，
+  // 根治「搜索失败静默伪装成市场无候选」的语义混淆（deepseek-search 现已对故障抛错）。
+  const searchFailures: string[] = [];
+  let searchAttempts = 0;
+
   await Promise.all(
     selectedSlices.map(async (slice) => {
       let sliceTotalHits = 0;
@@ -1311,12 +1316,19 @@ export async function executeFrontierExplorationRound(
           : slice.queryHint;
         const excluded = buildNegativeExcludedQuery(baseQ, prioritizedSeen, 128);
         negativeDomainsApplied = Math.max(negativeDomainsApplied, excluded.excludedCount);
-        let results = await dsTools.searchWeb({
-          query: excluded.query,
-          count: 18,
-          oriQuestion: `${slice.label}: find NEW B2B buyers in ${plan.countryNameEn} for ${plan.productName}`,
-          needContent: false,
-        });
+        searchAttempts += 1;
+        let results: Awaited<ReturnType<NonNullable<typeof dsTools>['searchWeb']>>;
+        try {
+          results = await dsTools.searchWeb({
+            query: excluded.query,
+            count: 18,
+            oriQuestion: `${slice.label}: find NEW B2B buyers in ${plan.countryNameEn} for ${plan.productName}`,
+            needContent: false,
+          });
+        } catch (err) {
+          searchFailures.push(`${slice.label}：${err instanceof Error ? err.message : String(err)}`.slice(0, 300));
+          return;
+        }
 
         const ingestSearchResults = (items: typeof results) => {
           for (const item of items) {
@@ -1488,6 +1500,12 @@ export async function executeFrontierExplorationRound(
     }),
   );
 
+  // 轮级语义闸：全部联网搜索切片故障 = 检索链路失效，硬失败交 durable 重试/死信呈报，
+  // 绝不落库一个「零新增」轮次误导用户判定市场。部分失败则降级继续并在 roundLog 如实记录。
+  if (searchAttempts > 0 && searchFailures.length >= searchAttempts) {
+    throw new Error(`本轮勘探全部 ${searchAttempts} 条联网搜索切片失败——检索链路故障，不能据此判定市场。首个错误：${searchFailures[0]}`);
+  }
+
   // 3) 优先执行 AI 批量需求研判与同行/无关站拦截（被拦截域名永久锁入 seenDomainSet，且省去无效网络验活开销）
   const preQualifyList: ProspectPoolItem[] = rawNewCandidates.map((cand) => ({
     ...cand,
@@ -1585,6 +1603,7 @@ export async function executeFrontierExplorationRound(
     duplicateSkippedCount,
     negativeDomainsApplied,
     ...(usedAiQualify ? { aiFilteredCount: filteredOut.length, aiQualifiedCount: newProspects.length } : {}),
+    ...(searchFailures.length ? { searchFailures: searchFailures.slice(0, 6) } : {}),
     mode,
   };
 
