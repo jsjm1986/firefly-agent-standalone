@@ -610,7 +610,10 @@ export function OpsPanel({
             {emailChannels.length > 0 ? (
               <ul className="mc-ops-email-list">
                 {emailChannels.map((ch) => {
-                  const ok = ['VERIFIED', 'OPERATOR_CONFIRMED'].includes(ch.verificationStatus);
+                  // 不变量：RFC2606 保留域（.invalid/.example/.test）是占位地址，不可能存在核验证据，
+                  // 即便数据层误标 VERIFIED 也绝不可呈报「已核验」——核验语义的真实性高于数据状态。
+                  const reservedTld = /\.(invalid|example|test|localhost)$/i.test(ch.address);
+                  const ok = !reservedTld && ['VERIFIED', 'OPERATOR_CONFIRMED'].includes(ch.verificationStatus);
                   return (
                     <li key={ch.id}>
                       <span className="mc-ops-email-addr" title={ch.address}>

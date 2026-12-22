@@ -139,15 +139,7 @@ export function Monitor({ pilot, controls }: { pilot: AutopilotDashboard | null;
         </div>
         {!pilot?.pendingApprovals.length ? (
           <div className="text-[12.5px] text-slate-500 text-center py-4">
-            {error ? (
-              <button onClick={refresh}>加载失败，重试</button>
-            ) : !data ? (
-              '先上传资料，建立企业画像'
-            ) : pilot ? (
-              '暂无待拍板邮件'
-            ) : (
-              '托管状态暂不可用'
-            )}
+            {error ? <button onClick={refresh}>加载失败，重试</button> : !data ? '加载中…' : pilot ? '暂无待拍板邮件' : '托管状态暂不可用'}
           </div>
         ) : (
           pilot.pendingApprovals.slice(0, 4).map((a) => {
