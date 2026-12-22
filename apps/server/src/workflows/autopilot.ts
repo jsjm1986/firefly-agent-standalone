@@ -2853,6 +2853,7 @@ export async function decideAutopilotApprovals(
   approved: number;
   rejected: number;
   learnedCount: number;
+  manualCopyCount: number;
   failed: Array<{ id: string; customerName: string; error: string }>;
 }> {
   const { repository: repo } = deps;
@@ -2871,9 +2872,93 @@ export async function decideAutopilotApprovals(
   let approved = 0;
   let rejected = 0;
   let learnedCount = 0;
+  let manualCopyCount = 0;
   const failed: Array<{ id: string; customerName: string; error: string }> = [];
 
   for (const id of [...new Set(input.ids)]) {
+    // 对话/批量路径裸草稿（批示包 conv-draft-* 合成项）：执行模式为人工复制外发，
+    // 故批准语义=内容批复核可（DRAFT→REVIEWED，草稿脱离待审面、在沟通中心待复制执行），
+    // 驳回语义=作废（→SUPERSEDED）。刻意不持久化为 APPROVED 审批项——APPROVED 会被托管巡检
+    // 自动补发，与人工复制路径构成双重发送；无人值守发送的机器闸（销售路由/渠道核验）留给
+    // 正规审批队列，人工发起草稿的约束与沟通中心编辑器同口径（停联/排除即拒绝）。
+    if (id.startsWith('conv-draft-')) {
+      const draftId = id.slice('conv-draft-'.length);
+      const outreachDraft = await repo.getOutreachDraft(p, draftId).catch(() => null);
+      const replyDraft = outreachDraft ? null : await repo.getReplyDraft(p, draftId).catch(() => null);
+      const naked = outreachDraft ?? replyDraft;
+      if (!naked || naked.companyId !== companyId || naked.status !== 'DRAFT') continue;
+      const draftKind = outreachDraft ? 'outreach' : 'reply';
+      const customer = await repo.getCustomer(p, naked.customerId).catch(() => null);
+      if (!customer) continue;
+      processed++;
+      const transition = (target: 'REVIEWED' | 'SUPERSEDED', note: string) =>
+        draftKind === 'outreach'
+          ? repo.transitionOutreachDraft(p, draftId, 'DRAFT', target, { executionNote: note })
+          : repo.transitionReplyDraft(p, draftId, 'DRAFT', target, { executionNote: note });
+
+      if (input.decision === 'REJECT') {
+        const note = input.reason ? `批示驳回：${input.reason}` : '批示驳回';
+        const moved = await transition('SUPERSEDED', note)
+          .then(() => true)
+          .catch(() => false);
+        if (!moved) {
+          processed--;
+          continue;
+        }
+        if (input.reason?.trim()) {
+          const synthesized: AutopilotApprovalItem = {
+            id,
+            companyId,
+            kind: draftKind === 'outreach' ? 'OUTREACH_FIRST' : 'ROUTINE_REPLY',
+            riskTier: 'L2_BATCH',
+            status: 'REJECTED',
+            customerId: naked.customerId,
+            customerName: customer.legalName,
+            countryCode: customer.countryCode ?? '',
+            channelId: naked.channelId,
+            toEmail: '',
+            draftId,
+            draftKind,
+            subject: naked.subject ?? '会话草稿',
+            previewText: naked.chineseText.slice(0, 120),
+            chineseSummary: naked.chineseText.slice(0, 120),
+            createdAt: naked.createdAt ?? nowIso,
+            revision: 0,
+          };
+          const learned = await learnFromApprovalRejection(repo, p, companyId, synthesized, input.reason).catch(() => ({
+            learnedBuyerRedline: false,
+            learnedCompanyMemory: false,
+          }));
+          if (learned.learnedBuyerRedline || learned.learnedCompanyMemory) learnedCount++;
+        }
+        rejected++;
+        continue;
+      }
+
+      if (customer.status === 'DISQUALIFIED') {
+        failed.push({ id, customerName: customer.legalName, error: '客户已排除，请先确认是否恢复联系' });
+        continue;
+      }
+      const blockedRule = (await contactPolicies(repo, p, companyId, naked.customerId)).blocked.get(naked.customerId);
+      if (blockedRule) {
+        failed.push({
+          id,
+          customerName: customer.legalName,
+          error: (blockedRule.until ? '已暂停联系至 ' + blockedRule.until : '已停止联系') + '。' + blockedRule.reason,
+        });
+        continue;
+      }
+      const moved = await transition('REVIEWED', '批示包批复准发，请在全渠道沟通中心复制发送后一键登记')
+        .then(() => true)
+        .catch(() => false);
+      if (!moved) {
+        processed--;
+        continue;
+      }
+      approved++;
+      manualCopyCount++;
+      continue;
+    }
     const item = byId.get(id);
     if (!item || item.status !== 'PENDING') continue;
     processed++;
@@ -2996,7 +3081,7 @@ export async function decideAutopilotApprovals(
     after: { processed, executed, approved, rejected, learnedCount, failedCount: failed.length },
   });
 
-  return { processed, executed, approved, rejected, learnedCount, failed };
+  return { processed, executed, approved, rejected, learnedCount, manualCopyCount, failed };
 }
 
 /* ---------- 驾驶舱聚合快照 ---------- */

@@ -174,6 +174,7 @@ export function AutopilotBar({
           approved: number;
           rejected: number;
           learnedCount?: number;
+          manualCopyCount?: number;
           failed: Array<{ customerName: string; error: string }>;
         };
         dashboard: AutopilotDashboard;
@@ -183,7 +184,7 @@ export function AutopilotBar({
       });
       onDataChange(res.dashboard);
       if (res.dashboard.pendingApprovals.length === 0) setActiveOverlay(null);
-      const { executed, approved, rejected, learnedCount, failed } = res.result;
+      const { executed, approved, rejected, learnedCount, manualCopyCount, failed } = res.result;
       if (decision === 'REJECT') {
         setRejectingId(null);
         setRejectReason('');
@@ -192,8 +193,16 @@ export function AutopilotBar({
         );
       } else if (failed.length > 0) {
         message.warning(`已发 ${executed}、复核 ${approved}、失败 ${failed.length}（${failed[0]!.customerName}：${failed[0]!.error}）`);
+      } else if (executed + approved === 0) {
+        message.info('所选项状态已变化（可能已被处理），批示包已刷新');
       } else {
-        message.success(executed > 0 ? `已拍板并外发 ${executed} 封` : `已批示复核通过 ${approved} 项`);
+        message.success(
+          executed > 0
+            ? `已拍板并外发 ${executed} 封`
+            : manualCopyCount
+              ? `已批复准发 ${manualCopyCount} 项，请到全渠道沟通中心复制发送后一键登记`
+              : `已批示复核通过 ${approved} 项`,
+        );
       }
     } catch (err) {
       message.error(err instanceof Error ? err.message : '批示处理失败');
