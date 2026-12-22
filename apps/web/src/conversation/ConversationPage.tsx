@@ -117,6 +117,24 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
   const [bootError, setBootError] = useState('');
   const [threads, setThreads] = useState<Thread[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  // 画像澄清待答追踪（profile-clarification 卡经 window 事件上报）——
+  // 答错框被当新任务的 UX 陷阱治理：主输入框上方前置告示，不偷控制权。
+  const [clarificationWaiters, setClarificationWaiters] = useState<ReadonlyMap<string, { threadId: string; question: string }>>(new Map());
+  useEffect(() => {
+    const onState = (event: Event) => {
+      const detail = (event as CustomEvent<{ threadId: string; runId: string; waiting: boolean; question: string }>).detail;
+      if (!detail?.runId) return;
+      setClarificationWaiters((prev) => {
+        const next = new Map(prev);
+        if (detail.waiting) next.set(detail.runId, { threadId: detail.threadId, question: detail.question });
+        else next.delete(detail.runId);
+        return next;
+      });
+    };
+    window.addEventListener('profile-clarification-state', onState);
+    return () => window.removeEventListener('profile-clarification-state', onState);
+  }, []);
+
   const [creatingThread, setCreatingThread] = useState(false);
   const [compactingThread, setCompactingThread] = useState(false);
   const [cleaningEmpty, setCleaningEmpty] = useState(false);
@@ -1259,6 +1277,27 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
                   </button>
                 </div>
               )}
+              {(() => {
+                const waiters = [...clarificationWaiters.values()].filter((w) => w.threadId === activeThreadId);
+                if (!waiters.length || !canWrite || archived) return null;
+                return (
+                  <div className="composer-clarification-bar" role="status">
+                    <span className="composer-clarification-copy">
+                      {waiters.length} 个澄清问题等待回复——此处输入将作为新指令，回答请用上方问题卡
+                    </span>
+                    <button
+                      type="button"
+                      className="rg-btn rg-btn-sm"
+                      onClick={() => {
+                        const el = document.querySelector('[data-clarification-card]');
+                        if (el instanceof HTMLElement) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                      }}
+                    >
+                      定位问题卡
+                    </button>
+                  </div>
+                );
+              })()}
               <Composer
                 key={activeThreadId}
                 controls={composerControls}

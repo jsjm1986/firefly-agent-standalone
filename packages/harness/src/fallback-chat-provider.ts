@@ -23,6 +23,9 @@ export type FallbackChatProviderStatus = {
   inFallback: boolean;
   fallbackUntil: string | null;
   lastReason: string | null;
+  /** 备用供应商本身也额度耗尽（主备双灭=AI 全链瘫痪信号）；备用调用成功即清除。 */
+  fallbackExhausted: boolean;
+  fallbackExhaustedReason: string | null;
 };
 
 export type FallbackChatProviderOptions = {
@@ -54,6 +57,7 @@ export class FallbackChatProvider implements ChatProvider {
   private lastReason: string | null = null;
   private wasInFallback = false;
   private consecutiveFallbacks = 0;
+  private fallbackExhaustedReason: string | null = null;
 
   constructor(options: FallbackChatProviderOptions) {
     this.primary = options.primary;
@@ -76,6 +80,8 @@ export class FallbackChatProvider implements ChatProvider {
       inFallback,
       fallbackUntil: inFallback ? new Date(this.fallbackUntilMs).toISOString() : null,
       lastReason: this.lastReason,
+      fallbackExhausted: this.fallbackExhaustedReason !== null,
+      fallbackExhaustedReason: this.fallbackExhaustedReason,
     };
   }
 
@@ -92,11 +98,14 @@ export class FallbackChatProvider implements ChatProvider {
   async chat(request: ChatRequest): Promise<ChatResponse> {
     const current = this.now();
     if (this.fallbackUntilMs > current) {
-      return this.fallback.chat(stripPrimaryModelOverride(request));
+      return this.chatFallback(request);
     }
 
     try {
       const response = await this.primary.chat(request);
+      // 主供应商成功=瘫痪态解除（无论备用曾否耗尽）——否则主恢复后陈迹旗标会误报 CRITICAL：
+      // 备用旗标只在备用成功时清除，而主恢复后备用不再被调用，陈迹将永久悬挂。
+      this.fallbackExhaustedReason = null;
       if (this.wasInFallback) {
         this.wasInFallback = false;
         this.fallbackUntilMs = 0;
@@ -126,7 +135,25 @@ export class FallbackChatProvider implements ChatProvider {
         ...(upstreamStatus !== undefined ? { upstreamStatus } : {}),
         cooldownUntil: new Date(until).toISOString(),
       });
-      return this.fallback.chat(stripPrimaryModelOverride(request));
+      return this.chatFallback(request);
+    }
+  }
+
+  /**
+   * 备用供应商调用包装——主备双灭追踪：备用本身抛额度耗尽时落 fallbackExhaustedReason
+   * （system-health 据以呈报 CRITICAL「AI 全链不可用」，而非继续粉饰「备用维持服务」）；
+   * 备用成功即清除（充值恢复后自动回到健康态，无需人工复位）。
+   */
+  private async chatFallback(request: ChatRequest): Promise<ChatResponse> {
+    try {
+      const response = await this.fallback.chat(stripPrimaryModelOverride(request));
+      this.fallbackExhaustedReason = null;
+      return response;
+    } catch (error) {
+      if (this.shouldFallback(error)) {
+        this.fallbackExhaustedReason = error instanceof Error ? error.message : String(error);
+      }
+      throw error;
     }
   }
 }

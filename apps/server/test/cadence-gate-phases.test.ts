@@ -51,6 +51,10 @@ it('培育期客户的拟稿/复核预备相位放行，执行相位仍拦截', 
   // 锁 2：执行相位（默认）仍拦截——节奏纪律在联络点原位保留
   await expect(assertContact(repo, p, target, 'reply')).rejects.toMatchObject({ code: 'CONTACT_PAUSED' });
   await expect(assertContact(repo, p, target, 'outreach')).rejects.toMatchObject({ code: 'CONTACT_PAUSED' });
+  // 锁 2b：outreach 预备相位放行——NURTURING 是核验后状态（全库惯例），readiness 闸管
+  // 「能不能」不管「什么时候」；首触预备恰是培育期结束即发的正确姿势（修复前此处
+  // CUSTOMER_NOT_READY 误拦且消息事实错误——培育客户核验早已完成）
+  await expect(assertContact(repo, p, target, 'outreach', undefined, { preparation: true })).resolves.toBeTruthy();
 });
 
 it('停联强信号在两相位都拦截——豁免仅针对培育节奏弱信号', async () => {

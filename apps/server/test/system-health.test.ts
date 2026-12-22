@@ -83,4 +83,75 @@ describe('系统自检聚合', () => {
     expect(body.items.find((row) => row.key === 'data-sources')).toBeUndefined();
     await app.close();
   });
+
+  it('主备双灭呈报 CRITICAL 全链瘫痪，且不再粉饰「备用维持服务」', async () => {
+    const repository = new MemoryRepository();
+    // 注入双灭态 chatProvider 桩（非 Fake 实例才会传入健康面——与生产装配同口径）
+    const dualOutageProvider = {
+      chat: async () => {
+        throw new Error('unreachable in test');
+      },
+      getStatus: () => ({
+        primaryProvider: 'OpenAI',
+        fallbackProvider: 'DeepSeek',
+        activeProvider: 'DeepSeek',
+        inFallback: true,
+        fallbackUntil: new Date(Date.now() + 600000).toISOString(),
+        lastReason: 'OpenAI 余额不足',
+        fallbackExhausted: true,
+        fallbackExhaustedReason: 'DeepSeek 账户余额不足',
+      }),
+    };
+    const app = await buildServer({
+      env: testEnv(KEY),
+      repository,
+      seedAnboDemo: false,
+      chatProvider: dualOutageProvider as never,
+    });
+    const user = await registerUser(app, 'health-outage@anbo.test');
+    const company = await repository.createCompany(user.principal as never, { legalName: '测试企业', displayName: '测试' });
+    const res = await app.inject({ method: 'GET', url: `/api/v1/companies/${company.id}/system-health`, headers: auth(user.token) });
+    const body = res.json() as {
+      items: Array<{ key: string; severity: string; title: string; detail: string; actionHint: string }>;
+      summary: { critical: number };
+    };
+    const outage = body.items.find((row) => row.key === 'model-total-outage');
+    expect(outage?.severity).toBe('CRITICAL');
+    expect(outage?.title).toContain('瘫痪');
+    expect(outage?.actionHint).toContain('充值');
+    expect(body.summary.critical).toBeGreaterThanOrEqual(1);
+    // 双灭时不再出「备用维持服务」的粉饰降级项
+    expect(body.items.find((row) => row.key === 'model-fallback')).toBeUndefined();
+    await app.close();
+  });
+
+  it('仅降级未双灭时维持 WARNING 呈报——不夸大事故等级', async () => {
+    const repository = new MemoryRepository();
+    const fallbackOnlyProvider = {
+      chat: async () => ({ content: 'ok', toolCalls: [] }),
+      getStatus: () => ({
+        primaryProvider: 'OpenAI',
+        fallbackProvider: 'DeepSeek',
+        activeProvider: 'DeepSeek',
+        inFallback: true,
+        fallbackUntil: new Date(Date.now() + 600000).toISOString(),
+        lastReason: 'OpenAI 限流',
+        fallbackExhausted: false,
+        fallbackExhaustedReason: null,
+      }),
+    };
+    const app = await buildServer({
+      env: testEnv(KEY),
+      repository,
+      seedAnboDemo: false,
+      chatProvider: fallbackOnlyProvider as never,
+    });
+    const user = await registerUser(app, 'health-fallback@anbo.test');
+    const company = await repository.createCompany(user.principal as never, { legalName: '测试企业', displayName: '测试' });
+    const res = await app.inject({ method: 'GET', url: `/api/v1/companies/${company.id}/system-health`, headers: auth(user.token) });
+    const body = res.json() as { items: Array<{ key: string; severity: string }> };
+    expect(body.items.find((row) => row.key === 'model-fallback')?.severity).toBe('WARNING');
+    expect(body.items.find((row) => row.key === 'model-total-outage')).toBeUndefined();
+    await app.close();
+  });
 });

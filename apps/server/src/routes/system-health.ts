@@ -194,11 +194,29 @@ export function registerSystemHealthRoutes(app: FastifyInstance, deps: SystemHea
       }
     }
     const chat = deps.chatProvider as
-      | { getStatus?: () => { inFallback: boolean; primaryProvider: string; fallbackProvider: string } }
+      | {
+          getStatus?: () => {
+            inFallback: boolean;
+            primaryProvider: string;
+            fallbackProvider: string;
+            fallbackExhausted?: boolean;
+            fallbackExhaustedReason?: string | null;
+          };
+        }
       | undefined;
     const chatStatus = chat?.getStatus?.();
     if (chatStatus?.inFallback) laneStates.push('主对话降级中');
-    if (laneStates.length > 0) {
+    // 主备双灭=AI 全链瘫痪——CRITICAL 独立呈报，且不再粉饰「备用维持服务」。
+    // 基于真实调用结果（备用供应商本身抛额度耗尽），非推断；备用恢复成功即自动清除。
+    if (chatStatus?.fallbackExhausted) {
+      items.push({
+        key: 'model-total-outage',
+        severity: 'CRITICAL',
+        title: 'AI 主备供应商均不可用，智能链路瘫痪',
+        detail: `主供应商额度耗尽后备用供应商同样耗尽：${(chatStatus.fallbackExhaustedReason ?? '余额不足').slice(0, 120)}——对话、拟稿、分析等全部 AI 能力暂停`,
+        actionHint: '充值任一供应商（OpenAI/DeepSeek）后系统自动恢复，无需重启；余额状态见设置页数据源矩阵',
+      });
+    } else if (laneStates.length > 0) {
       items.push({
         key: 'model-fallback',
         severity: 'WARNING',

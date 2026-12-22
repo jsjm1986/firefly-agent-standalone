@@ -401,6 +401,7 @@ type RetryPolicy = { maximumAttempts: number, initialIntervalMs: number, backoff
 - 明确点选 AI 研究时，WorkspaceScope 按当前企业、指令文本与时限持有一次性意图。会话页在可运行时消费，刷新或直接载入网址不再次触发。普通预填仍由用户提交。审批、预算和工具权限沿用原有检查。
 - 报价模板在七种货物术语之外附加 `SERVICE`。服务范围保存在 `route.origin`，工具参数为 `serviceScope`。核算不计货运和保险，拒绝装箱单。订单复用 `SHIPMENT` 记录交付凭据，服务订单带 `service` 标记，工作台的货物出运统计排除它。旧订单没有标记时沿用货物语义。
 - **联络节奏闸两相位分离（2026-12-22，死锁复盘修复）**：`assertContact` 增 `phase` 参数——`preparation`（拟稿/复核预备，豁免培育期 nextActionAt 闸）与 `execution`（复制/登记/外发等真实联络点，全闸保持）。根因：培育期闸原意是节奏管教「何时联络客户」，但被拟稿/复核路径调用时错杀**不联络客户的内部准备动作**——与证据锚定纪律合成死锁（复核因依据过期被拒→重拟因培育期被拦→永久悬挂无出口，仿真测试 Java Grid EPC 现场实证）。语义边界：预备动作的产物仍须过执行闸才能触达客户，节奏管教在真实联络点毫发无损；NEEDS_REPLY 豁免两相位保持（买家主动来信待复不受外发节奏限制）。前端配套：`DRAFT_EVIDENCE_CHANGED` 错误动作化——复核面弹出「重新拟稿」直动按钮（带客户名精确指路），替代纯文字指引的三轮隐藏关卡。
+- **AI 供应链可观测性加固（2026-12-22，余额耗尽事故复盘）**：①`FallbackChatProvider` 主备双灭追踪——备用供应商本身额度耗尽时落 `fallbackExhausted` 信号（成功即自动清除），system-health 据以呈报 CRITICAL「AI 主备供应商均不可用」且不再粉饰「备用维持服务」（双灭时降级 WARNING 让位）；②系统健康工作面横幅——健康面原只埋在设置页自检 tab，余额低位告警存在数日用户零感知（事故实证），现 CRITICAL/WARNING 聚合前置到工作区顶栏下方（红/琥珀分级，点击直达自检面处置，60 秒轮询）；③`assertContact` readiness 闸语义修正——NURTURING 归入可触达核验后状态（与 buyer-feedback-learning/relationship-care/supply-chain 全库惯例对齐），此前与 VERIFYING 等同视之且消息「请先完成客户核验」属事实错误（培育客户核验早已完成）；④画像澄清待答前置告示——澄清卡经 window 事件上报待答状态，主指挥框上方出「N 个澄清问题等待回复——此处输入将作为新指令」告示+定位问题卡直动（答错框被当新任务的仿真陷阱治理，沿用 pendingApproval 快捷条同构模式，不偷控制权）。
 - 同步修改本节与工作台实施记录。交接包清单记录原型交付时的版本，运行路由以 Fastify 实际注册和共享契约为准。
 
 ## 9. apps/web —— 对话优先前端

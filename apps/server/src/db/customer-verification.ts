@@ -57,7 +57,13 @@ export async function assertContact(
     throw new AppError(409, 'CONTACT_PAUSED', '客户仍在培育期，请到约定日期再联系。');
   if (kind === 'outreach') {
     if (conversation?.lastMessageAt) throw new AppError(409, 'EXISTING_CONVERSATION', '客户已有沟通记录，请在统一会话继续联系');
-    if (!['READY_FOR_OUTREACH', 'ACTIVE'].includes(customer.status)) throw new AppError(409, 'CUSTOMER_NOT_READY', '请先完成客户核验');
+    // NURTURING 属核验后状态（全库惯例：buyer-feedback-learning/relationship-care/supply-chain
+    // 均以 READY/ACTIVE/NURTURING 为可作业集）——核验未完成态只有 VERIFYING（下方统一闸）与
+    // DISQUALIFIED（顶部闸）。培育客户的联络时机由上方节奏闸（nextActionAt）管教，readiness
+    // 闸管「能不能」不管「什么时候」；若把 NURTURING 当未核验拦截，消息「请先完成客户核验」
+    // 还是事实错误（核验早已完成）。
+    if (!['READY_FOR_OUTREACH', 'ACTIVE', 'NURTURING'].includes(customer.status))
+      throw new AppError(409, 'CUSTOMER_NOT_READY', '请先完成客户核验');
   }
   const { pendingTasks, channels } = await customerVerification(repository, principal, customerId);
   if (pendingTasks) throw new AppError(409, 'CUSTOMER_TASKS_PENDING', '仍有 ' + pendingTasks + ' 项核验任务未完成，请先核对客户信息');

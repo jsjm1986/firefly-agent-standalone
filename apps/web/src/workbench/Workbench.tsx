@@ -9,6 +9,7 @@ import { useWorkspace } from '../WorkspaceScope';
 import { Context, candidates, buyerCount, type Snapshot, type Buyer } from './state';
 import { activeTab, channelOf } from './channels';
 import { Studio } from './Studio';
+import { HealthBanner } from './HealthBanner';
 // FE-02 导航定版：一级 7 项固定——社媒运营升一级（BE-08 发布链已落地），
 // 托管与通道配置降二级，经顶部常驻托管状态标识到达（不出现在一级导航）。
 const pages = [
@@ -302,6 +303,7 @@ export function Workbench({ children }: { children: ReactNode }) {
               </button>
             </div>
           </header>
+          {id ? <HealthBanner companyId={id} onGo={go} /> : null}
           {(() => {
             const channel = channelOf(pathname);
             if (!channel) return null;
