@@ -105,6 +105,8 @@ export type InvestigationData = {
   status: 'RUNNING' | 'COMPLETED' | 'EXHAUSTED' | 'PAUSED' | 'FAILED';
   /** 升级通道元数据：管线穷尽自动 spawn 时记录来源——终态扫描器据此回写池条目诚实闭环。 */
   autoTrigger?: { kind: 'contact-enrichment'; prospectId: string; frontierKey: string };
+  /** 终态扫描器池条目回写已执行标记——一轮即止，防每扫描周期重复读池。 */
+  outcomeWrittenAt?: string;
   plan: InvestigationPlan | null;
   qualifications: QualificationRecord[];
   sources: InvestigationSource[];
@@ -334,7 +336,10 @@ function validateReportedContacts(
         continue;
       }
       const quoteDigits = quote.replace(/[^\d]/g, '');
-      if (!quoteDigits.includes(digits) && !digits.includes(quoteDigits)) {
+      // 反向包含（值含引文数字）仅覆盖「引文省略国码」情形——引文数字须达 7 位才有锚定力，
+      // 否则页码/日期等零星数字会被任何含该子串的编造号码借壳通过。
+      const reverseAnchored = quoteDigits.length >= 7 && digits.includes(quoteDigits);
+      if (!quoteDigits.includes(digits) && !reverseAnchored) {
         rejected.push({ value, reason: '电话数字序列不在引文中——引文与值必须同源' });
         continue;
       }
@@ -1233,11 +1238,25 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
           ((poolRecord?.data as Record<string, unknown> | undefined)?.['items'] as Array<Record<string, unknown>> | undefined) ?? [];
         const activeItems = items.filter((it) => it['status'] !== 'DISMISSED');
         const nameKey = normalizeForAnchor(c.legalName).replace(/[^a-z0-9一-鿿]/g, '');
+        // 域名品牌词：首段标签（torasung.vn 与 torasung.com.vn 同为 torasung）——
+        // 同一企业在国别域的多种形态几乎都是同一主体，≥5 字符防短词噪声。
+        const brandOf = (d: string) => d.split('.')[0] ?? '';
+        const domainBrand = domain ? brandOf(domain) : '';
         const dup = activeItems.find((it) => {
           const itDomain = String(it['domain'] ?? '').toLowerCase();
           if (domain && itDomain && itDomain === domain) return true;
+          if (domainBrand.length >= 5 && itDomain && brandOf(itDomain) === domainBrand) return true;
           const itName = normalizeForAnchor(String(it['legalName'] ?? '')).replace(/[^a-z0-9一-鿿]/g, '');
-          return itName && itName === nameKey;
+          if (itName && itName === nameKey) return true;
+          // 名称包含匹配（≥6 字符防短名误判）：agent 调查发现完整法人名
+          // （CÔNG TY TNHH TORASUNG 含 torasung）时仍能命中池内简写条目——
+          // 精确匹配在此场景失配会导致回写落错条目、原候选误判「不可得」。
+          if (itName && nameKey) {
+            const shorter = itName.length <= nameKey.length ? itName : nameKey;
+            const longer = itName.length <= nameKey.length ? nameKey : itName;
+            if (shorter.length >= 6 && longer.includes(shorter)) return true;
+          }
+          return false;
         });
         const stampEarly = new Date().toISOString();
         if (dup) {
@@ -1268,6 +1287,7 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
               summary: '合并零产出：联系方式未过裁判闸',
             };
           }
+          data.counters.candidatesDeduped += 1;
           const existingEmails = Array.isArray(dup['discoveredEmails']) ? (dup['discoveredEmails'] as string[]) : [];
           const mergedEmails = [...new Set([...existingEmails, ...validated.emails])].slice(0, 6);
           const existingPhones = Array.isArray(dup['discoveredPhones']) ? (dup['discoveredPhones'] as string[]) : [];

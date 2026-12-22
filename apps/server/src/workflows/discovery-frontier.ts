@@ -581,7 +581,9 @@ async function runStage2DeepEnrich(
     const DAILY_CAP = 3;
     const todayStart = new Date();
     todayStart.setHours(0, 0, 0, 0);
-    const invRows = await deps.repository.listWorkspaceRecords(p, companyId, 'INVESTIGATION').catch(() => []);
+    // 预算闸 fail-closed：计数查询失败即放弃本次触发——成本纪律在故障态不得开口。
+    const invRows = await deps.repository.listWorkspaceRecords(p, companyId, 'INVESTIGATION').catch(() => null);
+    if (!invRows) return enriched;
     const todayAutoCount = invRows.filter((row) => {
       const data = row.data as { autoTrigger?: { kind?: string }; createdAt?: string };
       if (data?.autoTrigger?.kind !== 'contact-enrichment') return false;
@@ -590,9 +592,11 @@ async function runStage2DeepEnrich(
     }).length;
     if (todayAutoCount < DAILY_CAP) {
       const frontierKey = frontier.frontierKey ?? makeFrontierKey(frontier.countryCode, frontier.productName);
-      const siteHint = enriched.domain ?? enriched.websiteUrl ?? '未知';
+      // 注入消毒：企业名/域名源自抓取不可信内容——剥离控制字符与换行（防任务书结构被注入改写）并限长。
+      const safeName = enriched.legalName.replace(/[\r\n\t\u0000-\u001f]+/g, ' ').slice(0, 120);
+      const siteHint = (enriched.domain ?? enriched.websiteUrl ?? '未知').replace(/[\r\n\t\u0000-\u001f\s]+/g, '').slice(0, 120) || '未知';
       const goal =
-        `核实企业 ${enriched.legalName}（${enriched.countryCode}，官网/域名 ${siteHint}）的全部公开商务联络渠道——` +
+        `核实企业 ${safeName}（${enriched.countryCode}，官网/域名 ${siteHint}）的全部公开商务联络渠道——` +
         `采购邮箱、电话、Zalo/WhatsApp、官网联系表单页，逐项附逐字证据锚定。` +
         `背景：该企业被我方勘探管线判定为高潜买家（匹配分 ${enriched.matchScore}），但官网深抓未获得任何联系方式。` +
         `若找到联系方式，务必通过 register_candidate 的 contacts 字段结构化回写（该企业已在候选池，将走合并路径回写）。` +

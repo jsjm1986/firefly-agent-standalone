@@ -1490,16 +1490,44 @@ export function GlobalProspectExplorer({
                                 ) : null}
                               </div>
                             ) : null}
-                            {item.discoveredEmails?.length || portalLink || item.lei ? (
+                            {item.discoveredEmails?.length || item.discoveredPhones?.length || portalLink || item.lei ? (
                               <div className="pe-contact-strip">
                                 {item.lei ? <code>法人码 {item.lei}</code> : null}
                                 {item.discoveredEmails?.slice(0, 2).map((em) => <code key={em}>{em}</code>)}
+                                {item.discoveredPhones?.slice(0, 2).map((ph) => (
+                                  <code key={ph} title="公开电话/Zalo（越南等市场电话文化优先于邮箱）">
+                                    ☎ {ph}
+                                  </code>
+                                ))}
                                 {portalLink ? (
                                   <a className="pe-domain-link" href={portalLink} target="_blank" rel="noreferrer noopener">
                                     供应商/采购入口
                                   </a>
                                 ) : null}
                               </div>
+                            ) : null}
+                            {/* 升级通道诚实闭环三态：联络专项调查进行中/公开渠道不可得/调查未竟——
+                                与「从未调查」视觉可辨，静默才是事故。 */}
+                            {!item.discoveredEmails?.length && !item.discoveredPhones?.length ? (
+                              item.contactInvestigationOutcome === 'UNAVAILABLE' ? (
+                                <div className="pe-contact-strip">
+                                  <span className="pe-tag pe-tag-muted" title="联络专项调查已穷尽公开渠道">
+                                    公开渠道不可得·已专项调查
+                                  </span>
+                                </div>
+                              ) : item.contactInvestigationOutcome === 'INCONCLUSIVE' ? (
+                                <div className="pe-contact-strip">
+                                  <span className="pe-tag pe-tag-muted" title="联络专项调查中断或预算耗尽，未竟全功">
+                                    联络调查未竟·可人工介入
+                                  </span>
+                                </div>
+                              ) : item.contactInvestigationAt && !item.contactInvestigationOutcome ? (
+                                <div className="pe-contact-strip">
+                                  <span className="pe-tag" title="联络专项调查自主体正在挖掘该企业的公开联络渠道">
+                                    联络专项调查中…
+                                  </span>
+                                </div>
+                              ) : null
                             ) : null}
                           </div>
                         </td>

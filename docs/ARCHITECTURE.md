@@ -628,6 +628,7 @@ AI-first 扩展不另建跨租户共享表：`COMPANY_AI_PROFILE`、`MARKET_AI_P
 - **拼图 3·自动触发器**：`shouldAutoSpawnContactInvestigation` 纯判定四闸（一生一次/未排除/深抓零联系方式/matchScore≥70）+每日每企业 3 次硬顶。`runStage2DeepEnrich` 尾部评估触发（单一事实源覆盖手动/轮后/入池前三路径），spawn 失败不污染深抓成果不回标（下次可再触发）。autoTrigger 元数据随调查入账，终态扫描器据此回写池条目 `contactInvestigationOutcome`——ENRICHED（联系方式已在池）/UNAVAILABLE（公开渠道穷尽）/INCONCLUSIVE（调查未竟）——UX 三态的第三态由此获得真实支撑。
 - **接线纪律教训**：ai-dossiers 路由自建独立 frontierDeps 对象而非共享 discoveryFrontierDeps——跨对象的能力注入必须在路由注册处显式传递（contactExtractor/startContactInvestigation 双断线实证），ts 类型无法捕获可选字段的装配缺失。
 - 端到端实证：TORASUNG（torasung.vn 死站）深抓零产出→自动 spawn→调查纠错发现 torasung.com.vn→合并回写 support@torasung.com.vn+Zalo/电话×2→COMPLETED→池条目 ENRICHED→主对话送达。
+- **全面审查加固（同日二审）**：①电话锚定反向包含须引文数字≥7 位——零数字/零星数字引文的 includes 空串语义曾是任意编造号码的借壳通道；②调查目标书注入消毒——企业名/域名源自抓取不可信内容，剥离控制字符防任务书结构改写；③每日预算闸 fail-closed（计数查询失败不 spawn）；④去重强化——域名品牌词（首段≥5 字符：torasung.vn≡torasung.com.vn）+名称包含匹配（≥6 字符：完整法人名含池内简写），防 agent 发现全名时回写落错条目致原候选误判「不可得」；⑤扫描器 outcomeWrittenAt 闸+写失败不标记重试——防每周期重复读池与瞬时故障固化；⑥前端补齐电话/Zalo 渲染与 outcome 三态 surface（调查中/不可得/未竟——与「从未调查」视觉可辨）。
 
 **批次 E 完成商业跟进（执行方案 7.1-7.4 · 完成标志「每个优先对象都有证据、缺口和下一动作，已结束采购不算近期商机」）**：
 - **两状态真实可达**：`qualificationStatusOf` 扩展九维证据驱动派生——`purchaseTiming=在期+逐字证据` 攀升 PROVEN_DEMAND（已证实需求）；再叠 `contactability=已定位+证据` 攀升 ACTIONABLE_OPPORTUNITY（可跟进商机）。**机械红线：purchaseTiming=历史禁攀升——已结束采购无论联系人多完备都不算近期商机**（mutation 红绿闭环）。存储不变（verdict 仍 QUALIFIED_BUYER）派生统一——架构干净。

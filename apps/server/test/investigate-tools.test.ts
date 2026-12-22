@@ -1005,6 +1005,118 @@ describe('升级通道拼图 1：联系方式回写裁判闸', () => {
     expect(item!['discoveredEmails']).toBeUndefined();
   });
 
+  it('裁判闸三加固：引文零星数字（页码 35）不得借壳放行编造电话', async () => {
+    const f = await fixture({ webTools: contactWebTools() });
+    await registerBase(f);
+    const tool = findTool(f.tools, 'investigate_register_candidate');
+    // 引文是材料真实切片但数字仅零星——「fuer Anfragen」等无完整号码
+    const res = await tool.execute(f.ctx, {
+      investigationKey: f.investigationKey,
+      candidate: {
+        legalName: 'WeMott GmbH',
+        countryCode: 'DE',
+        domain: 'wemott.example.de',
+        summary: '德国电动商用车进口商',
+        sourceName: '官网',
+        sourceUrl: 'https://wemott.example.de/',
+        evidenceQuote: 'Importeur und Grosshaendler fuer elektrische Nutzfahrzeuge',
+        contacts: [
+          // 编造号码包含引文零星数字子串（fuer→无数字，此处用含在真实引文中的片段构造）
+          // 材料中 "Tel +49 3012345678" 是完整锚——改用不含号码的真实切片试验借壳
+          { type: 'PHONE', value: '+49 30 99999999', evidenceQuote: 'Anfragen bitte an den Einkauf richten.' },
+        ],
+      },
+    });
+    const out = res.output as { ok: boolean; rejectedContacts?: unknown[] };
+    expect(out.ok).toBe(false);
+    expect(out.rejectedContacts).toBeTruthy();
+  });
+
+  it('裁判闸三正道：值数字序列逐字出现在引文中即过闸（正向锚定）', async () => {
+    const f = await fixture({ webTools: contactWebTools() });
+    const res = await registerBase(f, [{ type: 'PHONE', value: '+49 3012345678', evidenceQuote: 'Tel +49 3012345678.', role: '总机' }]);
+    expect((res.output as { ok: boolean }).ok).toBe(true);
+    const item = await poolItem(f);
+    expect((item!['discoveredPhones'] as string[]).length).toBe(1);
+  });
+
+  it('合并加固一：完整法人名含池内简写——名称包含匹配命中合并不误创新条目', async () => {
+    const f = await fixture({ webTools: contactWebTools() });
+    await registerBase(f);
+    const tool = findTool(f.tools, 'investigate_register_candidate');
+    const res = await tool.execute(f.ctx, {
+      investigationKey: f.investigationKey,
+      candidate: {
+        legalName: 'WeMott GmbH & Co. KG',
+        countryCode: 'DE',
+        domain: 'wemott.example.de',
+        summary: '德国电动商用车进口商',
+        sourceName: '官网',
+        sourceUrl: 'https://wemott.example.de/',
+        evidenceQuote: 'Importeur und Grosshaendler fuer elektrische Nutzfahrzeuge',
+        contacts: [{ type: 'EMAIL', value: 'einkauf@wemott.example.de', evidenceQuote: 'Kontakt: einkauf@wemott.example.de oder Tel' }],
+      },
+    });
+    const out = res.output as { ok: boolean; merged?: boolean };
+    expect(out.ok).toBe(true);
+    expect(out.merged).toBe(true);
+    const pool = await f.repository.listWorkspaceRecords(f.principal, f.seeded.company.id, 'PROSPECT_POOL', 'DE::电动三轮车');
+    expect((pool[0]!.data as { items: unknown[] }).items.length).toBe(1);
+  });
+
+  it('合并加固二：同品牌异国别域形态（wemott.de vs wemott.example.de）命中合并', async () => {
+    const f = await fixture({ webTools: contactWebTools() });
+    await registerBase(f);
+    const tool = findTool(f.tools, 'investigate_register_candidate');
+    const res = await tool.execute(f.ctx, {
+      investigationKey: f.investigationKey,
+      candidate: {
+        legalName: 'WeMott GmbH',
+        countryCode: 'DE',
+        domain: 'wemott.de',
+        summary: '德国电动商用车进口商',
+        sourceName: '官网',
+        sourceUrl: 'https://wemott.example.de/',
+        evidenceQuote: 'Importeur und Grosshaendler fuer elektrische Nutzfahrzeuge',
+        contacts: [{ type: 'EMAIL', value: 'einkauf@wemott.example.de', evidenceQuote: 'Kontakt: einkauf@wemott.example.de oder Tel' }],
+      },
+    });
+    const out = res.output as { ok: boolean; merged?: boolean };
+    expect(out.ok).toBe(true);
+    expect(out.merged).toBe(true);
+    const pool = await f.repository.listWorkspaceRecords(f.principal, f.seeded.company.id, 'PROSPECT_POOL', 'DE::电动三轮车');
+    expect((pool[0]!.data as { items: unknown[] }).items.length).toBe(1);
+  });
+
+  it('去重边界：完全不同主体不误并——短品牌词与不相包含名称保护', async () => {
+    const f = await fixture({ webTools: contactWebTools() });
+    await registerBase(f);
+    // 注册一个完全不同企业需先抓取其材料+研判——用第二家材料
+    await findTool(f.tools, 'investigate_fetch_page').execute(f.ctx, {
+      investigationKey: f.investigationKey,
+      url: 'https://wemott.example.de/second',
+    });
+    const qid2 = await qualifyFor(f, 'Berger Logistik AG', 'berger-logistik.de', 'https://wemott.example.de/second');
+    const tool = findTool(f.tools, 'investigate_register_candidate');
+    const res = await tool.execute(f.ctx, {
+      investigationKey: f.investigationKey,
+      candidate: {
+        legalName: 'Berger Logistik AG',
+        countryCode: 'DE',
+        domain: 'berger-logistik.de',
+        summary: '瑞士物流集团',
+        sourceName: '官网',
+        sourceUrl: 'https://wemott.example.de/second',
+        evidenceQuote: 'Importeur und Grosshaendler fuer elektrische Nutzfahrzeuge',
+        qualificationId: qid2,
+      },
+    });
+    expect((res.output as { ok: boolean }).ok).toBe(true);
+    const pool = await f.repository.listWorkspaceRecords(f.principal, f.seeded.company.id, 'PROSPECT_POOL', 'DE::电动三轮车');
+    // 两家独立入池——强化去重不得误并不同主体
+    expect((pool[0]!.data as { items: unknown[] }).items.length).toBe(2);
+  });
+
   it('dup 无 contacts 仍走经典去重拦截——不误伤原纪律', async () => {
     const f = await fixture({ webTools: contactWebTools() });
     await registerBase(f);

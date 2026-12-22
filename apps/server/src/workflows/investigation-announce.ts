@@ -58,17 +58,17 @@ export async function writeBackProspectOutcome(
   principal: Principal,
   companyId: string,
   data: InvestigationData,
-): Promise<void> {
+): Promise<boolean> {
   const trigger = data.autoTrigger;
-  if (!trigger || trigger.kind !== 'contact-enrichment') return;
+  if (!trigger || trigger.kind !== 'contact-enrichment') return true;
   const rows = await repository.listWorkspaceRecords(principal, companyId, 'PROSPECT_POOL', trigger.frontierKey).catch(() => []);
   const hit = rows.find((row) => row.recordKey === trigger.frontierKey);
-  if (!hit) return;
+  if (!hit) return true;
   const items = (hit.data?.['items'] as Array<Record<string, unknown>> | undefined) ?? [];
   const idx = items.findIndex((item) => item['id'] === trigger.prospectId);
-  if (idx < 0) return;
+  if (idx < 0) return true;
   const item = items[idx]!;
-  if (item['contactInvestigationOutcome']) return;
+  if (item['contactInvestigationOutcome']) return true;
   let outcome: 'ENRICHED' | 'UNAVAILABLE' | 'INCONCLUSIVE';
   if (data.status === 'COMPLETED') {
     const emails = (item['discoveredEmails'] as unknown[] | undefined)?.length ?? 0;
@@ -79,12 +79,17 @@ export async function writeBackProspectOutcome(
   }
   const nextItems = items.slice();
   nextItems[idx] = { ...item, contactInvestigationOutcome: outcome };
-  await repository
-    .updateWorkspaceRecord(principal, companyId, 'PROSPECT_POOL', trigger.frontierKey, {
+  // 写入失败即 resolved=false——扫描器不标 outcomeWrittenAt，下轮重试；
+  // 静默吞错会把瞬时故障固化成永久缺失（诚实闭环纪律）。
+  try {
+    await repository.updateWorkspaceRecord(principal, companyId, 'PROSPECT_POOL', trigger.frontierKey, {
       ...(hit.data as Record<string, unknown>),
       items: nextItems,
-    })
-    .catch(() => undefined);
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** 扫描一个企业的调查记录，宣告所有未送达的终态调查。 */
@@ -99,8 +104,24 @@ async function scanCompanyInvestigations(
   for (const row of rows) {
     const data = row.data as unknown as InvestigationData & { announcedAt?: string };
     if (!['COMPLETED', 'EXHAUSTED', 'FAILED'].includes(data.status)) continue;
-    await writeBackProspectOutcome(repository, principal, companyId, data).catch(() => undefined);
-    if (data.announcedAt) continue;
+    // 补丁累积单次写入：outcomeWrittenAt 闸保证回写只执行一轮——
+    // 否则每条自动触发调查终态后每分钟白读一次池记录（年积千条级浪费）。
+    const patch: Record<string, unknown> = {};
+    if (!data.outcomeWrittenAt) {
+      const resolved = await writeBackProspectOutcome(repository, principal, companyId, data).catch(() => false);
+      if (resolved) patch['outcomeWrittenAt'] = new Date().toISOString();
+    }
+    if (data.announcedAt) {
+      if (Object.keys(patch).length) {
+        await repository
+          .updateWorkspaceRecord(principal, companyId, INVESTIGATION_KIND, row.recordKey, {
+            ...(data as unknown as Record<string, unknown>),
+            ...patch,
+          })
+          .catch(() => undefined);
+      }
+      continue;
+    }
     // 新鲜度闸门：终态超过 48h 的历史调查静默埋葬（标记不宣告）——
     // 上线首扫若补发全部存量会造成主对话噪音洪水；陈旧成果对用户已不是新闻。
     const FRESH_WINDOW_MS = 48 * 60 * 60 * 1000;
@@ -112,6 +133,7 @@ async function scanCompanyInvestigations(
       await repository
         .updateWorkspaceRecord(principal, companyId, INVESTIGATION_KIND, row.recordKey, {
           ...(data as unknown as Record<string, unknown>),
+          ...patch,
           announcedAt: new Date().toISOString(),
         })
         .catch(() => undefined);
@@ -129,6 +151,7 @@ async function scanCompanyInvestigations(
     await repository
       .updateWorkspaceRecord(principal, companyId, INVESTIGATION_KIND, row.recordKey, {
         ...(data as unknown as Record<string, unknown>),
+        ...patch,
         announcedAt: nowIso,
       })
       .catch(() => undefined);
