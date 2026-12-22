@@ -965,22 +965,11 @@
   overflow-x: auto;
 }
 .stream-column .rg-table {
-  width: 100%;
-  min-width: 0;
+  /* 与 registry 基座同一纪律：内容定宽、超出由 .rg-table-wrap 横滚——
+     曾用 table-layout:fixed 均分容器宽，28 列被压碎成不可读窄条。 */
+  width: max-content;
+  min-width: 100%;
   max-width: none;
-  table-layout: fixed;
-}
-.stream-column .rg-table th.rg-col-index {
-  width: 52px;
-}
-.stream-column .rg-table th.rg-col-status {
-  width: 118px;
-}
-.stream-column .rg-table th.rg-col-date {
-  width: 118px;
-}
-.stream-column .rg-table th.rg-cell-lead {
-  width: 24%;
 }
 .stream-column .rg-table td {
   overflow-wrap: break-word;

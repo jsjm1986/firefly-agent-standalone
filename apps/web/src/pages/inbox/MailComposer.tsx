@@ -623,7 +623,9 @@ export function MailComposer({
             placeholder="输入中文回复要点，按 Ctrl 或 ⌘ + Enter 转为外语草稿"
           />
           <div className="mc-zh-actions">
-            <span className="mc-zh-hint">自动结合企业已核准事实、红线口径与历史往来生成双语邮件</span>
+            <span className="mc-zh-hint">
+              {composing ? 'AI 撰写中，通常 10-30 秒，请稍候…' : '自动结合企业已核准事实、红线口径与历史往来生成双语邮件'}
+            </span>
             <Button
               type="primary"
               size="small"

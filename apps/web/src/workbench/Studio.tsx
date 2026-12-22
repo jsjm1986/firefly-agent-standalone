@@ -239,7 +239,7 @@ export function Studio({ buyer, close, initialTab }: { buyer: Buyer; close: () =
                 )}
                 {source.evidence?.map((e, i) => (
                   <div key={i} className="p-3">
-                    <WebLink url={e.sourceUrl} title={e.sourceTitle} /> {e.publishedAt} {e.claim}
+                    <WebLink url={e.sourceUrl} title={e.sourceTitle} /> {e.publishedAt ? e.publishedAt.slice(0, 10) : ''} {e.claim}
                     {e.sourceExcerpt && e.sourceExcerpt !== e.claim && <small className="block">原文摘录 · {e.sourceExcerpt}</small>}
                     {e.sourceExcerpt && (
                       <details>
