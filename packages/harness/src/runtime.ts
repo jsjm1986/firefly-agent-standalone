@@ -862,6 +862,9 @@ export class AgentRuntime<C = unknown> {
         runId,
         step: steps,
         content: response.content,
+        // DeepSeek 思考模式契约：reasoning_content 必须随事件持久化并在后续请求逐字回传，
+        // 否则携带 tools 的调用被供应商 400 拒绝（含未调工具的终稿回合）。
+        reasoningContent: response.reasoningContent ?? null,
         inputWatermark,
         toolCalls: response.toolCalls.map((call) => ({ id: call.id, name: call.name, args: call.args })),
       });
@@ -1441,9 +1444,12 @@ export function reconstructMessages(events: ThreadEvent[]): ChatMessage[] {
               .filter((c): c is { id: string; name: string; args: unknown } => typeof c === 'object' && c !== null)
               .map((c) => ({ id: String(c.id), name: String(c.name), args: c.args }))
           : [];
+        const reasoningRaw = event.payload['reasoningContent'];
         messages.push({
           role: 'assistant',
           content: typeof content === 'string' ? content : null,
+          // 思考模式链式推理逐字恢复——缺失（历史事件）则省略，wire 层自然不回传。
+          ...(typeof reasoningRaw === 'string' && reasoningRaw.length > 0 ? { reasoningContent: reasoningRaw } : {}),
           ...(toolCalls.length > 0 ? { toolCalls } : {}),
         });
         for (const call of toolCalls) {

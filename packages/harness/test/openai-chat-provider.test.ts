@@ -336,3 +336,92 @@ describe('FallbackChatProvider · OpenAI 无 tokens 自动切换 DeepSeek', () =
     expect(fallbackChat).not.toHaveBeenCalled();
   });
 });
+
+describe('reasoning_content 思考模式回路契约', () => {
+  /**
+   * 事故背景：DeepSeek 思考模式官方契约——请求携带 tools 时，所有历史 assistant 轮的
+   * reasoning_content 必须完整回传（含未调工具的终稿回合），缺失即 HTTP 400
+   * 「The reasoning_content in the thinking mode must be passed back to the API」。
+   * harness 恒携带工具，故 reasoning_content 必须全链逐字回路。2026-12 终验实捕：
+   * investigate_register_candidate 因客户端从未回传而被供应商拒绝。此锁钉死三不变量。
+   */
+
+  it('响应中的 reasoning_content 逐字捕获进 ChatResponse', async () => {
+    const reasoning = '先核对电压等级：110kV 与 500kV 属于不同串型……因此应该调查 EVN 体系。';
+    const fetchImpl = mockFetch(200, {
+      choices: [{ message: { content: '终稿', reasoning_content: reasoning, tool_calls: [] } }],
+    });
+    const provider = new OpenAiCompatibleChatProvider({
+      baseUrl: 'https://api.deepseek.com/v1',
+      apiKey: 'sk-x',
+      model: 'deepseek-flash',
+      fetchImpl,
+    });
+    const response = await provider.chat({ messages: [{ role: 'user', content: 'hi' }], tools: [] });
+    expect(response.reasoningContent).toBe(reasoning);
+  });
+
+  it('assistant 消息携带 reasoningContent 时 wire 逐字回传 reasoning_content', async () => {
+    let capturedBody = '';
+    const fetchImpl = (async (_url: unknown, init?: RequestInit) => {
+      capturedBody = String(init?.body ?? '');
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'ok', tool_calls: [] } }] }), { status: 200 });
+    }) as typeof fetch;
+    const provider = new OpenAiCompatibleChatProvider({
+      baseUrl: 'https://api.deepseek.com/v1',
+      apiKey: 'sk-x',
+      model: 'deepseek-flash',
+      fetchImpl,
+    });
+    const reasoning = '逐字推理原文——不可改写、不可省略。';
+    await provider.chat({
+      messages: [
+        { role: 'user', content: '第一轮' },
+        { role: 'assistant', content: '第一轮答复', reasoningContent: reasoning },
+        { role: 'user', content: '第二轮' },
+      ],
+      tools: [{ name: 't', description: 'd', parameters: { type: 'object', properties: {} } }],
+    });
+    const wire = JSON.parse(capturedBody) as { messages: Array<Record<string, unknown>> };
+    const assistantWire = wire.messages.find((m) => m['role'] === 'assistant');
+    expect(assistantWire?.['reasoning_content']).toBe(reasoning);
+  });
+
+  it('无 reasoningContent 的历史消息 wire 不携带该键（兼容思考模式之前的事件）', async () => {
+    let capturedBody = '';
+    const fetchImpl = (async (_url: unknown, init?: RequestInit) => {
+      capturedBody = String(init?.body ?? '');
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'ok', tool_calls: [] } }] }), { status: 200 });
+    }) as typeof fetch;
+    const provider = new OpenAiCompatibleChatProvider({
+      baseUrl: 'https://api.deepseek.com/v1',
+      apiKey: 'sk-x',
+      model: 'deepseek-flash',
+      fetchImpl,
+    });
+    await provider.chat({
+      messages: [
+        { role: 'user', content: '第一轮' },
+        { role: 'assistant', content: '旧事件无推理' },
+        { role: 'user', content: '第二轮' },
+      ],
+      tools: [],
+    });
+    const wire = JSON.parse(capturedBody) as { messages: Array<Record<string, unknown>> };
+    const assistantWire = wire.messages.find((m) => m['role'] === 'assistant');
+    expect(assistantWire).toBeDefined();
+    expect('reasoning_content' in (assistantWire ?? {})).toBe(false);
+  });
+
+  it('非思考模式响应无 reasoning_content 时 ChatResponse.reasoningContent 为 null', async () => {
+    const fetchImpl = mockFetch(200, { choices: [{ message: { content: 'plain', tool_calls: [] } }] });
+    const provider = new OpenAiCompatibleChatProvider({
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: 'sk-x',
+      model: 'gpt-test',
+      fetchImpl,
+    });
+    const response = await provider.chat({ messages: [{ role: 'user', content: 'hi' }], tools: [] });
+    expect(response.reasoningContent).toBeNull();
+  });
+});

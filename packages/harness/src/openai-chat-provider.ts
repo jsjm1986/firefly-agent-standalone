@@ -127,6 +127,11 @@ function toWireMessage(message: ChatMessage): Record<string, unknown> {
       return { role: message.role, content: message.content };
     case 'assistant': {
       const wire: Record<string, unknown> = { role: 'assistant', content: message.content ?? '' };
+      // DeepSeek 思考模式契约：携带 tools 的请求必须回传全部历史 assistant 轮的
+      // reasoning_content（含未调工具的回合），缺失即 HTTP 400。逐字回传不改写。
+      if (typeof message.reasoningContent === 'string' && message.reasoningContent.length > 0) {
+        wire['reasoning_content'] = message.reasoningContent;
+      }
       if (message.toolCalls && message.toolCalls.length > 0) {
         wire['tool_calls'] = message.toolCalls.map((call) => ({
           id: call.id,
@@ -161,6 +166,7 @@ function parseCompletion(providerLabel: string, parsed: unknown): ChatResponse {
       message?: {
         content?: string | null;
         tool_calls?: WireToolCall[];
+        reasoning_content?: string | null;
       };
     }>;
   };
@@ -183,6 +189,8 @@ function parseCompletion(providerLabel: string, parsed: unknown): ChatResponse {
   return {
     content: typeof message.content === 'string' && message.content.length > 0 ? message.content : null,
     toolCalls,
+    reasoningContent:
+      typeof message.reasoning_content === 'string' && message.reasoning_content.length > 0 ? message.reasoning_content : null,
   };
 }
 

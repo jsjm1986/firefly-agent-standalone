@@ -137,3 +137,44 @@ describe('truncateAtTurnBoundary', () => {
     expect(truncateAtTurnBoundary(messages, 2)).toHaveLength(4);
   });
 });
+
+describe('reasoning_content 事件回路重建', () => {
+  /**
+   * DeepSeek 思考模式契约的持久化层不变量：agent_message 事件携带的 reasoningContent
+   * 必须在重建时逐字恢复到 assistant 消息——事件溯源断链即供应商 400。
+   * 历史事件（修复前写入、无该字段）必须安全降级为省略，不可炸重建。
+   */
+
+  it('agent_message 的 reasoningContent 逐字恢复到 assistant 消息', () => {
+    seq = 0;
+    const reasoning = '思考链逐字原文：先核电压等级，再定调查切片……';
+    const events = [
+      ev('user_message', { content: '找买方' }),
+      ev('agent_message', {
+        content: '调用工具',
+        inputWatermark: 1,
+        reasoningContent: reasoning,
+        toolCalls: [{ id: 'c1', name: 't', args: {} }],
+      }),
+      ev('tool_result', { toolCallId: 'c1', content: '{"ok":true}' }),
+      ev('agent_message', { content: '终稿', inputWatermark: 3, reasoningContent: '终稿轮推理', toolCalls: [] }),
+    ];
+    const messages = reconstructMessages(events);
+    const first = messages[1];
+    const last = messages.at(-1);
+    expect(first?.role === 'assistant' && first.reasoningContent).toBe(reasoning);
+    expect(last?.role === 'assistant' && last.reasoningContent).toBe('终稿轮推理');
+  });
+
+  it('历史事件无 reasoningContent 字段：重建安全省略不炸', () => {
+    seq = 0;
+    const events = [
+      ev('user_message', { content: '你好' }),
+      ev('agent_message', { content: '旧世界应答', inputWatermark: 1, toolCalls: [] }),
+    ];
+    const messages = reconstructMessages(events);
+    const assistant = messages.at(-1);
+    expect(assistant?.role === 'assistant').toBe(true);
+    expect(assistant?.role === 'assistant' && assistant.reasoningContent).toBeUndefined();
+  });
+});

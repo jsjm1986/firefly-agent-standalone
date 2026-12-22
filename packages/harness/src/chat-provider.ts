@@ -10,7 +10,18 @@ import type { Thread, ToolCallRequest } from './types.js';
 export type ChatMessage =
   | { role: 'system'; content: string }
   | { role: 'user'; content: string }
-  | { role: 'assistant'; content: string | null; toolCalls?: ToolCallRequest[] }
+  | {
+      role: 'assistant';
+      content: string | null;
+      toolCalls?: ToolCallRequest[];
+      /**
+       * 思考模式链式推理原文（DeepSeek reasoning_content）。
+       * 契约：请求携带 tools 时，所有历史 assistant 轮的 reasoning_content 必须
+       * 完整回传 API（含未调工具的回合），否则供应商 400 拒绝。因此它随事件持久化，
+       * 重建时逐字恢复——不可省略、不可改写。
+       */
+      reasoningContent?: string | null;
+    }
   | { role: 'tool'; toolCallId: string; content: string };
 
 /** 传给模型的工具描述（parameters 为 JSON Schema，由 zod 转换）。 */
@@ -50,6 +61,8 @@ export type ChatResponse = {
   content: string | null;
   /** 本轮工具调用（空数组 = 终稿）。 */
   toolCalls: ToolCallRequest[];
+  /** 思考模式链式推理原文（供应商返回即逐字保留；非思考模式为 null）。 */
+  reasoningContent?: string | null;
 };
 
 export interface ChatProvider {
