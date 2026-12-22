@@ -136,7 +136,12 @@ export function Buyers({ crm }: { crm: boolean }) {
           .join(' ')
           .toLowerCase()
           .includes(search.trim().toLowerCase())
-      : filter.every((v, i) => !v || row.values[i]?.includes(v)),
+      : filter.every((v, i) => !v || row.values[i]?.includes(v)) &&
+        (!search.trim() ||
+          [row.c.legalName, row.c.domain, row.c.countryCode, country(row.c.countryCode)]
+            .join(' ')
+            .toLowerCase()
+            .includes(search.trim().toLowerCase())),
   );
   const canSelect = (c: Buyer) =>
     write &&
@@ -398,23 +403,23 @@ export function Buyers({ crm }: { crm: boolean }) {
                   {crm ? '批量个性化触达' : '批量存入客户池 CRM'} ({picked.length})
                 </button>
               )}
-              {crm ? (
-                <input
-                  aria-label="搜索客户"
-                  className="input-box max-w-[210px]"
-                  placeholder="搜索客户名或国家…"
-                  value={search}
-                  onChange={(e) => {
-                    query(e.target.value);
-                    setSelected([]);
-                  }}
-                />
-              ) : (
+              <input
+                aria-label={crm ? '搜索客户' : '搜索买方'}
+                className="input-box max-w-[210px]"
+                placeholder={crm ? '搜索客户名或国家…' : '搜索买方名、域名或国家…'}
+                value={search}
+                onChange={(e) => {
+                  query(e.target.value);
+                  setSelected([]);
+                }}
+              />
+              {!crm && (
                 <button
                   className="btn-outline"
                   onClick={() => {
                     choose([]);
                     ask('');
+                    query('');
                     setSelected([]);
                   }}
                 >

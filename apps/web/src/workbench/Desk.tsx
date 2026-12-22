@@ -393,11 +393,25 @@ function Profile() {
           ))}
           {!icp.length && '请先补充典型案例和产品用途。'}
         </div>
-        {specs.map((s) => (
-          <p key={s.productKey}>
-            <b>{s.productName}</b> · {s.buyerIcp.applications.join('、')} {s.buyerIcp.buyingSignals.join('、')}
-          </p>
-        ))}
+        {specs.map((s) => {
+          // 呈现归一化：同句去重（拼接重复事故根治）+ 空壳产品不出现在 ICP 区（无画像即无 ICP，语义正确）
+          const seen = new Set<string>();
+          const unique = [...s.buyerIcp.applications, ...s.buyerIcp.buyingSignals]
+            .map((t) => t.trim().replace(/^[、，,；;。.\s]+|[、，,；;。.\s]+$/g, ''))
+            .filter((t) => {
+              if (!t) return false;
+              const key = t.replace(/[\s、。，,；;]/g, '');
+              if (seen.has(key)) return false;
+              seen.add(key);
+              return true;
+            });
+          if (!unique.length) return null;
+          return (
+            <p key={s.productKey}>
+              <b>{s.productName}</b> · {unique.join('；')}
+            </p>
+          );
+        })}
         <button className="btn-outline" onClick={() => go('/discovery')}>
           精准获客 <ArrowRight size={14} />
         </button>
