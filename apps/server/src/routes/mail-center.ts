@@ -141,6 +141,29 @@ const LANGUAGE_LABELS: Record<string, string> = {
   Indonesian: '印尼语',
 };
 
+/* 语言 token 归一：客户端选择器值是母语名（Tiếng Việt/Español…），草稿库与检测器
+ * 约定英文名（Vietnamese/Spanish…）。服务端边界统一转英文正统——否则同一会话
+ * 前后草稿 token 分裂，reusableReply 等值匹配失效、按语言聚合统计失真。
+ * 未知 token 原样透传（自定义语言实验不阻塞）。 */
+const CANONICAL_LANG: Record<string, string> = {
+  Español: 'Spanish',
+  Deutsch: 'German',
+  Português: 'Portuguese',
+  Français: 'French',
+  العربية: 'Arabic',
+  日本語: 'Japanese',
+  Русский: 'Russian',
+  한국어: 'Korean',
+  Italiano: 'Italian',
+  'Tiếng Việt': 'Vietnamese',
+  'Bahasa Indonesia': 'Indonesian',
+};
+
+function canonicalMailLanguage(token: string | undefined): string | undefined {
+  if (!token) return token;
+  return CANONICAL_LANG[token] ?? token;
+}
+
 function hasChinese(text: string): boolean {
   return /[\u4e00-\u9fff]/.test(text);
 }
@@ -546,7 +569,7 @@ export async function registerMailCenterRoutes(app: FastifyInstance, context: Ma
         subject: rawSubject,
         localizedText: rawBody,
         chineseText,
-        targetLanguage: body.targetLanguage || inferOutreachLanguage(customer.countryCode || 'US'),
+        targetLanguage: canonicalMailLanguage(body.targetLanguage) || inferOutreachLanguage(customer.countryCode || 'US'),
         rationale: ['已将当前外语正文精准回译为中文，请发前逐项核对'],
         warnings: [],
         aiPowered: isRealChatProvider(chatProvider),
@@ -567,7 +590,10 @@ export async function registerMailCenterRoutes(app: FastifyInstance, context: Ma
     const latestInbound = [...messages].reverse().find((m) => m.direction === 'INBOUND');
     const detectedLanguage = latestInbound ? detectLetterLanguage(latestInbound.originalText ?? '') : null;
     const targetLanguage =
-      body.targetLanguage || aiCtx?.overrideLanguage || detectedLanguage || inferOutreachLanguage(customer.countryCode || 'US');
+      canonicalMailLanguage(body.targetLanguage) ||
+      aiCtx?.overrideLanguage ||
+      detectedLanguage ||
+      inferOutreachLanguage(customer.countryCode || 'US');
     const langZh = LANGUAGE_LABELS[targetLanguage] ?? targetLanguage;
     const linked = linkedProducts(customer);
     if (body.productName && linked.length && !linked.includes(normalizedFactText(body.productName)))
@@ -778,7 +804,7 @@ export async function registerMailCenterRoutes(app: FastifyInstance, context: Ma
       throw notFound('当前客户的邮件草稿');
     if (original && !['DRAFT', 'REVIEWED', 'COPIED'].includes(original.status))
       throw new AppError(409, 'DRAFT_CHANGED', '该草稿已处理，请刷新后检查。');
-    const targetLanguage = body.targetLanguage || inferOutreachLanguage(customer.countryCode || 'US');
+    const targetLanguage = canonicalMailLanguage(body.targetLanguage) || inferOutreachLanguage(customer.countryCode || 'US');
     const conversation = await repository.ensureConversation(request.user, companyId, customer.id);
     const priorMsgs = await repository.listConversationMessages(request.user, conversation.id);
     if (

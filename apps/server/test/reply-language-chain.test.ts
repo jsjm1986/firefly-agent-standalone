@@ -39,6 +39,15 @@ describe('回复语言链接线守卫', () => {
     expect(src).toMatch(/overrideLanguage\s*\|\|\s*detectedLanguage\s*\|\|\s*inferOutreachLanguage/);
   });
 
+  it('mail-center 服务端边界 token 归一（防母语/英文 token 分裂）', () => {
+    // 客户端选择器值是母语名，落库必须归一为英文正统——否则同会话前后草稿
+    // token 分裂（生产实证：首触 Vietnamese vs 回复 Tiếng Việt 混存），
+    // reusableReply 等值匹配失效。
+    const src = readFileSync(join(__dirname, '../src/routes/mail-center.ts'), 'utf8');
+    expect(src).toContain('canonicalMailLanguage');
+    expect(src).toMatch(/canonicalMailLanguage\(body\.targetLanguage\)/);
+  });
+
   it('端到端语义：越南语来信检测命中（PTC1 真实样本特征）', () => {
     const letter =
       'Kính gửi Quý Công ty, chúng tôi đã nhận được thư của Quý Công ty. ' +
