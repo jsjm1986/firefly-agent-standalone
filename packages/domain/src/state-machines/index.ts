@@ -85,6 +85,9 @@ export function inferOutreachLanguage(countryCode: string): string {
     SN: 'French',
     CI: 'French',
     MA: 'French',
+    // 越南/印尼/泰国等本土语言市场：首触用本地语是打开率基本盘——
+    // 买家母语阅读成本远低于英语，冷开发信用英语等于自我过滤。
+    VN: 'Vietnamese',
   };
   return map[countryCode.toUpperCase()] ?? 'English';
 }
@@ -99,6 +102,7 @@ export function inferReplyLanguage(countryCode: string): string {
   if (['BR', 'PT'].includes(countryCode)) return 'Portuguese';
   if (['SA', 'AE', 'QA', 'EG'].includes(countryCode)) return 'Arabic';
   if (countryCode === 'FR') return 'French';
+  if (countryCode === 'VN') return 'Vietnamese';
   return 'English';
 }
 

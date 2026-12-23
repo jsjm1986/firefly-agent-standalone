@@ -60,3 +60,46 @@ describe('买家来信语言检测', () => {
     expect([null, 'English', 'Chinese']).toContain(result);
   });
 });
+
+/* 越南语检测锁（2026-12-23 生产缺陷根治）：检测器原本零越南语指纹，
+ * 越南语买家来信检测落空→国码兜底 English→越南客户收到英语回复。
+ * 样本取自 PTC1 真实导入来信（去标识化保留语言特征）。 */
+describe('detectLetterLanguage 越南语', () => {
+  it('越南语商务来信正检测（真实样本特征）', () => {
+    const vn =
+      'Kính gửi Quý Công ty, chúng tôi đã nhận được thư của Quý Công ty. ' +
+      'Đợt mua sắm cách điện đường dây tiếp theo dự kiến trong tháng 3/2027. ' +
+      'Đề nghị Quý Công ty gửi hồ sơ năng lực nhà cung cấp và báo cáo thử nghiệm kiểu loại ' +
+      'theo IEC 60383 cho các mã U120B và U160B để chúng tôi xem xét đưa vào danh sách.';
+    expect(detectLetterLanguage(vn)).toBe('Vietnamese');
+  });
+
+  it('短越南语追信正检测（密度足够即判决）', () => {
+    const vn = 'Bổ sung: đề nghị Quý Công ty cho biết thời hạn hiệu lực báo giá và số lượng đặt hàng tối thiểu cho các mã trên.';
+    expect(detectLetterLanguage(vn)).toBe('Vietnamese');
+  });
+
+  it('法语不误判为越南语（ê/ô/â 共享但无声调叠置）', () => {
+    const fr =
+      'Madame, Monsieur, nous vous remercions de votre message. ' +
+      "Notre prochaine campagne d'achat est prévue pour le premier trimestre. " +
+      'Veuillez nous faire parvenir votre dossier de qualification fournisseur.';
+    expect(detectLetterLanguage(fr)).not.toBe('Vietnamese');
+  });
+
+  it('葡萄牙语不误判为越南语（ã/õ 干扰隔离）', () => {
+    const pt =
+      'Prezados senhores, agradecemos a sua mensagem. ' +
+      'A nossa próxima aquisição está prevista para o primeiro trimestre de 2027. ' +
+      'Solicitamos o envio do dossiê de qualificação de fornecedores e relatórios de ensaios.';
+    expect(detectLetterLanguage(pt)).not.toBe('Vietnamese');
+  });
+
+  it('英语不误判为越南语', () => {
+    const en =
+      'Dear Sirs, thank you for your message. Our next procurement of line insulators ' +
+      'is planned for the first quarter of 2027. Please send your supplier qualification ' +
+      'dossier and type test reports according to IEC 60383.';
+    expect(detectLetterLanguage(en)).toBe('English');
+  });
+});

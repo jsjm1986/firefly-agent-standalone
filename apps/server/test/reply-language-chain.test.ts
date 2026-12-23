@@ -30,4 +30,26 @@ describe('回复语言链接线守卫', () => {
       'Estimado señor, estamos interesados en sus termistores PTC para nuestra línea de producción. Por favor envíenos su mejor precio y cotización. Gracias.';
     expect(detectLetterLanguage(letter)).toBe('Spanish');
   });
+
+  it('mail-center 作曲车道同纪律接线（越南语来信回英语缺陷原位）', () => {
+    // 缺陷史：GUI 作曲器预填 VN→English 静态映射并冒充显式选择上报，
+    // 服务端信任后跳过一切推断；检测层缺失+越南语零指纹双重放大。
+    const src = readFileSync(join(__dirname, '../src/routes/mail-center.ts'), 'utf8');
+    expect(src).toContain('detectLetterLanguage');
+    expect(src).toMatch(/overrideLanguage\s*\|\|\s*detectedLanguage\s*\|\|\s*inferOutreachLanguage/);
+  });
+
+  it('端到端语义：越南语来信检测命中（PTC1 真实样本特征）', () => {
+    const letter =
+      'Kính gửi Quý Công ty, chúng tôi đã nhận được thư của Quý Công ty. ' +
+      'Đợt mua sắm cách điện đường dây tiếp theo dự kiến trong tháng 3/2027. ' +
+      'Đề nghị Quý Công ty gửi hồ sơ năng lực nhà cung cấp và báo cáo thử nghiệm kiểu loại.';
+    expect(detectLetterLanguage(letter)).toBe('Vietnamese');
+  });
+
+  it('客户端作曲器不拿预填冒充显式选择（dirty-tracking 契约）', () => {
+    const src = readFileSync(join(__dirname, '../../web/src/pages/inbox/MailComposer.tsx'), 'utf8');
+    expect(src).toContain('langTouched');
+    expect(src).toMatch(/langTouched \? \{ targetLanguage \} : \{\}/);
+  });
 });

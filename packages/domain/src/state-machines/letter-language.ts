@@ -23,7 +23,8 @@ export type LetterLanguage =
   | 'Arabic'
   | 'Chinese'
   | 'Japanese'
-  | 'Korean';
+  | 'Korean'
+  | 'Vietnamese';
 
 /** 拉丁语系停用词指纹：每语言取在该语言高频、在他语言低频的区分性词。 */
 const LATIN_STOPWORDS: Record<string, string[]> = {
@@ -200,6 +201,15 @@ export function detectLetterLanguage(text: string): LetterLanguage | null {
     if (kana / total > 0.3) return 'Japanese';
     if (hangul / total > 0.5) return 'Korean';
     if (cjk / total > 0.5) return 'Chinese';
+  }
+
+  // 越南语：双重标记预组元音+特有字母密度判决（拉丁脚本段内、停用词指纹之前）。
+  // đ/ă/ơ/ư 与「抑扬/尖角/钩/ tilde/下点」声调叠置元音（ấ/ầ/ế/ố/ộ/ứ…）在西/葡/法/德
+  // 商务文本中零分布——这些字符是越语文字系统的独有发明，密度即铁证，无需停用词。
+  // 真实越语商务来信密度典型 4-12%；阈值 2%+绝对数 4 防偶遇噪声（如名录引用）。*/
+  {
+    const vnDistinctive = countScript(letters, /[đĐăĂơƠưƯấẤầẦẩẨẫẪậẬắẮằẰẳẲẵẴặẶếẾềỀểỂễỄệỆốỐồỒổỔỗỖộỘớỚờỜởỞỡỠợỢứỨừỪửỬữỮựỰ]/g);
+    if (vnDistinctive >= 4 && vnDistinctive / letters.length > 0.02) return 'Vietnamese';
   }
 
   // 拉丁语系：停用词计数 fingerprint。特色字符（ñ/ã/ç/ß/ accented capitals 习惯）先加权。

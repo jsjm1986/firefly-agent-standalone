@@ -188,12 +188,31 @@ const COUNTRY_DEFAULT_LANG: Record<string, string> = {
   KR: '한국어',
   RU: 'Русский',
   IT: 'Italiano',
-  VN: 'English',
+  VN: 'Tiếng Việt',
   ID: 'English',
 };
 
 export function defaultMailLanguageForCountry(countryCode: string): string {
   return COUNTRY_DEFAULT_LANG[(countryCode || '').toUpperCase()] ?? 'English';
+}
+
+/* 服务端语言 token（草稿库/检测器约定为英文名，如 'Vietnamese'）→ 选择器值
+ * （母语名，如 'Tiếng Việt'）。两轨并存是历史生态，同步时归一防选择器失配。 */
+const SERVER_LANG_TO_SELECT: Record<string, string> = {
+  Spanish: 'Español',
+  German: 'Deutsch',
+  Portuguese: 'Português',
+  French: 'Français',
+  Arabic: 'العربية',
+  Japanese: '日本語',
+  Russian: 'Русский',
+  Korean: '한국어',
+  Italian: 'Italiano',
+  Vietnamese: 'Tiếng Việt',
+};
+
+export function toSelectLanguage(serverLanguage: string): string {
+  return SERVER_LANG_TO_SELECT[serverLanguage] ?? serverLanguage;
 }
 
 /* ---------- 双语邮件主题/正文解析 ---------- */

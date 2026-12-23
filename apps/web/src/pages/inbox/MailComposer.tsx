@@ -25,6 +25,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { InboxCustomer } from '../../api/inbox';
 import {
+  toSelectLanguage,
   aiComposeMail,
   defaultMailLanguageForCountry,
   MAIL_LANGUAGES,
@@ -110,6 +111,11 @@ export function MailComposer({
   useEffect(() => setFrom(''), [companyId, customer.id]);
   const [channelId, setChannelId] = useState<string>('');
   const [targetLanguage, setTargetLanguage] = useState<string>(() => defaultMailLanguageForCountry(customer.countryCode));
+  /* 语种契约：预填值只是展示兜底，绝不冒充用户选择上报——否则服务端把国码兜底
+   * 当显式指定，买家来信检测层永远跑不到（越南语来信被回英语的生产缺陷根因）。
+   * 只有用户亲手改过选择器才上报 targetLanguage；未触碰时服务端按
+   * 「来信检测 > 国码映射」裁决，生成后 res.targetLanguage 回同步选择器。 */
+  const [langTouched, setLangTouched] = useState(false);
   const [localIntent, setLocalIntent] = useState('');
   const chineseIntent = inlineIntent ?? localIntent;
   const setChineseIntent = onInlineIntentChange ?? setLocalIntent;
@@ -204,14 +210,14 @@ export function MailComposer({
         customerId: customer.id,
         focus,
         mode: 'zh_to_foreign',
-        targetLanguage,
+        ...(langTouched ? { targetLanguage } : {}),
         chineseIntent: intentText,
         ...(subject.trim() ? { currentSubject: subject.trim() } : {}),
       });
       setSubject(res.subject);
       setLocalizedText(res.localizedText);
       setChineseText(res.chineseText);
-      setTargetLanguage(res.targetLanguage);
+      setTargetLanguage(toSelectLanguage(res.targetLanguage));
       setRationale(res.rationale);
       setWarnings(res.warnings);
       setTab('edit');
@@ -239,7 +245,7 @@ export function MailComposer({
         customerId: customer.id,
         focus,
         mode,
-        targetLanguage,
+        ...(langTouched ? { targetLanguage } : {}),
         ...(chineseIntent.trim() ? { chineseIntent: chineseIntent.trim() } : {}),
         ...(subject.trim() ? { currentSubject: subject.trim() } : {}),
         ...(localizedText.trim() ? { currentBody: localizedText.trim() } : {}),
@@ -248,7 +254,7 @@ export function MailComposer({
       setSubject(res.subject);
       setLocalizedText(res.localizedText);
       setChineseText(res.chineseText);
-      setTargetLanguage(res.targetLanguage);
+      setTargetLanguage(toSelectLanguage(res.targetLanguage));
       setRationale(res.rationale);
       setWarnings(res.warnings);
       setTab('edit');
@@ -271,7 +277,7 @@ export function MailComposer({
       const res = await aiComposeMail(companyId, {
         customerId: customer.id,
         mode: 'translate_to_zh',
-        targetLanguage,
+        ...(langTouched ? { targetLanguage } : {}),
         ...(subject.trim() ? { currentSubject: subject.trim() } : {}),
         currentBody: localizedText.trim(),
       });
@@ -463,7 +469,10 @@ export function MailComposer({
           <Select
             size="small"
             value={targetLanguage}
-            onChange={setTargetLanguage}
+            onChange={(v) => {
+              setLangTouched(true);
+              setTargetLanguage(v);
+            }}
             options={MAIL_LANGUAGES}
             style={{ width: 148 }}
             aria-label="目标语种"

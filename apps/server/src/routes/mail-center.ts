@@ -1,4 +1,4 @@
-import { promisesAttachment } from '@firefly/domain';
+import { detectLetterLanguage, promisesAttachment } from '@firefly/domain';
 import { loadLibraryAttachments } from '../mail/attachments.js';
 /**
  * 邮件中心（Mail Center）系统性 B2B 外贸邮件收发、翻译、AI 辅助写作与附件直发 API。
@@ -560,7 +560,14 @@ export async function registerMailCenterRoutes(app: FastifyInstance, context: Ma
     ]);
 
     const messages = conversation ? (await repository.listConversationMessages(request.user, conversation.id)).slice(-20) : [];
-    const targetLanguage = body.targetLanguage || aiCtx?.overrideLanguage || inferOutreachLanguage(customer.countryCode || 'US');
+    // 语言链三级裁决（与 workflow 回复链 definitions.ts 同一纪律）：
+    // 显式入参/人工设置 > 买家实际来信检测 > 国码映射——买家用什么语言写，
+    // 就用什么语言回；国码只是零往来时的兜底。缺了检测层，越南语来信会
+    // 被回成英语（生产实证缺陷，2026-12-23 遍历逮获）。
+    const latestInbound = [...messages].reverse().find((m) => m.direction === 'INBOUND');
+    const detectedLanguage = latestInbound ? detectLetterLanguage(latestInbound.originalText ?? '') : null;
+    const targetLanguage =
+      body.targetLanguage || aiCtx?.overrideLanguage || detectedLanguage || inferOutreachLanguage(customer.countryCode || 'US');
     const langZh = LANGUAGE_LABELS[targetLanguage] ?? targetLanguage;
     const linked = linkedProducts(customer);
     if (body.productName && linked.length && !linked.includes(normalizedFactText(body.productName)))
