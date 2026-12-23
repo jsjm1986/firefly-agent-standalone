@@ -146,6 +146,70 @@ describe('贸易单证确定性 API', () => {
     await app.close();
   });
 
+  it('署名链：capture 烘焙外文注册名，读时投射覆盖既有版本快照', async () => {
+    /* 外贸单证 Seller 只认注册外文名（报关/收汇/信用证实务）——双链锁定：
+     * ① capture：新版本创建即按 foreignTradeName 优先烘焙；
+     * ② 读时投射：快照固化后更正注册名的，服务端出值以现值覆盖（更正链救济既有版本）。 */
+    const { app, repository } = await createDeterministicTestApp();
+    const user = await registerUser(app);
+    const { principal, company, customer, quote } = await createQuoteFixture(app, repository, user);
+
+    // —— 读时投射：创建时无 foreignTradeName（快照为中文名），更正后服务端出值覆盖 ——
+    const before = await app.inject({
+      method: 'GET',
+      url: `/api/v1/companies/${company.id}/quotations/${quote.id}`,
+      headers: auth(user.token),
+    });
+    expect(before.statusCode).toBe(200);
+    expect(before.json().version.seller.name).not.toBe('Fixture Export Co., Ltd.');
+    await repository.updateCompanyRegistry(principal, company.id, { foreignTradeName: 'Fixture Export Co., Ltd.' });
+    const after = await app.inject({
+      method: 'GET',
+      url: `/api/v1/companies/${company.id}/quotations/${quote.id}`,
+      headers: auth(user.token),
+    });
+    expect(after.json().version.seller.name).toBe('Fixture Export Co., Ltd.');
+    // PDF 渲染链同源：单证 preview 端点字节须含外文名（CJK 子集嵌入下按 ascii 部分可检）
+    const preview = await app.inject({
+      method: 'GET',
+      url: `/api/v1/companies/${company.id}/quotations/${quote.id}/documents/preview?type=QUOTATION`,
+      headers: auth(user.token),
+    });
+    expect(preview.statusCode).toBe(200);
+    // PDF 字节不可直检（内容流 Flate 压缩+字体编码）——渲染链投射正确性由
+    // withLiveSellerName 纯函数锁 + 端点 JSON 锁联合覆盖（同一 helper 机械接线）。
+
+    // —— capture：foreignTradeName 在册时创建的新版本直接烘焙外文名 ——
+    const input = tradeCore.demo();
+    input.customerId = customer.id;
+    const created = await app.inject({
+      method: 'POST',
+      url: `/api/v1/companies/${company.id}/quotations`,
+      headers: { ...auth(user.token), 'idempotency-key': randomUUID() },
+      payload: input,
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.json().version.seller.name).toBe('Fixture Export Co., Ltd.');
+    await app.close();
+  });
+
+  it('署名链：foreignTradeName 缺席时快照原名保留，绝不音译杜撰', async () => {
+    const { app, repository } = await createDeterministicTestApp();
+    const user = await registerUser(app);
+    const { company, quote } = await createQuoteFixture(app, repository, user);
+    const res = await app.inject({
+      method: 'GET',
+      url: `/api/v1/companies/${company.id}/quotations/${quote.id}`,
+      headers: auth(user.token),
+    });
+    expect(res.statusCode).toBe(200);
+    const name = res.json().version.seller.name as string;
+    // 快照capture为中文注册名或显示名——关键是绝非音译产物
+    expect(name).toBeTruthy();
+    expect(name).not.toMatch(/Shanzhuang|Danju|Fixture/);
+    await app.close();
+  });
+
   it('跨租户单证为 404，VIEWER 不能写单证', async () => {
     const { app, repository } = await createDeterministicTestApp();
     const user = await registerUser(app);

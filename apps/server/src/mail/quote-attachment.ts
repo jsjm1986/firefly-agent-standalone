@@ -8,6 +8,7 @@
  * - PDF 服务端实时渲染，附件字节不可能被客户端篡改。
  */
 import { renderTradeDocumentPdf } from '@firefly/domain';
+import { withLiveSellerName } from '../lib/seller-name.js';
 import type { Principal } from '@firefly/shared';
 import { notFound } from '@firefly/shared';
 import type { Repository } from '../db/types.js';
@@ -30,9 +31,12 @@ export async function resolveQuoteAttachment(
   quoteAttachment: DraftQuoteAttachment,
 ): Promise<ResolvedQuoteAttachment> {
   const versions = await repository.listQuoteVersions(principal.tenantId, companyId);
-  const version = versions.find((v) => v.id === quoteAttachment.quoteVersionId);
-  if (!version || (version.input as Record<string, unknown> | undefined)?.['customerId'] !== customerId)
+  const rawVersion = versions.find((v) => v.id === quoteAttachment.quoteVersionId);
+  if (!rawVersion || (rawVersion.input as Record<string, unknown> | undefined)?.['customerId'] !== customerId)
     throw notFound('当前客户的正式报价版本');
+  // 发送即正式单证——注册事实读时投射与单证路由同源（外文注册名现值优先）。
+  const company = await repository.getCompany(principal, companyId);
+  const version = withLiveSellerName(rawVersion, company);
   const terms = version.input as Record<string, unknown>;
   await assertQuoteSendable(repository, principal, companyId, terms);
   const existingDocs = await repository.listTradeDocuments(principal, companyId, version.id);

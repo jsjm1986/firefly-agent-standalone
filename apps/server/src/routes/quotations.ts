@@ -12,6 +12,7 @@ import { referenceRates } from '../workflows/reference-rates.js';
 import { tradeCore } from '@firefly/domain';
 import type { Principal, Repository } from '../db/types.js';
 import { authenticate, requireRole } from '../auth/index.js';
+import { withLiveSellerName } from '../lib/seller-name.js';
 
 export type QuotationRoutesContext = {
   repository: Repository;
@@ -201,16 +202,20 @@ export async function registerQuotationRoutes(app: FastifyInstance, context: Quo
     })),
   }));
 
-  app.get(`${base}/:id`, { preHandler: authenticate }, async (request) => ({
-    version: await safe(() =>
+  app.get(`${base}/:id`, { preHandler: authenticate }, async (request) => {
+    const cid = companyId(request.params);
+    const version = await safe(() =>
       service.getVersion(
         request.user,
-        companyId(request.params),
+        cid,
         z
           .string()
           .uuid()
           .parse((request.params as Record<string, unknown>)['id']),
       ),
-    ),
-  }));
+    );
+    // 注册事实读时投射：外文注册名现值覆盖快照署名——web 预览/详情与 PDF 链同一份真。
+    const company = await repository.getCompany(request.user, cid);
+    return { version: withLiveSellerName(version, company) };
+  });
 }

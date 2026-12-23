@@ -75,7 +75,10 @@ export interface Principal {
 
 /** 宿主注入的最小读取接口（身份、成员与客户归属）。 */
 export interface QuotationRepository {
-  getCompany(principal: Principal, companyId: string): Promise<{ id: string; name?: string; legalName?: string } | null>;
+  getCompany(
+    principal: Principal,
+    companyId: string,
+  ): Promise<{ id: string; name?: string; legalName?: string; foreignTradeName?: string | null } | null>;
   getCustomer(
     principal: Principal,
     customerId: string,
@@ -154,7 +157,9 @@ export function createQuotationService({ repository, quotes, clock = () => new D
       id: randomUUID(),
       now,
       today: now.slice(0, 10),
-      seller: { name: company.name || company.legalName },
+      // 署名优先级与拟稿签名链（threads.ts）同源：外文注册名是外贸单证的确定性事实源——
+      // 报关/收汇/信用证只认注册外文名；未注册保留中文原名（绝不音译杜撰）。
+      seller: { name: company.foreignTradeName || company.name || company.legalName },
       customer: { id: customer.id, name: customer.legalName || customer.name, country: customer.countryCode || '' },
     });
     return quotes.createImmutable({

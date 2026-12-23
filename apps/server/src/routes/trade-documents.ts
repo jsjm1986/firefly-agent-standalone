@@ -10,6 +10,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { AppError } from '@firefly/shared';
 import { renderTradeDocumentPdf } from '@firefly/domain';
+import { withLiveSellerName } from '../lib/seller-name.js';
 import type { QuoteVersion, Repository } from '../db/types.js';
 import { authenticate, requireRole } from '../auth/index.js';
 import { listTradeOrders, orderDocumentReferences } from './trade-orders.js';
@@ -110,12 +111,14 @@ async function requireQuote(
   if (!quote) throw quoteNotFound();
   // 历史手填演练报价可能未标记，导出时补齐展示标识，不改写不可变快照。
   const input = quote['input'] as Record<string, unknown> | undefined;
+  let projected = quote;
   if (typeof input?.['customerId'] === 'string' && !input['simulation']) {
     const customer = await repository.getCustomer(principal, input['customerId']);
     if (customer?.companyId === companyId && (customer.profile?.['sourceType'] === 'EXERCISE' || customer.domain?.endsWith('.invalid')))
-      return { ...quote, input: { ...input, simulation: true } };
+      projected = { ...quote, input: { ...input, simulation: true } };
   }
-  return quote;
+  // 注册事实读时投射：外文注册名在册即以现值覆盖快照署名（更正链生效到既有版本链）。
+  return withLiveSellerName(projected, company);
 }
 
 export async function registerTradeDocumentRoutes(app: FastifyInstance, context: TradeDocumentRoutesContext): Promise<void> {
