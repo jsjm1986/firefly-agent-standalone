@@ -2016,3 +2016,188 @@
   background: var(--canvas);
   color: var(--muted);
 }
+
+/* ========== 回复专注台（全幅展开） ==========
+ * 设计意图：写信/回信是信息密度最高的作业——要同时看买家来信原文、外语成稿、
+ * 中文对照、AI 提醒。58dvh 半高展开被迫滚动找信息，违背「摊开单证」的作业习惯。
+ * 展开即全幅覆盖工作台：左轨摊开回复上下文（最新来信全文+早前往来），
+ * 右区写作台舒展。同一 DOM 仅切类名，草稿内容零损耗。Esc 与收起同义。 */
+.mc-composer-dock.is-focus {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  max-height: none;
+  overflow: hidden;
+  background: var(--canvas);
+  border-top: 0;
+  display: flex;
+  flex-direction: column;
+}
+.mc-focus-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(290px, 350px) minmax(0, 1fr);
+}
+.mc-focus-body[hidden] {
+  display: none;
+}
+.mc-focus-context {
+  border-right: 1px solid var(--line);
+  background: var(--surface);
+  overflow-y: auto;
+  padding: 18px 18px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.mc-focus-context-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.mc-focus-context-head strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.mc-focus-context-sub {
+  font-size: 12px;
+  color: var(--muted);
+}
+.mc-focus-inbound {
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: var(--surface-raised);
+  padding: 10px 12px;
+}
+.mc-focus-inbound-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.mc-focus-inbound-head time {
+  font-size: 11px;
+  color: var(--muted);
+}
+.mc-focus-chip {
+  display: inline-block;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 2px;
+  white-space: nowrap;
+}
+.mc-focus-chip.is-in {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.mc-focus-chip.is-out {
+  background: var(--canvas);
+  color: var(--muted);
+  border: 1px solid var(--line-soft);
+}
+.mc-focus-inbound-text {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  max-height: 40dvh;
+  overflow-y: auto;
+}
+.mc-focus-zh {
+  margin-top: 8px;
+  border-top: 1px dashed var(--line-soft);
+  padding-top: 6px;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+.mc-focus-zh summary {
+  cursor: pointer;
+  color: var(--info);
+  font-size: 11.5px;
+}
+.mc-focus-zh p {
+  margin: 6px 0 0;
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+.mc-focus-empty {
+  font-size: 12px;
+  color: var(--muted);
+  margin: 0;
+}
+.mc-focus-earlier-head {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: 0.02em;
+  margin-bottom: 6px;
+}
+.mc-focus-earlier-row {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: 4px 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+.mc-focus-earlier-row time {
+  font-size: 11px;
+  color: var(--muted);
+}
+.mc-focus-earlier-row p {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-soft);
+  overflow-wrap: break-word;
+}
+.mc-focus-composer {
+  min-width: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+/* 专注台内作曲器舒展：双语正文栏加高，字号回到舒适阅读档 */
+.mc-focus-composer .mc-composer {
+  flex: 1;
+  min-height: 0;
+  max-width: 1180px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 14px 22px 18px;
+}
+.mc-focus-composer .mc-bilingual-editor-grid textarea {
+  min-height: 42dvh;
+  font-size: 13px;
+  line-height: 1.7;
+}
+.mc-focus-composer .mc-zh-compose textarea {
+  min-height: 20dvh;
+  font-size: 13px;
+  line-height: 1.7;
+}
+@media (max-width: 900px) {
+  .mc-focus-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, auto) minmax(0, 1fr);
+  }
+  .mc-focus-context {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+    max-height: 32dvh;
+    padding: 12px 14px;
+  }
+  .mc-focus-inbound-text {
+    max-height: 18dvh;
+  }
+}

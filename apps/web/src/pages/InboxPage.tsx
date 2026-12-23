@@ -64,6 +64,18 @@ import { MailCenterBar } from './inbox/MailCenterBar';
 import { NbaAdvisor, deriveNba, type NbaAction } from './inbox/NbaAdvisor';
 import { MailComposer } from './inbox/MailComposer';
 import { CONVERSATION_STATE_ZH, channelZh, customerDisplayName, mergeMessageSources } from './inbox/inbox-common';
+
+/** 专注台时间格式——本地时区，与会话时间线同一事实源（occurredAt 是 UTC ISO，
+ * 裸切字符串会差出整个时区；withYear 控制精度，早前往来省年份降噪）。 */
+function formatFocusTime(iso: string, withYear: boolean): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const hm = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  return withYear
+    ? `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${hm}`
+    : `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${hm}`;
+}
 import { PageShell } from './PageShell';
 
 type FolderKey = 'all' | 'inbox' | 'reply' | 'sent' | 'drafts' | 'closed';
@@ -235,6 +247,16 @@ export function InboxPage() {
 
   // 底部写信区折叠态 + 快捷直写中文输入 + 外部种子
   const [composerExpanded, setComposerExpanded] = useState(false);
+  /* 回复专注台：展开即全幅。Esc 退出——与收起按钮同一语义，键盘路径是
+   * 写信场景的高频逃生舱（手不离盘）。 */
+  useEffect(() => {
+    if (!composerExpanded) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setComposerExpanded(false);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [composerExpanded]);
   const [quickIntent, setQuickIntent] = useState('');
   const [reconciling, setReconciling] = useState(false);
   const [composerSeed, setComposerSeed] = useState<{
@@ -1103,31 +1125,83 @@ export function InboxPage() {
           </div>
 
           {data && canWrite ? (
-            <div className={`mc-composer-dock ${composerExpanded ? 'is-expanded' : 'is-collapsed'}`}>
+            <div className={`mc-composer-dock ${composerExpanded ? 'is-expanded is-focus' : 'is-collapsed'}`}>
               {/* 收起只切换可见性。同一客户的主题、正文和附件继续留在编辑器中。 */}
-              <div hidden={!composerExpanded}>
-                <MailComposer
-                  key={selected.id}
-                  inlineIntent={quickIntent}
-                  onInlineIntentChange={setQuickIntent}
-                  companyId={data.companyId}
-                  customer={selected}
-                  hasHistory={selectedMessages.length > 0}
-                  emailChannels={selectedEmailChannels}
-                  mailbox={mailStatus?.mailbox ?? null}
-                  attachableSources={mailStatus?.attachableSources ?? []}
-                  quotes={mailStatus?.quotes ?? []}
-                  scopedSettingsUrl={scopedSettingsUrl}
-                  blocked={Boolean(blocked)}
-                  isExercise={selectedIsExercise}
-                  externalSeed={composerSeed?.customerId === selected.id ? composerSeed : null}
-                  onCollapse={() => setComposerExpanded(false)}
-                  onRegisterEmail={() => {
-                    setChannelTargetId(selected.id);
-                    setChannelOpen(true);
-                  }}
-                  onSentOrSaved={() => refreshAll()}
-                />
+              <div hidden={!composerExpanded} className="mc-focus-body">
+                {composerExpanded ? (
+                  <aside className="mc-focus-context" aria-label="回复上下文">
+                    <div className="mc-focus-context-head">
+                      <strong>回复上下文</strong>
+                      <span className="mc-focus-context-sub">{customerDisplayName(selected)}</span>
+                    </div>
+                    {(() => {
+                      const latestInbound = [...selectedMessages].reverse().find((m) => m.direction === 'INBOUND');
+                      const earlier = selectedMessages
+                        .filter((m) => m !== latestInbound)
+                        .slice(-6)
+                        .reverse();
+                      return (
+                        <>
+                          {latestInbound ? (
+                            <section className="mc-focus-inbound" aria-label="最新来信">
+                              <div className="mc-focus-inbound-head">
+                                <span className="mc-focus-chip is-in">最新来信</span>
+                                <time className="mc-tabular">{formatFocusTime(latestInbound.occurredAt, true)}</time>
+                              </div>
+                              <p className="mc-focus-inbound-text">{latestInbound.originalText}</p>
+                              {latestInbound.chineseText && latestInbound.chineseText !== latestInbound.originalText ? (
+                                <details className="mc-focus-zh">
+                                  <summary>中文译文</summary>
+                                  <p>{latestInbound.chineseText}</p>
+                                </details>
+                              ) : null}
+                            </section>
+                          ) : (
+                            <p className="mc-focus-empty">尚无来信——本台用于首发开发信。</p>
+                          )}
+                          {earlier.length ? (
+                            <section className="mc-focus-earlier" aria-label="早前往来">
+                              <div className="mc-focus-earlier-head">早前往来</div>
+                              {earlier.map((m) => (
+                                <div key={m.id} className="mc-focus-earlier-row">
+                                  <span className={`mc-focus-chip ${m.direction === 'INBOUND' ? 'is-in' : 'is-out'}`}>
+                                    {m.direction === 'INBOUND' ? '客户' : '我方'}
+                                  </span>
+                                  <time className="mc-tabular">{formatFocusTime(m.occurredAt, false)}</time>
+                                  <p>{(m.chineseText || m.originalText).slice(0, 140)}</p>
+                                </div>
+                              ))}
+                            </section>
+                          ) : null}
+                        </>
+                      );
+                    })()}
+                  </aside>
+                ) : null}
+                <div className="mc-focus-composer">
+                  <MailComposer
+                    key={selected.id}
+                    inlineIntent={quickIntent}
+                    onInlineIntentChange={setQuickIntent}
+                    companyId={data.companyId}
+                    customer={selected}
+                    hasHistory={selectedMessages.length > 0}
+                    emailChannels={selectedEmailChannels}
+                    mailbox={mailStatus?.mailbox ?? null}
+                    attachableSources={mailStatus?.attachableSources ?? []}
+                    quotes={mailStatus?.quotes ?? []}
+                    scopedSettingsUrl={scopedSettingsUrl}
+                    blocked={Boolean(blocked)}
+                    isExercise={selectedIsExercise}
+                    externalSeed={composerSeed?.customerId === selected.id ? composerSeed : null}
+                    onCollapse={() => setComposerExpanded(false)}
+                    onRegisterEmail={() => {
+                      setChannelTargetId(selected.id);
+                      setChannelOpen(true);
+                    }}
+                    onSentOrSaved={() => refreshAll()}
+                  />
+                </div>
               </div>
               {!composerExpanded && (
                 <div className="mc-quick-reply">
