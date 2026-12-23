@@ -889,7 +889,10 @@ export function InboxPage() {
                     <span className="mc-row-right">
                       {preview?.needsTranslation ? <span className="mc-row-untr">待译</span> : null}
                       {row.lastMessage?.origin === 'MANUAL_IMPORT' && row.lastMessage.channelType !== 'EMAIL' ? (
-                        <span className="mc-row-archive">{channelZh(row.lastMessage.channelType)}截图归档</span>
+                        <span className="mc-row-archive">
+                          {row.channelTypes[0] === row.lastMessage.channelType ? '' : channelZh(row.lastMessage.channelType)}
+                          截图归档
+                        </span>
                       ) : null}
                       {row.channelTypes.length ? (
                         <ChannelBadge type={row.channelTypes[0]!} />

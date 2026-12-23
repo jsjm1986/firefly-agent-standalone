@@ -347,7 +347,7 @@
   font-size: 13px;
   font-weight: 600;
   color: var(--ink);
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 .mc-row.is-active .mc-row-name strong {
   color: var(--accent);
@@ -385,8 +385,15 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 4px 8px;
   font-size: 11px;
+}
+/* 行脚不变量：任何徽章/状态文本绝不内部折行——中文逐字断裂会把徽章压成竖排，
+   拥挤时正确降级是整组换到下一行（上行 foot 的 flex-wrap），不是挤碎单个徽章。
+   新增行脚元素自动受此约束，勿在局部覆盖。 */
+.mc-row-foot span {
+  white-space: nowrap;
 }
 
 .mc-row-status {
@@ -427,8 +434,11 @@
 .mc-row-right {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 4px 6px;
   flex: none;
+  margin-left: auto;
 }
 .mc-row-untr {
   color: var(--accent);
@@ -1835,7 +1845,7 @@
 
 /* ========== 列表行人名主导与归档标记（原型语义对齐） ========== */
 .mc-row-title-role {
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
   font-size: 12px;
   font-weight: 400;
   color: var(--muted);
@@ -1844,7 +1854,7 @@
 .mc-row-company {
   font-size: 12px;
   color: var(--ink-soft);
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .mc-row-archive {
