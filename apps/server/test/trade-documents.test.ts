@@ -69,6 +69,40 @@ describe('贸易单证确定性 API', () => {
     await app.close();
   });
 
+  it('附件预览不落单证记录，签发后渲染既有真身', async () => {
+    const { app, repository } = await createDeterministicTestApp();
+    const user = await registerUser(app);
+    const { company, quote } = await createQuoteFixture(app, repository, user);
+    const base = `/api/v1/companies/${company.id}/quotations/${quote.id}/documents`;
+
+    // 预览是只读动作：渲染 PDF 真身但不产生任何单证记录——正式单证只在用户明确签发或实际发送时落库。
+    const preview = await app.inject({ method: 'GET', url: `${base}/preview?type=QUOTATION`, headers: auth(user.token) });
+    expect(preview.statusCode).toBe(200);
+    expect(preview.headers['content-type']).toBe('application/pdf');
+    expect(preview.rawPayload.subarray(0, 5).toString()).toBe('%PDF-');
+    const afterPreview = await app.inject({ method: 'GET', url: base, headers: auth(user.token) });
+    expect(afterPreview.json().items).toHaveLength(0);
+
+    // 非法单证类型拒绝——预览范围与可附挂类型一致（QUOTATION/PI）。
+    const badType = await app.inject({ method: 'GET', url: `${base}/preview?type=INVOICE`, headers: auth(user.token) });
+    expect(badType.statusCode).toBe(400);
+
+    // 签发正式单证后预览同类型——渲染既有单证真身（与发送件同一份内容），仍不产生新记录。
+    const created = await app.inject({ method: 'POST', url: base, headers: auth(user.token), payload: { type: 'QUOTATION' } });
+    expect(created.statusCode).toBe(200);
+    const previewAfter = await app.inject({ method: 'GET', url: `${base}/preview?type=QUOTATION`, headers: auth(user.token) });
+    expect(previewAfter.statusCode).toBe(200);
+    expect(previewAfter.rawPayload.subarray(0, 5).toString()).toBe('%PDF-');
+    const finalList = await app.inject({ method: 'GET', url: base, headers: auth(user.token) });
+    expect(finalList.json().items).toHaveLength(1);
+
+    // PI 类型独立预览——与 QUOTATION 互不干扰。
+    const piPreview = await app.inject({ method: 'GET', url: `${base}/preview?type=PI`, headers: auth(user.token) });
+    expect(piPreview.statusCode).toBe(200);
+    expect(piPreview.rawPayload.subarray(0, 5).toString()).toBe('%PDF-');
+    await app.close();
+  });
+
   it('按单证类型执行中文必填校验，完整装箱单可保存', async () => {
     const { app, repository } = await createDeterministicTestApp();
     const user = await registerUser(app);

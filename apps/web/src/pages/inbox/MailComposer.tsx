@@ -10,6 +10,7 @@ import {
   CheckOutlined,
   CopyOutlined,
   DownOutlined,
+  EyeOutlined,
   FilePdfOutlined,
   PaperClipOutlined,
   PlusOutlined,
@@ -18,7 +19,7 @@ import {
   ThunderboltOutlined,
   TranslationOutlined,
 } from '@ant-design/icons';
-import { App, Button, Input, Select, Tag } from 'antd';
+import { App, Button, Input, Modal, Select, Tag } from 'antd';
 import { FocusPicker } from './FocusPicker';
 import type { OutreachFocus } from '@firefly/shared';
 import { useEffect, useMemo, useState } from 'react';
@@ -38,6 +39,7 @@ import {
   type MailCenterSourceAttachment,
 } from '../../api/mail-center';
 import type { ComposerDraftPayload } from './InboxEmail';
+import { getToken } from '../../api/client';
 
 export type MailComposerProps = {
   companyId: string;
@@ -130,6 +132,10 @@ export function MailComposer({
   const [selectedSourceIds, setSelectedSourceIds] = useState<string[]>([]);
   const [selectedQuoteId, setSelectedQuoteId] = useState<string>('');
   const [selectedDocType, setSelectedDocType] = useState<'QUOTATION' | 'PI'>('QUOTATION');
+  const [preview, setPreview] = useState<{ title: string; note: string } | null>(null);
+  const [previewUrl, setPreviewUrl] = useState('');
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState('');
 
   const [composing, setComposing] = useState(false);
   const [backTranslating, setBackTranslating] = useState(false);
@@ -200,6 +206,55 @@ export function MailComposer({
         return prev;
       }
       return [...prev, sourceId];
+    });
+  };
+
+  /** 附件预览：鉴权拉取真实字节——报价单为服务端按不可变版本现场渲染的 PDF 真身，企业资料为原始文件。 */
+  const openAttachmentPreview = async (target: { url: string; title: string; note: string }) => {
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    setPreview({ title: target.title, note: target.note });
+    setPreviewUrl('');
+    setPreviewError('');
+    setPreviewLoading(true);
+    try {
+      const token = getToken();
+      const res = await fetch(target.url, { headers: token ? { authorization: `Bearer ${token}` } : {} });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => null)) as { message?: string } | null;
+        throw new Error(body?.message || `预览加载失败（${res.status}）`);
+      }
+      const blob = await res.blob();
+      setPreviewUrl(URL.createObjectURL(blob));
+    } catch (cause) {
+      setPreviewError(cause instanceof Error ? cause.message : '预览加载失败，请稍后重试');
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
+
+  const closeAttachmentPreview = () => {
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    setPreviewUrl('');
+    setPreview(null);
+    setPreviewError('');
+  };
+
+  const previewQuote = (quoteId: string, docType: 'QUOTATION' | 'PI') => {
+    const quote = orderedQuotes.find((q) => q.id === quoteId);
+    if (!quote) return;
+    const docLabel = docType === 'PI' ? '形式发票 PI' : '正式报价单';
+    void openAttachmentPreview({
+      url: `/api/v1/companies/${encodeURIComponent(companyId)}/quotations/${encodeURIComponent(quoteId)}/documents/preview?type=${docType}`,
+      title: `附件预览 · 报价 V${quote.revision} ${docLabel}`,
+      note: '预览内容即实际发送的附件（服务端按不可变报价版本实时渲染）。',
+    });
+  };
+
+  const previewSource = (source: MailCenterSourceAttachment) => {
+    void openAttachmentPreview({
+      url: `/api/v1/companies/${encodeURIComponent(companyId)}/sources/${encodeURIComponent(source.id)}/original`,
+      title: `附件预览 · ${source.title}`,
+      note: '预览内容即实际发送的附件原始文件。',
     });
   };
 
@@ -554,15 +609,25 @@ export function MailComposer({
                 {attachableSources.map((src) => {
                   const active = selectedSourceIds.includes(src.id);
                   return (
-                    <button
-                      key={src.id}
-                      type="button"
-                      className={`mc-attach-chip ${active ? 'is-selected' : ''}`}
-                      onClick={() => toggleSourceAttachment(src.id)}
-                    >
-                      {active ? <CheckOutlined /> : <FilePdfOutlined />}
-                      <span>{src.title}</span>
-                    </button>
+                    <span key={src.id} className={`mc-attach-chip-wrap ${active ? 'is-selected' : ''}`}>
+                      <button
+                        type="button"
+                        className={`mc-attach-chip ${active ? 'is-selected' : ''}`}
+                        onClick={() => toggleSourceAttachment(src.id)}
+                      >
+                        {active ? <CheckOutlined /> : <FilePdfOutlined />}
+                        <span>{src.title}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="mc-attach-preview-btn"
+                        title={`预览 ${src.title}`}
+                        aria-label={`预览 ${src.title}`}
+                        onClick={() => previewSource(src)}
+                      >
+                        <EyeOutlined />
+                      </button>
+                    </span>
                   );
                 })}
               </div>
@@ -584,20 +649,26 @@ export function MailComposer({
                   style={{ flex: 1, minWidth: 240 }}
                   options={orderedQuotes.map((q) => ({
                     value: q.id,
-                    label: `${q.customerId === customer.id ? '[本客户] ' : ''}报价 V${q.revision} · ${q.term} ${q.currency} ${q.computedTotal}`,
+                    disabled: q.simulation,
+                    label: `报价 V${q.revision} · ${q.term} ${q.currency} ${q.computedTotal}${q.simulation ? '（演练·不可外发）' : ''}`,
                   }))}
                 />
                 {selectedQuoteId ? (
-                  <Select
-                    size="small"
-                    value={selectedDocType}
-                    onChange={setSelectedDocType}
-                    style={{ width: 140 }}
-                    options={[
-                      { value: 'QUOTATION', label: '正式报价单 PDF' },
-                      { value: 'PI', label: '形式发票 PI PDF' },
-                    ]}
-                  />
+                  <>
+                    <Select
+                      size="small"
+                      value={selectedDocType}
+                      onChange={setSelectedDocType}
+                      style={{ width: 140 }}
+                      options={[
+                        { value: 'QUOTATION', label: '正式报价单 PDF' },
+                        { value: 'PI', label: '形式发票 PI PDF' },
+                      ]}
+                    />
+                    <Button size="small" icon={<EyeOutlined />} onClick={() => previewQuote(selectedQuoteId, selectedDocType)}>
+                      预览
+                    </Button>
+                  </>
                 ) : null}
               </div>
             ) : (
@@ -803,6 +874,17 @@ export function MailComposer({
           </Button>
         </div>
       </footer>
+
+      <Modal open={preview !== null} title={preview?.title} width="min(880px, 96vw)" footer={null} onCancel={closeAttachmentPreview}>
+        {preview ? <p className="mc-attach-preview-note">{preview.note}</p> : null}
+        {previewLoading ? <div className="mc-attach-preview-loading">正在生成附件预览…</div> : null}
+        {previewError ? (
+          <div className="mc-attach-preview-error" role="alert">
+            {previewError}
+          </div>
+        ) : null}
+        {previewUrl ? <iframe className="mc-attach-preview-frame" title="附件预览" src={previewUrl} /> : null}
+      </Modal>
     </section>
   );
 }

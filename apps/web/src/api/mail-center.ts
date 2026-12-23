@@ -43,6 +43,7 @@ export type MailCenterQuoteAttachment = {
   currency: string;
   computedTotal: string;
   validUntil: string | null;
+  simulation: boolean;
   createdAt: string;
   documents: Array<{
     id: string;

@@ -374,6 +374,7 @@ export async function registerMailCenterRoutes(app: FastifyInstance, context: Ma
           currency: String(input['currency'] ?? 'USD'),
           computedTotal: String(result['computedTotal'] ?? 'TBD'),
           validUntil: typeof input['validUntil'] === 'string' ? input['validUntil'] : null,
+          simulation: input['simulation'] === true,
           createdAt: String(q.createdAt ?? ''),
           documents: docs.map((d) => ({
             id: d.id,

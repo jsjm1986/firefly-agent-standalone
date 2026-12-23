@@ -148,6 +148,28 @@ export async function registerTradeDocumentRoutes(app: FastifyInstance, context:
     return reply.send(Buffer.from(pdfBytes));
   });
 
+  // 附件预览：不落单证记录。已签发同类单证则渲染其真身（与发送件同一份内容），
+  // 否则按不可变版本现场渲染——内容完全由版本派生，仅单证日期取当下。
+  app.get(`${base}/preview`, { preHandler: authenticate }, async (request, reply) => {
+    const params = quoteParams.parse(request.params);
+    const query = z.object({ type: z.enum(['QUOTATION', 'PI']).default('QUOTATION') }).parse(request.query ?? {});
+    const version = await requireQuote(repository, request.user, params.companyId, params.id);
+    const docs = await repository.listTradeDocuments(request.user, params.companyId, version.id);
+    const existing = docs
+      .filter((d) => String(d.type) === query.type)
+      .sort((a, b) => String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')))[0];
+    const doc = existing ?? { id: 'preview', type: query.type, createdAt: new Date().toISOString() };
+    const pdfBytes = await renderTradeDocumentPdf({
+      document: doc as unknown as Parameters<typeof renderTradeDocumentPdf>[0]['document'],
+      version: version as unknown as Parameters<typeof renderTradeDocumentPdf>[0]['version'],
+    });
+    reply
+      .header('content-type', 'application/pdf')
+      .header('content-disposition', `inline; filename="${query.type}-V${version.revision}-preview.pdf"`)
+      .header('cache-control', 'private, no-store');
+    return reply.send(Buffer.from(pdfBytes));
+  });
+
   app.post(base + '/bundle', { preHandler: authenticate }, async (request, reply) => {
     const { companyId, id } = quoteParams.parse(request.params);
     const version = await requireQuote(repository, request.user, companyId, id);

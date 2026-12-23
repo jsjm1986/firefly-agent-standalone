@@ -351,7 +351,7 @@ type RetryPolicy = { maximumAttempts: number, initialIntervalMs: number, backoff
 - 装配：`main.ts` → env(zod) → Postgres pool + migrate(sha256) → repository → modelGateway(fake/openai/deepseek/hybrid) → durable worker + harness → Fastify 路由。
 - **REST API 两类**：
   1. 会话 API（第 5.2 节全部）——核心。
-  2. 确定性 API（配置与强规则场景，保持旧语义）：auth/login/register、tenant/members、integrations、email-connections、mail-center（邮箱状态/同步/翻译/AI 拟稿/附件发信/序列暂停/发件人认领）、quotations（server-authoritative 校验、版本）、trade-documents（含 PDF 下载）、billing（余额视图/充值/导出，写操作 OWNER/ADMIN）、audit-events、workspace/open（聚合快照，供上下文装配与独立界面）。
+  2. 确定性 API（配置与强规则场景，保持旧语义）：auth/login/register、tenant/members、integrations、email-connections、mail-center（邮箱状态/同步/翻译/AI 拟稿/附件发信/序列暂停/发件人认领）、quotations（server-authoritative 校验、版本）、trade-documents（含 PDF 下载与附件预览——预览不落单证记录，渲染内容与发送件同源）、billing（余额视图/充值/导出，写操作 OWNER/ADMIN）、audit-events、workspace/open（聚合快照，供上下文装配与独立界面）。
 - **Agent 工具集 v1**（harness 注册，名字固定）：
   读：`workspace_get_overview`、`customer_list`、`customer_get_detail`、`customer_get_queue`、`conversation_get`、`followup_list`、`opportunity_list`、`market_get_latest`、`discovery_get_latest`、`profile_get`、`claims_list`、`quote_list`、`trade_document_list`、`review_get_latest`、`content_list`、`integration_list`、`billing_get_summary`
   写（需审批）：`profile_start_analysis`、`market_start_research`、`discovery_start`、`lead_import_to_workbench`、`outreach_generate_draft`、`outreach_mark_copied`、`reply_generate_draft`、`followup_refresh`、`opportunity_assess`、`opportunity_create`、`review_generate`、`content_generate`、`claim_decide`、`customer_update_memory`、`quote_create_or_update`、`trade_document_create`
