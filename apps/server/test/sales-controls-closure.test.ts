@@ -43,6 +43,37 @@ it('型号不可按前缀授权，错单位、低于起订量、多品及未知�
     input: { conditions: { packingIncluded: false } },
   });
 });
+it('外文询盘按型号整词匹配价目——全名只在同语种时命中，型号是跨语种通用指代', () => {
+  const catalog = [
+    priceCatalogItemSchema.parse({ productName: '标准型钢化玻璃绝缘子 U120B', id: 'u120b', unit: 'pcs', moq: 500, exwUnitPrice: '42' }),
+    priceCatalogItemSchema.parse({ productName: '标准型钢化玻璃绝缘子 U160B', id: 'u160b', unit: 'pcs', moq: 300, exwUnitPrice: '58' }),
+    priceCatalogItemSchema.parse({ productName: '玻璃绝缘子批次检测服务', id: 'svc', unit: 'hour', moq: 1, exwUnitPrice: '15' }),
+  ];
+  function quote(text: string) {
+    return prefillQuoteFromRfq(catalog, text, randomUUID(), '2026-01-01', classifyInboundIntent(text).rfq);
+  }
+  // 纯英语/越南语询盘不含中文全名，但型号整词 U120B 应命中（2026-12-23 实证：
+  // 越南买家明写「U120B: 5000 chiếc」被拒——全名匹配在外语场景永远零命中）
+  expect(quote('Please quote 5000 pcs of U120B glass insulators CIF Hai Phong')).toMatchObject({ quantity: '5000' });
+  expect(quote('Vui lòng báo giá 5000 chiếc U120B')).toMatchObject({ quantity: '5000' });
+  // 型号不得前缀误配：U120 不该命中 U120B，U120BLP 询价不该命中 U120B
+  expect(quote('Please quote 5000 pcs of U120 insulators')).toBeNull();
+  expect(quote('Please quote 5000 pcs of U120BLP insulators')).toBeNull();
+  // 型号横跨多价目时歧义拒收（U120B 与 U160B 同询，属多品询价保守拒绝）
+  expect(quote('Please quote 5000 pcs U120B and 3000 pcs U160B')).toBeNull();
+  // 越南语/葡语/德语区点号千分位（2026-12-23 实证：越南买家「5.000 chiếc」
+  // 被旧正则错位捕获 trailing zeros 得数量 0，误判拒收）
+  expect(quote('Vui lòng báo giá 5.000 chiếc U120B')).toMatchObject({ quantity: '5000' });
+  expect(quote('Cotação para 12.500 peças U120B')).toMatchObject({ quantity: '12500' });
+  // 签名区企业缩写不是询价型号（2026-12-23 实证：买家署名「- PTC1」被 SKU
+  // 扫描误判为未知型号，阻断预填——真实买家署名几乎都带企业缩写）
+  expect(quote('Vui lòng báo giá 5000 chiếc U120B, CIF cảng Hải Phòng.\n\nTrân trọng,\nBộ phận mua sắm - PTC1')).toMatchObject({
+    quantity: '5000',
+  });
+  // 无型号品名不受新逻辑影响：全名命中照旧可配，部分名永远不中
+  expect(quote('Please quote 12 hours of 玻璃绝缘子批次检测服务')).toMatchObject({ quantity: '12' });
+  expect(quote('Please quote 12 hours of 批次检测服务')).toBeNull();
+});
 it('跨语种拒收、引用历史、询价及不确定交期分开判定', () => {
   for (const t of [
     'Vui lòng không liên hệ với tôi nữa.',

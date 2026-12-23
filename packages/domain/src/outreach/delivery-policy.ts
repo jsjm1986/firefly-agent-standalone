@@ -310,6 +310,30 @@ export function stripQuotedLines(text: string): string {
     .trim();
 }
 
+const closingSalutationPattern =
+  /^(?:trân\s+trọng(?:\s+nhất)?|kính\s+thư|best\s+regards?|kind\s+regards?|warm\s+regards?|sincerely(?:\s+yours)?|yours\s+(?:sincerely|faithfully)|mit\s+(?:freundlichen\s+)?gr[üu][ßs]en?|cordialement|atenciosamente|atentamente|saludos(?:\s+cordiales)?|此致|敬礼|祝(?:好|商祺|顺祝)?)/iu;
+
+/**
+ * 剥离签名区：闭幕敬语行起及其后全部内容。
+ * 签名区常含企业缩写（PTC1/ABB 等字母+数字组合），不是询价型号——
+ * SKU 扫描若含签名区会把署名误判为未知型号，阻断正当预填。
+ */
+export function stripSignatureBlock(text: string): string {
+  const lines = text.split(/\r?\n/);
+  const cut = lines.findIndex((line) => closingSalutationPattern.test(line.trim()));
+  return (cut >= 0 ? lines.slice(0, cut) : lines).join('\n');
+}
+
+/**
+ * 千分位归一：英语区逗号「5,000」与越南/葡/德语区点号「5.000」同义剥除。
+ * 仅在严格 \\d{1,3}(sep\\d{3})+ 整组形态时剥——真小数（如 2.5）不进此函数。
+ */
+export function normalizeThousands(raw: string): string {
+  if (/^\d{1,3}(,\d{3})+$/.test(raw)) return raw.replace(/,/g, '');
+  if (/^\d{1,3}(\.\d{3})+$/.test(raw)) return raw.replace(/\./g, '');
+  return raw;
+}
+
 /** 确定性多语种来信意图分类，驱动全自动托管路由。 */
 export function classifyInboundIntent(rawText: string, now = new Date()): InboundIntentResult {
   const text = stripQuotedLines(rawText);
@@ -344,7 +368,7 @@ export function classifyInboundIntent(rawText: string, now = new Date()): Inboun
   }
   if (RFQ_RE.test(text)) {
     const qtyMatch = text.match(
-      /(?<![A-Za-z0-9])(\d{1,3}(?:,\d{3})+|\d{1,7})\s*(pcs?|pieces?|sets?|units?|discs?|tons?|mt|kg|chiếc|unidades?|peças?|وحدة|قطعة|件|片|套|台|hours?|seats?|projects?|licenses?|months?|小时|席位|项目|月)(?=$|[\s,，.。;；!?！？/）)])/i,
+      /(?<![A-Za-z0-9.])(\d{1,3}(?:,\d{3})+|\d{1,3}(?:\.\d{3})+|\d{1,7})\s*(pcs?|pieces?|sets?|units?|discs?|tons?|mt|kg|chiếc|unidades?|peças?|وحدة|قطعة|件|片|套|台|hours?|seats?|projects?|licenses?|months?|小时|席位|项目|月)(?=$|[\s,，.。;；!?！？/）)])/i,
     );
     const termMatch = text.match(/\b(EXW|FCA|FOB|CFR|CIF|CPT|CIP)\b(?:\s+([A-Za-z][A-Za-z\s-]{2,30}))?/i);
     const sampleRequested = SAMPLE_RE.test(text);
@@ -355,7 +379,7 @@ export function classifyInboundIntent(rawText: string, now = new Date()): Inboun
         : '检测到明确询盘/报价需求，需升级商机并优先响应',
       ...(sampleRequested ? { sampleRequested: true } : {}),
       rfq: {
-        ...(qtyMatch ? { quantity: qtyMatch[1]!.replace(/,/g, ''), unit: qtyMatch[2]!.toLowerCase() } : {}),
+        ...(qtyMatch ? { quantity: normalizeThousands(qtyMatch[1]!), unit: qtyMatch[2]!.toLowerCase() } : {}),
         ...(termMatch ? { term: termMatch[1]!.toUpperCase(), ...(termMatch[2] ? { destination: termMatch[2].trim() } : {}) } : {}),
       },
     };
@@ -403,14 +427,33 @@ function unitKey(u: string) {
   return key.replace(/^(hours?|seats?|projects?|months?|licenses?)$/, (s) => s.replace(/s$/, ''));
 }
 const serviceUnit = (unit: string) => /^(hour|seat|project|month|license|小时|席位|项目|月)$/.test(unitKey(unit));
+const skuTokenPattern = /(?<![a-z0-9_-])([a-z]{1,10}[-_]?\d+[a-z0-9_-]*)(?![a-z0-9_-])/giu;
+
+/**
+ * 品名中的型号整词（字母前缀+数字，如 U120B/XP-70）。
+ * 纯数字（HS 编码、规格参数）不是型号——避免「120」撞品名参数。
+ */
+export function modelTokensOf(productName: string): string[] {
+  const name = productName.normalize('NFKC').toLowerCase();
+  skuTokenPattern.lastIndex = 0;
+  return [...name.matchAll(skuTokenPattern)].map((m) => m[1]!);
+}
+
+const escapeRegExp = (value: string): string => value.replace(/[.*+?^\x24{}()|[\]\\]/g, '\\$&');
+
 export function catalogMatches(catalog: PriceCatalogItem[], raw: string) {
   const text = stripQuotedLines(raw).normalize('NFKC').toLowerCase();
   // HS codes and partial model numbers are not product identifiers.
   return catalog.filter((item) => {
     const name = item.productName.normalize('NFKC').trim().toLowerCase();
     if (!name) return false;
-    const escaped = name.replace(/[.*+?^\x24{}()|[\]\\]/g, '\\$&');
-    return new RegExp('(?<![a-z0-9_-])' + escaped + '(?![a-z0-9_-])', 'u').test(text);
+    if (new RegExp('(?<![a-z0-9_-])' + escapeRegExp(name) + '(?![a-z0-9_-])', 'u').test(text)) return true;
+    // 全名未命中时按型号整词匹配——外文询盘以型号指代产品是外贸惯例，
+    // 买家不可能写出中文全名。型号横跨多个价目时本 filter 返回多项，
+    // 上游 quoteGap 照旧判「未找到唯一价目」保守拒收，无误配风险。
+    return modelTokensOf(item.productName).some((token) =>
+      new RegExp('(?<![a-z0-9_-])' + escapeRegExp(token) + '(?![a-z0-9_-])', 'u').test(text),
+    );
   });
 }
 export function quoteGap(catalog: PriceCatalogItem[], raw: string, extracted?: InboundIntentResult['rfq']) {
@@ -425,7 +468,7 @@ export function quoteGap(catalog: PriceCatalogItem[], raw: string, extracted?: I
       /(?<![a-z0-9])(\d+(?:[.,]\d+)*)\s*(pcs?|pieces?|sets?|units?|discs?|tons?|mt|kg|chiếc|unidades?|peças?|وحدة|قطعة|件|片|套|台|hours?|seats?|licenses?|projects?|months?|小时|席位|项目|月)(?![a-z])/giu,
     ),
   ];
-  const possibleSkus = text.match(/(?<![a-z0-9_-])(?:[a-z]{1,10}[-_]?\d+[a-z0-9_-]*)(?![a-z0-9_-])/gi) ?? [];
+  const possibleSkus = stripSignatureBlock(text).match(/(?<![a-z0-9_-])(?:[a-z]{1,10}[-_]?\d+[a-z0-9_-]*)(?![a-z0-9_-])/gi) ?? [];
   if (possibleSkus.some((code) => !item.productName.toLowerCase().includes(code.toLowerCase())))
     return '询价含其他型号或编号，请逐行核实后报价。';
   const lines = amounts.filter((m) => !/^.{0,3}(?:samples?|样品)/iu.test(text.slice(m.index! + m[0].length)));
@@ -433,7 +476,9 @@ export function quoteGap(catalog: PriceCatalogItem[], raw: string, extracted?: I
     !lines.length ||
     lines.some(
       (m) =>
-        !/^(\d{1,3}(,\d{3})*|\d+)$/.test(m[1]!) || Number(m[1]!.replaceAll(',', '')) !== qty || unitKey(m[2]!) !== unitKey(extracted.unit!),
+        !/^(\d{1,3}(,\d{3})*|\d{1,3}(\.\d{3})*|\d+)$/.test(m[1]!) ||
+        Number(normalizeThousands(m[1]!)) !== qty ||
+        unitKey(m[2]!) !== unitKey(extracted.unit!),
     )
   )
     return '请逐行核实客户的原始数量和单位，样品单独处理。';
