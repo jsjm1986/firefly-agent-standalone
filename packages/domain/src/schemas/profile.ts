@@ -25,6 +25,8 @@ export const enterpriseProfileSchema = z.object({
     headquarters: z.string(),
     facilities: strings,
     businessScope: strings,
+    // 对外贸易英文/外文注册名。 Older profiles lack this field；畸形值不得拖垮整个画像。
+    foreignTradeName: z.string().trim().min(2).max(300).optional().catch(undefined),
   }),
   coreProducts: z.array(z.object({ nameZh: z.string(), nameEn: z.string(), specifications: strings, standards: strings })),
   manufacturingCapability: z.object({
@@ -171,6 +173,7 @@ export const profileJsonSchema: JsonSchema = object(
             headquarters: { type: 'string' },
             facilities: stringArray,
             businessScope: stringArray,
+            foreignTradeName: { type: 'string' },
           },
           ['businessNature', 'developmentStage', 'headquarters', 'facilities', 'businessScope'],
         ),

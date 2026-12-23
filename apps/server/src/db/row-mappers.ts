@@ -91,6 +91,7 @@ export function mapCompany(row: PgRow): Company {
     ...(row.country_code ? { countryCode: str(row.country_code) } : {}),
     ...(row.industry ? { industry: str(row.industry) } : {}),
     ...(row.website_url ? { websiteUrl: str(row.website_url) } : {}),
+    ...(row.foreign_trade_name ? { foreignTradeName: str(row.foreign_trade_name) } : {}),
   };
 }
 

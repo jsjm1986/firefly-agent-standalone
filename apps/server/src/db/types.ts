@@ -159,6 +159,8 @@ export type Company = {
   countryCode?: string;
   industry?: string;
   websiteUrl?: string;
+  /** 对外贸易英文/外文注册名——legalName 的注册孪生。目标语言拟稿署名的确定性事实源。 */
+  foreignTradeName?: string | null;
 };
 
 export type CreateCompanyInput = {
@@ -171,6 +173,7 @@ export type CreateCompanyInput = {
   countryCode?: string;
   industry?: string;
   websiteUrl?: string;
+  foreignTradeName?: string;
 };
 
 export type SourceDocument = {

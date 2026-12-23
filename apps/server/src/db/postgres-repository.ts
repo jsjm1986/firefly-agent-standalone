@@ -738,8 +738,8 @@ export class PostgresRepository implements Repository {
         if (thread.company_id && thread.company_id !== id) throw conflict('会话已绑定其他企业，请核对资料归属');
       }
       const result = await client.query(
-        `INSERT INTO companies (id, tenant_id, legal_name, display_name, country_code, industry, website_url, created_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (id) DO NOTHING RETURNING *`,
+        `INSERT INTO companies (id, tenant_id, legal_name, display_name, country_code, industry, website_url, foreign_trade_name, created_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (id) DO NOTHING RETURNING *`,
         [
           id,
           principal.tenantId,
@@ -748,6 +748,7 @@ export class PostgresRepository implements Repository {
           input.countryCode ?? null,
           input.industry ?? null,
           input.websiteUrl ?? null,
+          input.foreignTradeName ?? null,
           principal.userId,
         ],
       );

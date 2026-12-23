@@ -528,11 +528,22 @@ function handlers(ctx: ThreadRoutesContext): Record<string, UiHandler> {
         await assertContact(ctx.repository, input.principal, current.draft, current.kind);
       };
       await checkEditable(found);
+      // 署名事实源优先级与 renderCopy 一致：企业主体记录（注册孪生）> 画像槽位 > null（本地化层保留中文原名严禁音译）。
+      const [companyRow, profileVersion] = await Promise.all([
+        ctx.repository.getCompany(input.principal, found.draft.companyId),
+        ctx.repository.getLatestProfile(input.principal, found.draft.companyId),
+      ]);
+      const identity = (profileVersion?.profile as Record<string, unknown> | undefined)?.['companyIdentity'] as
+        | Record<string, unknown>
+        | undefined;
+      const profileForeign = typeof identity?.['foreignTradeName'] === 'string' ? (identity['foreignTradeName'] as string) : null;
+      const foreignTradeName = companyRow?.foreignTradeName ?? profileForeign;
       const localized = await ctx.modelGateway.localizeOutreachDraft({
         channelType: found.draft.channelType,
         targetLanguage: found.draft.targetLanguage,
         chineseText,
         previousSubject: found.draft.subject,
+        foreignTradeName,
       } as never);
       const common = {
         companyId: found.draft.companyId,

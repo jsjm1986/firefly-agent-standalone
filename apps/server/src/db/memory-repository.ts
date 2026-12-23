@@ -517,6 +517,7 @@ export class MemoryRepository implements Repository {
       ...(input.countryCode ? { countryCode: input.countryCode } : {}),
       ...(input.industry ? { industry: input.industry } : {}),
       ...(input.websiteUrl ? { websiteUrl: input.websiteUrl } : {}),
+      ...(input.foreignTradeName ? { foreignTradeName: input.foreignTradeName } : {}),
     };
     this.companies.set(company.id, company);
     return company;

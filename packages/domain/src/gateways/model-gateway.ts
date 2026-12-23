@@ -158,6 +158,8 @@ export interface OutreachLocalizationInput {
   targetLanguage: string;
   chineseText: string;
   previousSubject?: string | null;
+  /** 企业对外贸易英文/外文注册名（画像 companyIdentity.foreignTradeName）。缺失时本地化保留中文原名，严禁音译。 */
+  foreignTradeName?: string | null;
 }
 
 export interface ConversationReplyInput extends OutreachInput {
