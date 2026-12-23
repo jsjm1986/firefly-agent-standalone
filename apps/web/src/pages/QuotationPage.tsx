@@ -24,6 +24,7 @@ import { QuotationEditor } from '../quotation/QuotationEditor';
 import { VersionDetail } from '../quotation/VersionDetail';
 import { TradeOrdersIndex } from '../quotation/TradeOrders';
 import { PriceCatalogPanel } from '../quotation/PriceCatalogPanel';
+import { resolveCatalogFillQuantity } from '../quotation/catalog-fill';
 import type {
   CustomerLite,
   QuoteEvaluation,
@@ -208,7 +209,7 @@ function BuilderView({
     if (!item || !quote || !template) return;
     const today = new Date().toISOString().slice(0, 10);
     const validUntil = new Date(Date.now() + 15 * 86_400_000).toISOString().slice(0, 10);
-    const qtyNum = Math.max(1, item.moq);
+    const qtyNum = resolveCatalogFillQuantity(quote.goods?.[0]?.quantity, item.moq);
     const pkgCount = Math.max(1, Math.ceil(qtyNum / Math.max(1, item.unitsPerPackage)));
     const grossKg = item.packagingConfirmed && item.packageGrossKg ? (pkgCount * Number(item.packageGrossKg)).toFixed(2) : '';
     const cbm = item.packagingConfirmed && item.packageCbm ? (pkgCount * Number(item.packageCbm)).toFixed(3) : '';
