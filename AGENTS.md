@@ -39,7 +39,8 @@ npm run dev:web      # 可选：Vite 前端开发服务
 
 - **开发环境 8787**：本仓库目录直接 `npm run dev`（tsx watch 热加载），数据库 `firefly_workbench`
 - **演示环境 8791**：独立干净克隆 `~/Desktop/开发项目/wm/firefly-agent-prod`，launchd 服务 `com.maycran.firefly-server`，数据库 `firefly`（与开发库隔离，含客户演示数据）
-- 更新演示环境：`cd firefly-agent-prod && git pull && npm install && npm run build --workspace @firefly/web && launchctl kickstart -k gui/$(id -u)/com.maycran.firefly-server`；迁移自动在启动时应用
+- 更新演示环境：`cd firefly-agent-prod && git pull && npm install && npm run build --workspace @firefly/web && launchctl kickstart -k gui/$(id -u)/com.maycran.firefly-server`
+- **演示库迁移须手动执行**（2026-12-23 实证）：prod `.env` 设 `RUN_MIGRATIONS_ON_BOOT=false`，且 `DATABASE_URL` 为受限 firefly_app 用户无 schema 写权限——迁移不会自动应用。正确姿势：`DATABASE_URL="postgres://firefly:firefly@127.0.0.1:5433/firefly" npm run migrate`（docker 内 firefly 超级用户是表属主）。漏跑实例：20261280/20261281 曾因不知情而滞留未应用
 - 重启后验证：`curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8791/` 应为 200，错误日志在 `firefly-agent-prod/logs/server.err`
 - 演示库结构变更前必须 `pg_dump` 备份（备份在 `~/backups/firefly-migration/`）
 - 旧私有工作区 `glownex/firefly-agent` 已停用封存，未提交内容在 `archive/uncommitted-20261217` 分支，不再改动
