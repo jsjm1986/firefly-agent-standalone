@@ -164,6 +164,7 @@ import {
 } from '../workflows/buyer-intelligence.js';
 import type { ServerEnv } from '../env.js';
 import { outreachBatchBlocks, pendingBuyerMatchBlocks, type WorkflowCompletionUiBinder } from './workflow-completion.js';
+import { isAutoNextAction } from '../lib/customer-next-action.js';
 import {
   billingBlocks,
   buildCustomerQueueRows,
@@ -3771,14 +3772,10 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
           occurredAt: input.occurredAt ?? new Date().toISOString(),
         } as never);
         if (input.direction === 'INBOUND' && customer.status !== 'DISQUALIFIED') {
-          const isAutoNextAction =
-            !customer.nextAction?.trim() ||
-            /^(?:处理客户最新回复并形成下一步|等待客户回复|核对客户回复并准备下一步动作|待首次触达|待跟进)$/.test(
-              customer.nextAction.trim(),
-            );
+          const autoNextAction = isAutoNextAction(customer.nextAction);
           await ctx.repository.updateCustomer(ctx.principal, input.customerId, {
             ...(customer.status === 'READY_FOR_OUTREACH' ? { status: 'ACTIVE' } : {}),
-            ...(isAutoNextAction ? { nextAction: '核对客户回复并准备下一步动作' } : {}),
+            ...(autoNextAction ? { nextAction: '核对客户回复并准备下一步动作' } : {}),
           } as never);
         }
         await ctx.repository.appendAudit(ctx.principal, {

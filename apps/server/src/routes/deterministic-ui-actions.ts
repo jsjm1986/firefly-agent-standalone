@@ -25,6 +25,7 @@ import {
 } from '../tools/ui-blocks.js';
 import type { BlockUpdate, HandlerInput, HandlerResult, ThreadRoutesContext, UiHandler } from './threads.js';
 import { assessConversationInquiryBestEffort } from '../conversations/inquiry-assessment.js';
+import { isAutoNextAction } from '../lib/customer-next-action.js';
 
 // 实体主键 id 一律 uuid（PG uuid 列）：非 UUID 输入在 zod 层 400，不再穿透为 22P02→500。
 // 例外：targetMarketId / memory 的 key 与 replaces 保持宽松字符串（recordKey/记忆键本就不是 uuid）。
@@ -209,12 +210,10 @@ async function importMessages(ctx: ThreadRoutesContext, input: HandlerInput): Pr
   const finalMessages = await ctx.repository.listConversationMessages(input.principal, conversation.id);
   const latest = finalMessages.at(-1);
   if (customer.status !== 'DISQUALIFIED' && latest && batchTouched.has(latest.id) && imported.length) {
-    const isAutoNextAction =
-      !customer.nextAction?.trim() ||
-      /^(?:处理客户最新回复并形成下一步|等待客户回复|核对客户回复并准备下一步动作|待首次触达|待跟进)$/.test(customer.nextAction.trim());
+    const autoNextAction = isAutoNextAction(customer.nextAction);
     await ctx.repository.updateCustomer(input.principal, customer.id, {
       ...(customer.status === 'READY_FOR_OUTREACH' ? { status: 'ACTIVE' } : {}),
-      ...(isAutoNextAction
+      ...(autoNextAction
         ? {
             nextAction: latest.direction === 'INBOUND' ? '处理客户最新回复并形成下一步' : '等待客户回复',
             nextActionAt: null,
