@@ -11,6 +11,9 @@
   "scripts": {
     "build": "tsc -b"
   },
-  "dependencies": { "@firefly/shared": "*", "zod": "^4.1.11" },
-  "devDependencies": {}
+  "dependencies": {
+    "@firefly/shared": "*",
+    "jsonrepair": "^3.14.1",
+    "zod": "^4.1.11"
+  }
 }

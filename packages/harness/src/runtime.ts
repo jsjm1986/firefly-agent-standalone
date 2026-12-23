@@ -19,6 +19,7 @@ import type { ChatMessage, ChatProvider, ChatToolSpec } from './chat-provider.js
 import { redactSecrets } from './chat-provider.js';
 import type { HarnessStore } from './store.js';
 import type { AgentRun, Approval, Thread, ThreadCategory, ThreadEvent, ThreadKind, ToolCallRequest } from './types.js';
+import { diagnoseMalformedArgs, parseToolArgsJson } from './args-repair.js';
 
 /** 持久化上下文压缩检查点（存在 thread_events 的 context_checkpoint 事件中）。 */
 export type ContextCheckpoint = {
@@ -950,11 +951,17 @@ export class AgentRuntime<C = unknown> {
     const initialParsed = tool.inputSchema.safeParse(coercedArgs);
     if (!initialParsed.success) {
       const detail = formatZodIssues(initialParsed.error.issues);
+      // 自愈反馈必须带足上下文：模型以为发射的是对象，无从知晓序列化层畸形——
+      // 不含位置与摘录的「请修正后重试」只会换来逐字节相同的重试（熔断器实证）。
+      const malformed = diagnoseMalformedArgs(call.args);
+      const hint = malformed
+        ? `参数必须是结构化对象，但本次收到的 JSON 字符串无法解析（${malformed.error}，附近片段：…${malformed.excerpt}…）。请重新生成完整参数：括号配平、字符串内引号与换行正确转义、不要使用 Python 字面量，确保顶层是对象而非字符串。`
+        : `请修正参数后重试`;
       await this.recordToolResult(thread.id, run.id, call, {
         ok: false,
         content: toolResultContent({
           ok: false,
-          error: `工具「${call.name}」入参校验失败：${detail}。请修正参数后重试`,
+          error: `工具「${call.name}」入参校验失败：${detail}。${hint}`,
         }),
         summary: '入参校验失败',
       });
@@ -1843,11 +1850,11 @@ function coerceJsonToolArgs(raw: unknown): unknown {
   if (typeof value === 'string') {
     const trimmed = value.trim();
     if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
-      try {
-        value = JSON.parse(trimmed);
-      } catch {
+      const repaired = parseToolArgsJson(trimmed);
+      if (typeof repaired === 'string') {
         return raw;
       }
+      value = repaired;
     }
   }
   if (value && typeof value === 'object' && !Array.isArray(value)) {
@@ -1857,11 +1864,7 @@ function coerceJsonToolArgs(raw: unknown): unknown {
       if (typeof field === 'string') {
         const t = field.trim();
         if (t.startsWith('{') || t.startsWith('[')) {
-          try {
-            out[key] = JSON.parse(t);
-          } catch {
-            /* keep original string for zod error */
-          }
+          out[key] = parseToolArgsJson(t);
         }
       }
     }
@@ -1870,11 +1873,7 @@ function coerceJsonToolArgs(raw: unknown): unknown {
         if (item && typeof item === 'object' && !Array.isArray(item)) {
           const rec = { ...(item as Record<string, unknown>) };
           if (typeof rec['props'] === 'string' && rec['props'].trim().startsWith('{')) {
-            try {
-              rec['props'] = JSON.parse(rec['props']);
-            } catch {
-              /* keep original */
-            }
+            rec['props'] = parseToolArgsJson(rec['props'].trim());
           }
           return rec;
         }

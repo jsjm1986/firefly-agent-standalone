@@ -1681,5 +1681,6 @@ describe.skipIf(!reachable)('外贸自动化旅程与持久化写入', () => {
     });
     expect(assessGet.statusCode).toBe(200);
     expect(assessGet.json().latest.version).toBe(1);
-  }, 20_000);
+    // 预算基线实测 ~18.7s（看门狗双扫+评估链路真实时延）——20s 零余量会把 CPU 争用放大成红测
+  }, 35_000);
 });

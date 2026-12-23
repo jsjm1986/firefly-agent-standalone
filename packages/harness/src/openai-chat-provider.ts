@@ -8,6 +8,7 @@ import { ChatProviderError, redactSecrets } from './chat-provider.js';
 import { assertModelCallAllowed, emitModelUsage } from '@firefly/shared';
 import type { ChatMessage, ChatProvider, ChatRequest, ChatResponse, ChatToolSpec } from './chat-provider.js';
 import type { ToolCallRequest } from './types.js';
+import { parseToolArgsJson } from './args-repair.js';
 
 export type OpenAiCompatibleChatProviderOptions = {
   /** API 根地址，如 https://api.openai.com/v1 或 https://api.deepseek.com/v1。 */
@@ -194,14 +195,7 @@ function parseCompletion(providerLabel: string, parsed: unknown): ChatResponse {
   };
 }
 
-function parseArgs(rawArgs: string): unknown {
-  try {
-    return JSON.parse(rawArgs) as unknown;
-  } catch {
-    // JSON 解析失败：保留原始字符串，zod 校验会失败并把错误回灌模型。
-    return rawArgs;
-  }
-}
+const parseArgs = parseToolArgsJson;
 
 const QUOTA_EXHAUSTED_RE =
   /credit_balance_exhausted|insufficient[_ ](?:quota|balance|credits|funds|tokens?)|no credits remaining|billing_hard_limit_reached|hard_limit_reached|exceeded your current quota|out of (?:credits|tokens|quota)|quota[_ ]exceeded|token[_ ]?quota|余额不足|额度(?:已用完|不足)|点数不足|tokens?\s*(?:耗尽|不足|用完)/i;

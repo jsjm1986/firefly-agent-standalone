@@ -13,6 +13,7 @@
 import { ChatProviderError, redactSecrets } from './chat-provider.js';
 import { assertModelCallAllowed, emitModelUsage } from '@firefly/shared';
 import type { ChatMessage, ChatProvider, ChatRequest, ChatResponse, ChatToolSpec } from './chat-provider.js';
+import { parseToolArgsJson } from './args-repair.js';
 import type { ToolCallRequest } from './types.js';
 import { httpError, safeReadText } from './openai-chat-provider.js';
 
@@ -209,11 +210,4 @@ function parseResponse(providerLabel: string, parsed: unknown): ChatResponse {
   return { content: content.length > 0 ? content : null, toolCalls };
 }
 
-function parseArgs(rawArgs: string): unknown {
-  try {
-    return JSON.parse(rawArgs) as unknown;
-  } catch {
-    // JSON 解析失败：保留原始字符串，zod 校验会失败并把错误回灌模型。
-    return rawArgs;
-  }
-}
+const parseArgs = parseToolArgsJson;
