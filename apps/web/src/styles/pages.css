@@ -4742,3 +4742,32 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* 对外贸易注册信息——档案 tab 注册事实编辑区。铅字表格感：标签左对齐定宽，内容右随。 */
+.hs-registry-grid {
+  display: grid;
+  gap: 10px;
+  padding: 4px 0 2px;
+}
+.hs-registry-row {
+  display: grid;
+  grid-template-columns: 110px 1fr;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+}
+.hs-registry-label {
+  color: var(--muted, #6b7280);
+  font-size: 12px;
+  text-align: right;
+}
+.hs-registry-edit {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.hs-registry-edit .hs-inline-input {
+  flex: 1;
+  max-width: 460px;
+  font-size: 13px;
+}

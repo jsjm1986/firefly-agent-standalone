@@ -1544,6 +1544,9 @@ export interface Repository {
 
   // ---- 企业 ----
   createCompany(principal: Principal, input: CreateCompanyInput): Promise<Company>;
+  /** 注册事实更正：foreignTradeName 是单证/拟稿署名的确定性事实源，
+   * 建档时可能缺失或AI误植，须有人工更正通道。null 表示清除。 */
+  updateCompanyRegistry(principal: Principal, companyId: string, patch: { foreignTradeName?: string | null }): Promise<Company | null>;
   getCompany(principal: Principal, companyId: string): Promise<Company | null>;
   listCompanies(principal: Principal): Promise<Company[]>;
 

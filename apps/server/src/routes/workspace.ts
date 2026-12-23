@@ -423,6 +423,26 @@ export async function registerWorkspaceRoutes(
     };
   });
 
+  /* 注册事实更正：foreignTradeName 是单证与拟稿署名的确定性事实源（严禁音译的护栏）。
+   * 建档时可能缺失或误植——没有更正通道就意味着错误签名永远钉在正式单证上。
+   * 仅限 OWNER/ADMIN：注册名是法人级事实，不是业务员级输入。 */
+  app.patch('/api/v1/companies/:companyId/registry', { preHandler: requireRole('OWNER', 'ADMIN') }, async (request) => {
+    const { companyId } = z.object({ companyId: z.string().uuid() }).parse(request.params);
+    if (!(await repository.getCompany(request.user, companyId))) throw new AppError(404, 'COMPANY_NOT_FOUND', '企业不存在');
+    const body = z
+      .object({ foreignTradeName: z.union([z.string().trim().min(1, '请输入对外贸易外文注册名').max(200), z.null()]) })
+      .parse(request.body);
+    const updated = await repository.updateCompanyRegistry(request.user, companyId, { foreignTradeName: body.foreignTradeName });
+    if (!updated) throw new AppError(404, 'COMPANY_NOT_FOUND', '企业不存在');
+    await repository.appendAudit(request.user, {
+      action: 'company.registry_updated',
+      entityType: 'company',
+      entityId: companyId,
+      after: { foreignTradeName: body.foreignTradeName },
+    });
+    return { company: updated };
+  });
+
   app.get('/api/v1/companies/:companyId/integrations', { preHandler: authenticate }, async (request) => {
     const { companyId } = z.object({ companyId: z.string() }).parse(request.params);
     const company = await repository.getCompany(request.user, companyId);

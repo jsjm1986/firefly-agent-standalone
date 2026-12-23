@@ -36,6 +36,47 @@ describe('workspace 保真收尾', () => {
     await app.close();
   });
 
+  it('PATCH companies/:id/registry 外文注册名更正：OWNER 可写、审计落库、越权跨租户拒绝', async () => {
+    /* foreignTradeName 是单证与拟稿署名的确定性事实源（绝不音译的护栏）——
+     * 更正通道 itself 必须同等级设防：法人级事实只有 OWNER/ADMIN 可改。 */
+    const { app, repository } = await createTestApp();
+    const user = await registerUser(app);
+    const principal = principalOf(user);
+    const company = await repository.createCompany(principal, { legalName: '注册更正测试制造有限公司', displayName: '注册更正' });
+    const url = `/api/v1/companies/${company.id}/registry`;
+
+    const updated = await app.inject({
+      method: 'PATCH',
+      url,
+      headers: auth(user.token),
+      payload: { foreignTradeName: 'Registry Correction Manufacturing Co., Ltd.' },
+    });
+    expect(updated.statusCode).toBe(200);
+    expect(updated.json().company.foreignTradeName).toBe('Registry Correction Manufacturing Co., Ltd.');
+    const persisted = await repository.getCompany(principal, company.id);
+    expect(persisted?.foreignTradeName).toBe('Registry Correction Manufacturing Co., Ltd.');
+    const audits = await repository.listAudit(principal, 10);
+    expect(audits.some((row) => row.action === 'company.registry_updated')).toBe(true);
+
+    const cleared = await app.inject({ method: 'PATCH', url, headers: auth(user.token), payload: { foreignTradeName: null } });
+    expect(cleared.statusCode).toBe(200);
+    expect((await repository.getCompany(principal, company.id))?.foreignTradeName ?? null).toBeNull();
+
+    for (const role of ['OPERATOR', 'REVIEWER', 'VIEWER'] as const) {
+      const token = app.jwt.sign({ tenantId: principal.tenantId, userId: randomUUID(), email: `${role.toLowerCase()}@example.com`, role });
+      const denied = await app.inject({ method: 'PATCH', url, headers: auth(token), payload: { foreignTradeName: 'X Co.' } });
+      expect(denied.statusCode).toBe(403);
+    }
+    const other = await registerUser(app, 'other-registry@example.com');
+    const cross = await app.inject({ method: 'PATCH', url, headers: auth(other.token), payload: { foreignTradeName: 'X Co.' } });
+    expect(cross.statusCode).toBe(404);
+    const empty = await app.inject({ method: 'PATCH', url, headers: auth(user.token), payload: { foreignTradeName: '   ' } });
+    expect(empty.statusCode).toBe(400);
+    const anonymous = await app.inject({ method: 'PATCH', url, payload: { foreignTradeName: 'X Co.' } });
+    expect(anonymous.statusCode).toBe(401);
+    await app.close();
+  });
+
   it('workspace/open 会话内嵌消息封顶 50 条并携带 messageCount/hasMore', async () => {
     const { app, repository } = await createTestApp();
     const user = await registerUser(app);

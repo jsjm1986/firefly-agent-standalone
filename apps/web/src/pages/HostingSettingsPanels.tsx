@@ -720,8 +720,20 @@ function claimCategoryZh(raw: string): string {
   return CLAIM_CATEGORY_ZH[key] ?? raw;
 }
 
-export function QuickProfileConfirmTab({ companyId, canReview }: { companyId: string; canReview: boolean }) {
+export function QuickProfileConfirmTab({
+  companyId,
+  canReview,
+  canEditRegistry = false,
+}: {
+  companyId: string;
+  canReview: boolean;
+  canEditRegistry?: boolean;
+}) {
   const { message } = App.useApp();
+  const [registry, setRegistry] = useState<{ legalName: string; foreignTradeName: string } | null>(null);
+  const [registryLoadFailed, setRegistryLoadFailed] = useState(false);
+  const [foreignInput, setForeignInput] = useState('');
+  const [registrySaving, setRegistrySaving] = useState(false);
   const [claims, setClaims] = useState<ClaimRow[]>([]);
   const [conflicts, setConflicts] = useState<
     Array<{ product: string; factKey: string; kind: string; values: Array<{ claimId: string; text: string; status: string }> }>
@@ -755,6 +767,15 @@ export function QuickProfileConfirmTab({ companyId, canReview }: { companyId: st
           return rank(a.status) - rank(b.status);
         });
       setClaims(list);
+      void apiRequest<{ company: { legalName?: string; foreignTradeName?: string | null } }>(
+        `/companies/${encodeURIComponent(companyId)}/workspace/summary`,
+      )
+        .then((summary) => {
+          const company = summary.company ?? {};
+          setRegistry({ legalName: company.legalName ?? '', foreignTradeName: company.foreignTradeName ?? '' });
+          setForeignInput(company.foreignTradeName ?? '');
+        })
+        .catch(() => setRegistryLoadFailed(true));
       setConflicts(
         asArray(pick(ws, 'factConflicts'))
           .filter(isRecord)
@@ -817,8 +838,71 @@ export function QuickProfileConfirmTab({ companyId, canReview }: { companyId: st
     }
   };
 
+  const saveRegistry = async () => {
+    if (registrySaving) return;
+    setRegistrySaving(true);
+    try {
+      const trimmed = foreignInput.trim();
+      const res = await apiRequest<{ company: { foreignTradeName?: string | null } }>(
+        `/companies/${encodeURIComponent(companyId)}/registry`,
+        { method: 'PATCH', body: { foreignTradeName: trimmed || null } },
+      );
+      setRegistry((current) => (current ? { ...current, foreignTradeName: res.company.foreignTradeName ?? '' } : current));
+      setForeignInput(res.company.foreignTradeName ?? '');
+      message.success(
+        trimmed ? '对外贸易外文注册名已更新，后续单证与拟稿署名将使用新名' : '已清除外文注册名——署名将保留中文原名，系统绝不音译杜撰',
+      );
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '注册信息保存失败');
+    } finally {
+      setRegistrySaving(false);
+    }
+  };
+
   return (
     <div className="hs-grid">
+      <section className="hs-block">
+        <div className="hs-block-head">
+          <div>
+            <h2>对外贸易注册信息</h2>
+            <p>外文注册名用于外贸单证与拟稿署名，须与注册文件一致。未填写时署名保留中文原名——系统绝不音译杜撰。</p>
+          </div>
+        </div>
+        {registry ? (
+          <div className="hs-registry-grid">
+            <div className="hs-registry-row">
+              <span className="hs-registry-label">中文注册名</span>
+              <span>{registry.legalName || '—'}</span>
+            </div>
+            <div className="hs-registry-row">
+              <span className="hs-registry-label">外文注册名</span>
+              {canEditRegistry ? (
+                <span className="hs-registry-edit">
+                  <input
+                    className="hs-inline-input"
+                    value={foreignInput}
+                    placeholder="如 Sichuan Anbo Electric Power Technology Co., Ltd."
+                    aria-label="对外贸易外文注册名"
+                    onChange={(event) => setForeignInput(event.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="rg-btn rg-btn-sm rg-btn-primary"
+                    disabled={registrySaving || foreignInput.trim() === (registry.foreignTradeName || '').trim()}
+                    onClick={() => void saveRegistry()}
+                  >
+                    {registrySaving ? '保存中…' : '保存'}
+                  </button>
+                </span>
+              ) : (
+                <span>{registry.foreignTradeName || '未填写——署名保留中文原名'}</span>
+              )}
+            </div>
+          </div>
+        ) : (
+          <p className="settings-note">{registryLoadFailed ? '注册信息读取失败——请刷新重试。' : '正在读取注册信息…'}</p>
+        )}
+      </section>
       <section className="hs-block">
         <div className="hs-block-head">
           <div>

@@ -585,7 +585,7 @@ export function SettingsPage() {
       ) : null}
       {tab === 'profile' ? (
         companyId ? (
-          <QuickProfileConfirmTab companyId={companyId} canReview={canReview} />
+          <QuickProfileConfirmTab companyId={companyId} canReview={canReview} canEditRegistry={isAdmin} />
         ) : (
           <p className="settings-note">尚未建立企业档案。</p>
         )

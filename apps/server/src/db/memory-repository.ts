@@ -523,6 +523,18 @@ export class MemoryRepository implements Repository {
     return company;
   }
 
+  async updateCompanyRegistry(
+    principal: Principal,
+    companyId: string,
+    patch: { foreignTradeName?: string | null },
+  ): Promise<Company | null> {
+    const company = this.companies.get(companyId);
+    if (!company || company.tenantId !== principal.tenantId) return null;
+    const updated: Company = { ...company, foreignTradeName: patch.foreignTradeName ?? null };
+    this.companies.set(companyId, updated);
+    return updated;
+  }
+
   async getCompany(principal: Principal, companyId: string): Promise<Company | null> {
     const company = this.companies.get(companyId);
     return company?.tenantId === principal.tenantId ? company : null;

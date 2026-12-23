@@ -765,6 +765,21 @@ export class PostgresRepository implements Repository {
     });
   }
 
+  async updateCompanyRegistry(
+    principal: Principal,
+    companyId: string,
+    patch: { foreignTradeName?: string | null },
+  ): Promise<Company | null> {
+    return this.tenantTx(principal.tenantId, async (client) => {
+      const result = await client.query('UPDATE companies SET foreign_trade_name=$3 WHERE tenant_id=$1 AND id=$2 RETURNING *', [
+        principal.tenantId,
+        companyId,
+        patch.foreignTradeName ?? null,
+      ]);
+      return result.rows[0] ? mapCompany(result.rows[0]) : null;
+    });
+  }
+
   async getCompany(principal: Principal, companyId: string): Promise<Company | null> {
     return this.tenantTx(principal.tenantId, async (client) => {
       const result = await client.query('SELECT * FROM companies WHERE tenant_id=$1 AND id=$2', [principal.tenantId, companyId]);
