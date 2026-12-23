@@ -325,7 +325,7 @@ type RetryPolicy = { maximumAttempts: number, initialIntervalMs: number, backoff
    - **槽位登记簿**（`GET model-slots`）：文档七槽位（找客/背调/触达/深挖/多模态/翻译/兜底）+内容生成+主对话如实增补；系统真实拓扑是**车道结构**（情报/执行/多模态/主对话四车道），槽位是能力分组呈现层，每能力标注实际承载车道——不虚构「逐槽位独立配置」的假象。登记内容全部从装配事实推导（env+实例 getStatus），与运行时同源无漂移；前端设置页「模型与能力」页签呈现。
    - **能力上限登记**：机制本存在（步数上限/超时/压缩/重试耗尽死信），BE-10 聚合作呈现事实源（`deriveCapabilityLimits`），逐车道列出限值与执行口径；外发另受审批链硬约束——任何未过审批的触达不出系统。
    - **余额主动预警**（`model/balance-watch.ts`）：每 6 小时真实探测 DeepSeek 余额（共享缓存，成本可忽略），低位经 announce 升级主对话（按日 dedupeKey 幂等）——被动面板之外的主动告警。OpenAI 无公开余额接口，其余额耗尽经降级事件链呈现，不假装覆盖。
-   - **单价登记簿**（`model_price_book` 表）：按供应商+模型登记输入/输出单价（每百万 tokens），PUT 需管理员；BE-12 计量计费以本表折算成本。
+   - **单价登记簿**（`model_price_book` 表）：按供应商+模型登记输入/输出单价（每百万 tokens），PUT 需管理员；BE-12 计量计费以本表折算成本。审计纪律（2026-12-24 实弹修复）：`appendAudit` 调用点**严禁 `.catch` 吞错**——审计失败必须响亮抛出，且 `entityId` 受 `audit_events.entity_id` uuid 列型约束，非 uuid 自然键只能入 before/after 载荷（修复前两者叠加致单价登记审计自建成功能零落痕而不自知；memory 仓储不做类型校验，此类缺陷只有 pg 实弹能暴露——单价簿行级 uuid 已透出 `ModelPriceEntry.id` 供锚定）。
 
 8. **BE-11 知识库管线缝隙修复（2026-12-19）**——核对报告裁定「无核准即引用」不属实（核准链是系统级纵深主链），真缝隙修复如下：
    - **三条窄路**：①`enterprise_search_sources` 检索摘要行携带「尚未核准不能作为对外承诺」警示（transcript 压缩后仍存活，此前只在 output.usage 字段）；②契约身份行（aiIdentity 主营陈述）只由 `confirmed`（已核准且证据锚定）产品构成——pending 产品不再混入身份陈述；③基线沟通边界未经人工修订锁定时在 AI 作业契约中逐条标注 `[沟通边界·待核准]`（仅作收紧性参考），人工修订后转正。

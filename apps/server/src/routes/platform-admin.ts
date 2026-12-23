@@ -155,17 +155,18 @@ export async function registerPlatformAdminRoutes(
         passwordHash: await hashPassword(body.password),
       });
       const seedCents = body.seedCents ?? env.NEW_TENANT_CREDIT_CENTS;
+      // 种子额度失败不得吞错：审计随之落 seedCents 会与事实分叉（声称已授信实则未到账）。
+      // 失败正态即响亮抛出——DB 级故障下后续 appendAudit 亦同库失败，无额外损失；
+      // 幂等冲突不可达（重试开户先撞 EMAIL_ALREADY_REGISTERED）。
       if (seedCents > 0 && metering) {
-        await metering
-          .adjustBalance(
-            created.tenant.id,
-            seedCents,
-            'ADJUSTMENT',
-            '新租户启用额度（$' + (seedCents / 100).toFixed(2) + '）',
-            undefined,
-            'tenant-seed:' + created.tenant.id,
-          )
-          .catch(() => undefined);
+        await metering.adjustBalance(
+          created.tenant.id,
+          seedCents,
+          'ADJUSTMENT',
+          '新租户启用额度（$' + (seedCents / 100).toFixed(2) + '）',
+          undefined,
+          'tenant-seed:' + created.tenant.id,
+        );
       }
       await repository.appendAudit(request.user, {
         action: 'platform.tenant_provisioned',

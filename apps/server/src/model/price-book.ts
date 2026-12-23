@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 /**
  * BE-10 · 模型单价登记簿（model_price_book 表）。
  * 按 供应商+模型 维度登记输入/输出单价（每百万 tokens），BE-12 计量计费以本表折算成本。
@@ -5,6 +7,8 @@
  */
 
 export type ModelPriceEntry = {
+  /** 行级 uuid——审计实体引用（audit_events.entity_id 为 uuid 类型）与留痕锚点。 */
+  id: string;
   provider: string;
   model: string;
   inputPricePerMillion: number;
@@ -19,7 +23,7 @@ export type ModelPriceEntry = {
 
 export interface ModelPriceBook {
   list(): Promise<ModelPriceEntry[]>;
-  upsert(entry: Omit<ModelPriceEntry, 'updatedAt'>): Promise<ModelPriceEntry>;
+  upsert(entry: Omit<ModelPriceEntry, 'id' | 'updatedAt'>): Promise<ModelPriceEntry>;
 }
 
 export function createMemoryModelPriceBook(): ModelPriceBook {
@@ -29,8 +33,9 @@ export function createMemoryModelPriceBook(): ModelPriceBook {
       return [...rows.values()].sort((a, b) => (a.provider + a.model).localeCompare(b.provider + b.model));
     },
     async upsert(entry) {
-      const row: ModelPriceEntry = { ...entry, updatedAt: new Date().toISOString() };
-      rows.set(`${entry.provider}/${entry.model}`, row);
+      const key = `${entry.provider}/${entry.model}`;
+      const row: ModelPriceEntry = { ...entry, id: rows.get(key)?.id ?? randomUUID(), updatedAt: new Date().toISOString() };
+      rows.set(key, row);
       return row;
     },
   };
@@ -40,6 +45,7 @@ type Queryable = { query(text: string, params?: unknown[]): Promise<{ rows: Arra
 
 export function createPostgresModelPriceBook(pool: Queryable): ModelPriceBook {
   const mapRow = (row: Record<string, unknown>): ModelPriceEntry => ({
+    id: String(row.id),
     provider: String(row.provider),
     model: String(row.model),
     inputPricePerMillion: Number(row.input_price_per_million ?? 0),

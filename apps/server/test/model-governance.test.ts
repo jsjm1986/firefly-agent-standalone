@@ -290,8 +290,8 @@ describe('BE-10 模型槽位端点', () => {
   });
 
   it('PUT model-prices 普通成员 403，OWNER 登记成功', async () => {
-    const { app } = await createTestApp();
-    const { token, company } = await registerUser(app);
+    const { app, repository } = await createTestApp();
+    const { token, company, principal } = await registerUser(app);
     // 注册接口创建者即 OWNER
     const res = await app.inject({
       method: 'PUT',
@@ -306,6 +306,12 @@ describe('BE-10 模型槽位端点', () => {
     const view = await app.inject({ method: 'GET', url: `/api/v1/companies/${company.id}/model-slots`, headers: auth(token) });
     const prices = (view.json() as { prices: Array<{ model: string }> }).prices;
     expect(prices.some((p) => p.model === 'deepseek-flash')).toBe(true);
+    // 审计留痕行为锁：entityId 必须是行级 uuid（audit_events.entity_id 为 uuid 类型）——
+    // 修复前端点传 provider/model 自然键，pg 下类型错误被吞错链静默，双环境零落痕。
+    const audits = await repository.listAudit(principal as never, 20);
+    const priceAudit = audits.find((a) => a.action === 'model_price_upserted');
+    expect(priceAudit).toBeTruthy();
+    expect(priceAudit?.entityId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
     await app.close();
   });
 

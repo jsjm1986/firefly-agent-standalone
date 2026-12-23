@@ -166,15 +166,15 @@ export function registerModelSlotsRoutes(app: FastifyInstance, deps: ModelSlotsD
     const before = (await deps.modelPriceBook.list()).find((row) => row.provider === body.provider && row.model === body.model) ?? null;
     const entry = await deps.modelPriceBook.upsert({ ...body, pricePerMinute: body.pricePerMinute ?? null });
     deps.invalidatePriceCache?.();
-    await repository
-      .appendAudit(request.user, {
-        action: 'model_price_upserted',
-        entityType: 'model_price',
-        entityId: body.provider + '/' + body.model,
-        before: before as never,
-        after: { ...entry, actorCompanyId: companyId } as never,
-      })
-      .catch(() => undefined);
+    // 审计失败必须响亮抛出——计费完整性的留痕缺口不容吞没（修复前 .catch 吞错 +
+    // entityId 传非 uuid 自然键双因叠加，本端点审计自建成功能在生产库零落痕）。
+    await repository.appendAudit(request.user, {
+      action: 'model_price_upserted',
+      entityType: 'model_price',
+      entityId: entry.id,
+      before: before as never,
+      after: { ...entry, actorCompanyId: companyId } as never,
+    });
     return { ok: true, entry };
   });
 }
