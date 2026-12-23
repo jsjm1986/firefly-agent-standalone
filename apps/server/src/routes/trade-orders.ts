@@ -456,7 +456,16 @@ export async function orderDocumentReferences(
   if (shipmentReference) {
     const shipments = order.entries.filter((entry) => entry.type === 'SHIPMENT');
     const matched = shipments.find((entry) => entry.reference === shipmentReference);
-    if (!matched) throw new AppError(422, 'SHIPMENT_NOT_RECORDED', '请先为这笔订单登记对应的出运凭据');
+    if (!matched) {
+      if (!shipments.length) throw new AppError(422, 'SHIPMENT_NOT_RECORDED', '请先为这笔订单登记对应的出运凭据');
+      throw new AppError(
+        422,
+        'SHIPMENT_NOT_RECORDED',
+        '该交付凭据未在此订单下登记。已登记批次：' +
+          shipments.map((entry) => entry.reference).join('、') +
+          '——请核对编号，或为实际出运先登记凭据',
+      );
+    }
     if (matched.items?.length) {
       const items = matched.items.map((i) => {
         const line = order.goods.find((g) => g.id === i.id);

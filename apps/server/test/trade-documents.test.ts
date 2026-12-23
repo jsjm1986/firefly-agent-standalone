@@ -171,4 +171,112 @@ describe('贸易单证确定性 API', () => {
     expect(badQuote.json().error.code).toBe('QUOTE_NOT_FOUND');
     await app.close();
   });
+
+  it('批次引用不匹配时错误列出已登记批次，零批次保持登记引导', async () => {
+    /* 出运凭据是单证真实性的锚点。引用编号笔误时，仅说「请先登记」会误导用户重复登记；
+     * 列出已登记批次让错误可行动化——用户一眼看出是笔误还是真缺登记。 */
+    const { app, repository } = await createDeterministicTestApp();
+    const user = await registerUser(app);
+    const principal = principalOf(user);
+    const company = await repository.createCompany(principal, { legalName: '批次锁定制造有限公司', displayName: '批次锁定' });
+    await repository.createCustomerIntake(
+      principal,
+      company.id,
+      [{ legalName: '真实采购商', countryCode: 'VN', domain: 'real-buyer.vn' }],
+      false,
+    );
+    const customer = (await repository.listCustomers(principal, company.id))[0];
+    if (!customer) throw new Error('测试客户创建失败');
+    const input = tradeCore.demo();
+    input.customerId = customer.id;
+    input.simulation = false;
+    const quoteCreated = await app.inject({
+      method: 'POST',
+      url: `/api/v1/companies/${company.id}/quotations`,
+      headers: { ...auth(user.token), 'idempotency-key': randomUUID() },
+      payload: input,
+    });
+    if (quoteCreated.statusCode !== 201) throw new Error(`报价创建失败：${quoteCreated.body}`);
+    const quote = quoteCreated.json().version as { id: string };
+    const ordersUrl = `/api/v1/companies/${company.id}/trade-orders`;
+    const created = await app.inject({
+      method: 'POST',
+      url: ordersUrl,
+      headers: auth(user.token),
+      payload: {
+        quoteId: quote.id,
+        orderRef: 'PO-LOCK-1',
+        confirmation: '买家邮件确认',
+        shipDueAt: '2027-02-10',
+        paymentDueAt: '2027-02-05',
+        repurchaseAt: null,
+      },
+    });
+    expect(created.statusCode).toBe(200);
+    const order = created.json().order as { id: string; revision: number };
+    const recorded = await app.inject({
+      method: 'PATCH',
+      url: `${ordersUrl}/${order.id}`,
+      headers: auth(user.token),
+      payload: {
+        revision: order.revision,
+        action: 'RECORD',
+        entry: { type: 'SHIPMENT', reference: 'EXW-PICKUP-01', occurredOn: '2026-12-23', final: true },
+      },
+    });
+    expect(recorded.statusCode).toBe(200);
+
+    const url = `/api/v1/companies/${company.id}/quotations/${quote.id}/documents`;
+    const packing = {
+      type: 'PACKING',
+      orderRef: 'PO-LOCK-1',
+      packages: '12',
+      marks: 'ANBO / CTN 1-12',
+      netKg: '100',
+      grossKg: '120',
+    };
+    const typo = await app.inject({
+      method: 'POST',
+      url,
+      headers: auth(user.token),
+      payload: { ...packing, orderId: order.id, shipmentRef: 'EXW-PICKUP-O1' },
+    });
+    expect(typo.statusCode).toBe(422);
+    expect(typo.json().error.code).toBe('SHIPMENT_NOT_RECORDED');
+    expect(typo.json().error.message).toContain('EXW-PICKUP-01');
+    expect(typo.json().error.message).toContain('已登记批次');
+
+    const bare = await app.inject({
+      method: 'POST',
+      url: ordersUrl,
+      headers: auth(user.token),
+      payload: {
+        quoteId: quote.id,
+        orderRef: 'PO-LOCK-2',
+        confirmation: '买家邮件确认',
+        shipDueAt: null,
+        paymentDueAt: null,
+        repurchaseAt: null,
+      },
+    });
+    const bareOrder = bare.json().order as { id: string };
+    const missing = await app.inject({
+      method: 'POST',
+      url,
+      headers: auth(user.token),
+      payload: { ...packing, orderRef: 'PO-LOCK-2', orderId: bareOrder.id, shipmentRef: 'WHATEVER-1' },
+    });
+    expect(missing.statusCode).toBe(422);
+    expect(missing.json().error.message).toBe('请先为这笔订单登记对应的出运凭据');
+
+    const matched = await app.inject({
+      method: 'POST',
+      url,
+      headers: auth(user.token),
+      payload: { ...packing, orderId: order.id, shipmentRef: 'EXW-PICKUP-01' },
+    });
+    expect(matched.statusCode).toBe(200);
+    expect(matched.json().document.shipmentRef).toBe('EXW-PICKUP-01');
+    await app.close();
+  });
 });
