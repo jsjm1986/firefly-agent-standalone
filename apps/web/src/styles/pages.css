@@ -4721,3 +4721,24 @@
   flex-shrink: 0;
   white-space: nowrap;
 }
+
+/* 凭据引用候选行——下拉内双行结构：上行日期·方向·渠道元信息，下行原文摘要。
+   单证室语言：元信息小号 muted、摘要正文色单行截断，tabular-nums 对齐日期。 */
+.evidence-candidate {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 2px 0;
+  line-height: 1.45;
+}
+.evidence-candidate-meta {
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.evidence-candidate-excerpt {
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

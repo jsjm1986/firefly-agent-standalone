@@ -1,4 +1,4 @@
-import { Alert, Button, Checkbox, Form, Input, Modal, Select, Space, Tag } from 'antd';
+import { Alert, AutoComplete, Button, Checkbox, Form, Input, Modal, Select, Space, Tag } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { quotationUrl, useWorkspace } from '../WorkspaceScope';
@@ -19,6 +19,7 @@ export type TradeOrder = Deadlines & {
   service?: boolean;
   id: string;
   quoteId: string;
+  customerId: string;
   orderRef: string;
   confirmation: string;
   revision: number;
@@ -35,6 +36,24 @@ export type TradeOrder = Deadlines & {
   due: string[];
 };
 const ENTRY_LABELS = { SHIPMENT: '交付', PAYMENT: '到账', REPURCHASE: '复购跟进', REVERSAL: '冲销误登记收款' };
+/* 凭据引用占位示例按类型分流：外部单证编号只能手填（系统无法预知银行/物流单号），
+ * 沟通记录类引用则可下拉选取系统内真实往来——候选由服务端按客户最近往来给出。 */
+const REFERENCE_PLACEHOLDERS: Record<TradeEntry['type'], string> = {
+  PAYMENT: 'TT 水单号 / 银行回单号，或从下方选取到账沟通记录',
+  SHIPMENT: '提单号 B/L No. / 提货签收单号，或从下方选取交付沟通记录',
+  REPURCHASE: '从下方选取沟通记录，或填写合同 / 意向编号',
+  REVERSAL: '银行退回单号或更正说明，或从下方选取沟通记录',
+};
+const CHANNEL_LABELS: Record<string, string> = { EMAIL: '邮件', WHATSAPP: 'WhatsApp', LINKEDIN: 'LinkedIn', FACEBOOK: 'Facebook' };
+const DIRECTION_LABELS: Record<string, string> = { INBOUND: '客户来信', OUTBOUND: '我方去信' };
+type EvidenceCandidate = { messageId: string; occurredAt: string; direction: string; channelType: string; excerpt: string };
+const citationOf = (candidate: EvidenceCandidate) => {
+  const date = candidate.occurredAt.slice(0, 10);
+  const who = DIRECTION_LABELS[candidate.direction] ?? '沟通记录';
+  const channel = CHANNEL_LABELS[candidate.channelType] ?? candidate.channelType;
+  const excerpt = candidate.excerpt.length > 30 ? candidate.excerpt.slice(0, 30) + '…' : candidate.excerpt;
+  return `${date} ${who}（${channel}）：${excerpt}`;
+};
 const DEADLINES = [
   { name: 'shipDueAt', label: '承诺交付日期' },
   { name: 'paymentDueAt', label: '约定收款日期' },
@@ -94,13 +113,24 @@ export function TradeOrdersPanel({
   const [saveError, setSaveError] = useState('');
   const [form] = Form.useForm();
   const [dueOnly, setDueOnly] = useState(false);
+  const [candidates, setCandidates] = useState<EvidenceCandidate[]>([]);
 
   const open = (target: Editor) => {
     form.resetFields();
     setSaveError('');
     setEntryType('SHIPMENT');
-    if (target.type === 'entry')
+    setCandidates([]);
+    if (target.type === 'entry') {
       form.setFieldsValue({ entryType: 'SHIPMENT', occurredOn: today, final: !target.order.entries.some((e) => e.type === 'SHIPMENT') });
+      /* 沟通记录候选懒取：打开凭据模态才按该订单客户拉最近往来。
+       * 失败不阻断主链——下拉退化为纯手填，与旧行为一致。 */
+      if (target.order.customerId)
+        void apiRequest<{ candidates: EvidenceCandidate[] }>(
+          `${base}/evidence-candidates?customerId=${encodeURIComponent(target.order.customerId)}`,
+        )
+          .then((data) => setCandidates(data.candidates))
+          .catch(() => setCandidates([]));
+    }
     if (target.type === 'schedule') form.setFieldsValue(Object.fromEntries(DEADLINES.map(({ name }) => [name, target.order[name] ?? ''])));
     setEditor(target);
   };
@@ -289,7 +319,25 @@ export function TradeOrdersPanel({
                 <Select options={Object.entries(ENTRY_LABELS).map(([value, label]) => ({ value, label }))} onChange={setEntryType} />
               </Form.Item>
               <Form.Item name="reference" label="凭据编号或沟通记录" rules={[{ required: true }]}>
-                <Input maxLength={160} />
+                <AutoComplete
+                  maxLength={160}
+                  placeholder={REFERENCE_PLACEHOLDERS[entryType]}
+                  options={candidates.map((candidate) => {
+                    const citation = citationOf(candidate);
+                    return {
+                      value: citation,
+                      label: (
+                        <div className="evidence-candidate">
+                          <span className="evidence-candidate-meta">
+                            {candidate.occurredAt.slice(0, 10)} · {DIRECTION_LABELS[candidate.direction] ?? '沟通记录'} ·{' '}
+                            {CHANNEL_LABELS[candidate.channelType] ?? candidate.channelType}
+                          </span>
+                          <span className="evidence-candidate-excerpt">{candidate.excerpt}</span>
+                        </div>
+                      ),
+                    };
+                  })}
+                />
               </Form.Item>
               <Form.Item name="occurredOn" label="实际发生日期" rules={[{ required: true }]}>
                 <Input type="date" max={today} />

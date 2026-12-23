@@ -489,6 +489,28 @@ export async function registerTradeOrderRoutes(app: FastifyInstance, repository:
     const today = businessDate(new Date(), timeZone);
     return { items: await listTradeOrders(repository, request.user, companyId, today), today, timeZone };
   });
+  /* 凭据引用候选：履约凭据的真实性依赖可回溯的证据指针。外部单证编号（TT 水单/提单）
+   * 只能手填，但「沟通记录」类引用可直接指向系统内真实往来——服务端按客户取最近往来，
+   * 摘要去换行截断，复核人凭日期+摘要即可在收件箱定位原件，杜绝凭空虚构引用。 */
+  app.get(base + '/evidence-candidates', { preHandler: authenticate }, async (request) => {
+    const { companyId } = params.parse(request.params);
+    const { customerId } = z.object({ customerId: z.string().uuid() }).parse(request.query);
+    const customer = await repository.getCustomer(request.user, customerId);
+    if (!customer || customer.companyId !== companyId) throw new AppError(404, 'CUSTOMER_NOT_FOUND', '客户不存在');
+    const conversation = await repository.getCustomerConversation(request.user, customerId);
+    if (!conversation) return { candidates: [] };
+    const recent = await repository.listRecentConversationMessages(request.user, [conversation.id], 12);
+    const messages = recent.get(conversation.id)?.messages ?? [];
+    return {
+      candidates: messages.map((message) => ({
+        messageId: message.id,
+        occurredAt: message.occurredAt,
+        direction: message.direction,
+        channelType: message.channelType,
+        excerpt: message.originalText.replace(/\s+/g, ' ').trim().slice(0, 60),
+      })),
+    };
+  });
   app.put(base + '/time-zone', { preHandler: requireRole('OWNER', 'ADMIN') }, async (request) => {
     const { companyId } = params.parse(request.params);
     if (!(await repository.getCompany(request.user, companyId))) throw absent();
