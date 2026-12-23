@@ -65,6 +65,35 @@ export function parseThread(payload: unknown): Thread | null {
   };
 }
 
+/** 初始/续页窗口大小：150 事件约覆盖十数轮重工具对话——渲染折叠闸（最近 14 轮）为第一体验层，分页为其下的传输收口。 */
+export const THREAD_EVENTS_PAGE_SIZE = 150;
+
+type EventsPage = { events: ThreadEvent[]; hasMore: boolean; oldestSeq: number | null };
+
+/** GET /threads/:id/events 响应防御性解析：events 可能是 { events, hasMore, oldestSeq } 或直接数组（兼容全量回放形态）。 */
+function parseEventsPage(payload: unknown): EventsPage {
+  const events = parseThreadEvents(payload);
+  const record = isRecord(payload) ? payload : {};
+  const hasMore = record.hasMore === true;
+  const oldestSeq = typeof record.oldestSeq === 'number' ? record.oldestSeq : (events[0]?.seq ?? null);
+  return { events, hasMore, oldestSeq };
+}
+
+/** 按 seq 去重并入缓冲并保持升序——同一事件可能被相邻两页/最新窗重复覆盖。 */
+function mergeEventsIntoBuffer(bufferRef: { current: ThreadEvent[] }, page: EventsPage): void {
+  if (!page.events.length) return;
+  const seen = new Set(bufferRef.current.map((event) => event.seq));
+  const merged = [...bufferRef.current];
+  for (const event of page.events) {
+    if (!seen.has(event.seq)) {
+      seen.add(event.seq);
+      merged.push(event);
+    }
+  }
+  merged.sort((a, b) => a.seq - b.seq);
+  bufferRef.current = merged;
+}
+
 /** GET /threads/:id 响应防御性解析：events 可能是 { events: [...] } 或直接数组。 */
 function parseThreadEvents(payload: unknown): ThreadEvent[] {
   const list = Array.isArray(payload) ? payload : asArray(pick(payload, 'events'));
@@ -87,8 +116,16 @@ export function useThreadStream(threadId: string | null, reloadNonce = 0) {
   const [stream, setStream] = useState<StreamState>(initialStreamState);
   const [phase, setPhase] = useState<StreamPhase>('idle');
   const [notice, setNotice] = useState<string>('');
+  const [hasMoreHistory, setHasMoreHistory] = useState(false);
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
   const generationRef = useRef(0);
   const sseRef = useRef<SseConnection | null>(null);
+  // 事件缓冲：已落库事件的并集（seq 升序去重）——loadEarlier/resync 的全量重归并事实源；
+  // SSE 增量事件不在其中（会以 ThreadEvent 形态存于服务端，续取时自然并入）。
+  const eventsRef = useRef<ThreadEvent[]>([]);
+  const oldestSeqRef = useRef<number | null>(null);
+  const hasMoreRef = useRef(false);
+  const loadingEarlierRef = useRef(false);
 
   useEffect(() => {
     if (!threadId) {
@@ -100,6 +137,12 @@ export function useThreadStream(threadId: string | null, reloadNonce = 0) {
     setPhase('loading');
     setNotice('');
     setStream(initialStreamState());
+    eventsRef.current = [];
+    oldestSeqRef.current = null;
+    hasMoreRef.current = false;
+    setHasMoreHistory(false);
+    loadingEarlierRef.current = false;
+    setLoadingEarlier(false);
 
     let sse: SseConnection | null = null;
     let cancelled = false;
@@ -113,9 +156,12 @@ export function useThreadStream(threadId: string | null, reloadNonce = 0) {
       if (resyncing || cancelled || generationRef.current !== generation) return;
       resyncing = true;
       try {
-        const detail = await apiRequest<ThreadDetail | ThreadEvent[]>(`/threads/${encodeURIComponent(threadId)}/events`);
+        const detail = await apiRequest<ThreadDetail | ThreadEvent[]>(
+          `/threads/${encodeURIComponent(threadId)}/events?limit=${THREAD_EVENTS_PAGE_SIZE}`,
+        );
         if (cancelled || generationRef.current !== generation) return;
-        let next = applyHistoryEvents(parseThreadEvents(detail));
+        mergeEventsIntoBuffer(eventsRef, parseEventsPage(detail));
+        let next = applyHistoryEvents(eventsRef.current);
         for (const payload of queuedEvents.splice(0)) {
           if (isRecord(payload) && typeof payload.type === 'string') {
             next = applyAgentEvent(next, payload as never);
@@ -165,9 +211,17 @@ export function useThreadStream(threadId: string | null, reloadNonce = 0) {
 
     void (async () => {
       try {
-        const detail = await apiRequest<ThreadDetail | ThreadEvent[]>(`/threads/${encodeURIComponent(threadId)}/events`);
+        const detail = await apiRequest<ThreadDetail | ThreadEvent[]>(
+          `/threads/${encodeURIComponent(threadId)}/events?limit=${THREAD_EVENTS_PAGE_SIZE}`,
+        );
         if (cancelled || generationRef.current !== generation) return;
-        const events = parseThreadEvents(detail);
+        const page = parseEventsPage(detail);
+        eventsRef.current = [];
+        mergeEventsIntoBuffer(eventsRef, page);
+        oldestSeqRef.current = page.oldestSeq;
+        hasMoreRef.current = page.hasMore;
+        setHasMoreHistory(page.hasMore);
+        const events = eventsRef.current;
         const maxSeq = events.reduce((max, ev) => (ev.seq > max ? ev.seq : max), 0);
         setStream(applyHistoryEvents(events));
         setPhase('ready');
@@ -186,6 +240,40 @@ export function useThreadStream(threadId: string | null, reloadNonce = 0) {
     };
     // reloadNonce 变化（手动重试）触发完整重载与 SSE 重建。
   }, [threadId, reloadNonce]);
+
+  /** 加载更早历史窗口：续页与最新窗并发取回，并入缓冲全量重归并——
+   *  SSE 期间落库的事件由最新窗自然覆盖，进行中到达的增量经 upsert 幂等叠加，收敛正确。 */
+  const loadEarlier = useCallback(async (): Promise<void> => {
+    if (!threadId || loadingEarlierRef.current) return;
+    const before = oldestSeqRef.current;
+    if (before == null || !hasMoreRef.current) return;
+    const generation = generationRef.current;
+    loadingEarlierRef.current = true;
+    setLoadingEarlier(true);
+    try {
+      const [older, latest] = await Promise.all([
+        apiRequest<unknown>(`/threads/${encodeURIComponent(threadId)}/events?limit=${THREAD_EVENTS_PAGE_SIZE}&beforeSeq=${before}`),
+        apiRequest<unknown>(`/threads/${encodeURIComponent(threadId)}/events?limit=${THREAD_EVENTS_PAGE_SIZE}`),
+      ]);
+      if (generationRef.current !== generation) return;
+      const olderPage = parseEventsPage(older);
+      mergeEventsIntoBuffer(eventsRef, olderPage);
+      mergeEventsIntoBuffer(eventsRef, parseEventsPage(latest));
+      oldestSeqRef.current = olderPage.oldestSeq;
+      hasMoreRef.current = olderPage.hasMore;
+      setHasMoreHistory(olderPage.hasMore);
+      setStream((previous) => {
+        const reduced = applyHistoryEvents(eventsRef.current);
+        // 保留实时运行状态——重归并可能丢失 SSE 期间到达但尚未落库入窗的瞬时状态。
+        return { ...reduced, runStatus: previous.runStatus, activeRunId: previous.activeRunId };
+      });
+    } catch {
+      // 失败保持现状：按钮可重试，不影响已加载内容。
+    } finally {
+      loadingEarlierRef.current = false;
+      setLoadingEarlier(false);
+    }
+  }, [threadId]);
 
   /** 发送用户消息或插话。返回是否成功送达。 */
   const sendMessage = useCallback(
@@ -263,5 +351,16 @@ export function useThreadStream(threadId: string | null, reloadNonce = 0) {
     }));
   }, []);
 
-  return { stream, phase, notice, sendMessage, cancelRun, dispatchAction, markApprovalDecided };
+  return {
+    stream,
+    phase,
+    notice,
+    sendMessage,
+    cancelRun,
+    dispatchAction,
+    markApprovalDecided,
+    hasMoreHistory,
+    loadingEarlier,
+    loadEarlier,
+  };
 }

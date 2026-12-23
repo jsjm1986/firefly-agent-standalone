@@ -691,6 +691,9 @@ export function MessageStream({
   onQuickPrompt,
   onRetryLast,
   welcome,
+  hasMoreHistory,
+  loadingEarlier,
+  onLoadEarlier,
 }: {
   items: StreamItem[];
   threadId: string;
@@ -699,10 +702,17 @@ export function MessageStream({
   onQuickPrompt?: (prompt: string) => void;
   onRetryLast?: () => void;
   welcome?: WelcomeDossierProps;
+  /** 服务端还有未加载的更早事件窗口。 */
+  hasMoreHistory?: boolean;
+  loadingEarlier?: boolean;
+  onLoadEarlier?: () => void;
 }) {
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const pinnedRef = useRef(true);
+  // 前插锚定：loadEarlier 触发时记录首条目 key 与滚动几何，prepend 生效后按增量补偿 scrollTop——
+  // 用户正在阅读的条目纹丝不动（浏览器 overflow-anchor 对顶部插入不可靠，须手动补偿）。
+  const prependAnchorRef = useRef<{ firstKey: string | undefined; scrollHeight: number; scrollTop: number } | null>(null);
   const [showAllHistory, setShowAllHistory] = useState(false);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
 
@@ -732,6 +742,18 @@ export function MessageStream({
   // 就地更新（ui 块替换、流式文本增长）不动滚动条——复核批准、草稿刷新等
   // 原地刷新场景由浏览器原生滚动锚定（overflow-anchor）接管，交互位置纹丝不动；
   // 流式增长期间的持续跟随则由下方 ResizeObserver 的增长钉底承担。
+  // 前插补偿先于结构跟随执行： prepend 造成的结构变化不该触发钉底跳转（用户本就脱离底部阅读）。
+  useEffect(() => {
+    const anchor = prependAnchorRef.current;
+    const container = containerRef.current;
+    if (!anchor || !container) return;
+    if (items[0]?.key === anchor.firstKey) return; // 尚未 prepend（可能是其他更新）
+    prependAnchorRef.current = null;
+    const delta = container.scrollHeight - anchor.scrollHeight;
+    if (delta > 0) container.scrollTop = anchor.scrollTop + delta;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [items]);
+
   const structureKey = items.map((item) => item.key).join('');
   const prevStructureRef = useRef<string | null>(null);
   useEffect(() => {
@@ -880,6 +902,26 @@ export function MessageStream({
         : 0;
   const visibleTurns = hiddenTurnCount ? turns.slice(hiddenTurnCount) : turns;
 
+  const loadEarlierBar =
+    hasMoreHistory && onLoadEarlier ? (
+      <div className="stream-history-fold stream-load-earlier">
+        <button
+          type="button"
+          disabled={loadingEarlier}
+          onClick={() => {
+            const container = containerRef.current;
+            if (container) {
+              prependAnchorRef.current = { firstKey: items[0]?.key, scrollHeight: container.scrollHeight, scrollTop: container.scrollTop };
+            }
+            onLoadEarlier();
+          }}
+        >
+          {loadingEarlier ? '正在加载更早记录…' : '加载更早的记录'}
+        </button>
+        <span>{loadingEarlier ? '正在从卷宗取回更早回合' : '更早的对话记录尚未载入，按需取回'}</span>
+      </div>
+    ) : null;
+
   const historyFold = hiddenTurnCount ? (
     <div className="stream-history-fold">
       <button type="button" onClick={() => setShowAllHistory(true)}>
@@ -964,6 +1006,7 @@ export function MessageStream({
     <div className="stream-viewport">
       <div className="stream-scroll" ref={containerRef}>
         <div className="stream-column">
+          {loadEarlierBar}
           {historyFold}
           {visibleTurns.map((turn) => {
             const time = formatEntryTime(turn.time);

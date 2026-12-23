@@ -223,18 +223,31 @@ export class PostgresHarnessStore implements HarnessStore {
     });
   }
 
-  async listEvents(threadId: string, opts?: { sinceSeq?: number }): Promise<ThreadEvent[]> {
+  async listEvents(threadId: string, opts?: { sinceSeq?: number; beforeSeq?: number; limit?: number }): Promise<ThreadEvent[]> {
     const tenantId = await this.lookupThreadTenant(threadId);
     if (!tenantId) return [];
     return this.tenantTx(tenantId, async (client) => {
-      const result =
-        opts?.sinceSeq != null
-          ? await client.query('SELECT * FROM thread_events WHERE thread_id=$1 AND tenant_id=$2 AND seq>$3 ORDER BY seq ASC', [
-              threadId,
-              tenantId,
-              opts.sinceSeq,
-            ])
-          : await client.query('SELECT * FROM thread_events WHERE thread_id=$1 AND tenant_id=$2 ORDER BY seq ASC', [threadId, tenantId]);
+      const conds = ['thread_id=$1', 'tenant_id=$2'];
+      const params: unknown[] = [threadId, tenantId];
+      if (opts?.sinceSeq != null) {
+        params.push(opts.sinceSeq);
+        conds.push(`seq>$${params.length}`);
+      }
+      if (opts?.beforeSeq != null) {
+        params.push(opts.beforeSeq);
+        conds.push(`seq<$${params.length}`);
+      }
+      // limit 走 DESC+翻转：游标回翻只读窗口内最新 N 行——避免为取末页正序扫描整线程。
+      // （payload 大行是全量回放 1MB+ 载荷的主要成本源，窗口化后 DB 读量同步收口。）
+      if (opts?.limit != null) {
+        params.push(opts.limit);
+        const result = await client.query(
+          `SELECT * FROM thread_events WHERE ${conds.join(' AND ')} ORDER BY seq DESC LIMIT $${params.length}`,
+          params,
+        );
+        return result.rows.reverse().map(mapEvent);
+      }
+      const result = await client.query(`SELECT * FROM thread_events WHERE ${conds.join(' AND ')} ORDER BY seq ASC`, params);
       return result.rows.map(mapEvent);
     });
   }

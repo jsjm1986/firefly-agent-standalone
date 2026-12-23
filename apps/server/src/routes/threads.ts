@@ -1205,10 +1205,29 @@ export async function registerThreadRoutes(app: FastifyInstance, ctx: ThreadRout
     return { ok: true, archivedCount: toArchive.length, message: `已清理 ${toArchive.length} 条空会话` };
   });
 
+  // 游标窗口（2026-12-24 实弹驱动改造）：无参数保持全量回放兼容；
+  // limit/beforeSeq 启用分页——主对话数月累计事件全量回放 1MB+/次切换的无界增长收口。
+  // hasMore+oldestSeq 供前端「加载更早」续翻；seq 为线程内单调游标。
   app.get('/api/v1/threads/:threadId/events', { preHandler: authenticate }, async (request) => {
     const { threadId } = z.object({ threadId: z.string().uuid() }).parse(request.params);
+    const query = z
+      .object({
+        limit: z.coerce.number().int().min(1).max(500).optional(),
+        beforeSeq: z.coerce.number().int().positive().optional(),
+      })
+      .parse(request.query ?? {});
     await requireThread(ctx, threadId, request.user.tenantId);
-    return { events: await ctx.runtime.listEvents(threadId) };
+    if (query.limit == null) {
+      return { events: await ctx.runtime.listEvents(threadId) };
+    }
+    // 多取 1 条判定 hasMore——窗口外是否还有更早事件，不另发 count 查询。
+    const rows = await ctx.runtime.listEvents(threadId, {
+      limit: query.limit + 1,
+      ...(query.beforeSeq != null ? { beforeSeq: query.beforeSeq } : {}),
+    });
+    const hasMore = rows.length > query.limit;
+    const events = hasMore ? rows.slice(rows.length - query.limit) : rows;
+    return { events, hasMore, oldestSeq: events[0]?.seq ?? null };
   });
 
   // AI 成本放大闸（安全终审 Wave 1）：每条消息驱动一个 agent 回合（多次模型调用）——

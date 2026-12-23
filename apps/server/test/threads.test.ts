@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import http from 'node:http';
-import type { ChatProvider, ChatRequest, ChatResponse } from '@firefly/harness';
+import { MemoryHarnessStore, type ChatProvider, type ChatRequest, type ChatResponse } from '@firefly/harness';
 import { createTestApp, registerUser, legacyOwner, auth } from './helpers/app.js';
 
 async function setupCompany() {
@@ -769,5 +769,86 @@ describe('批次 D 统一调查入口（方案 6.1）', () => {
     });
     expect(res.statusCode).toBe(400);
     await fixture.app.close();
+  });
+});
+
+describe('threads 事件游标分页（长线程无界增长收口）', () => {
+  async function seedEvents(count: number) {
+    const harnessStore = new MemoryHarnessStore();
+    const fixture = await createTestApp({}, { harnessStore });
+    const user = await registerUser(fixture.app);
+    const created = await fixture.app.inject({
+      method: 'POST',
+      url: '/api/v1/threads',
+      headers: auth(user.token),
+      payload: {},
+    });
+    const threadId = (created.json() as { thread: { id: string } }).thread.id;
+    // 直接注入合成事件——分页语义只依赖 seq 单调性与类型载荷，与 agent 循环无关。
+    for (let i = 1; i <= count; i++) {
+      await harnessStore.appendEvent({
+        id: `evt-${i}`,
+        threadId,
+        tenantId: user.principal.tenantId,
+        type: 'agent_message',
+        payload: { content: `合成消息${i}`, step: i },
+        createdAt: new Date(Date.now() + i * 1000).toISOString(),
+      } as never);
+    }
+    return { ...fixture, user, threadId };
+  }
+
+  it('limit 窗口：返回最新 N 条 + hasMore/oldestSeq 正确', async () => {
+    const { app, user, threadId } = await seedEvents(10);
+    const res = await app.inject({ method: 'GET', url: `/api/v1/threads/${threadId}/events?limit=4`, headers: auth(user.token) });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as { events: Array<{ seq: number; payload: { content: string } }>; hasMore: boolean; oldestSeq: number };
+    expect(body.events.length).toBe(4);
+    // 最新 4 条=合成消息7-10，升序
+    expect(body.events.map((e) => e.payload.content)).toEqual(['合成消息7', '合成消息8', '合成消息9', '合成消息10']);
+    expect(body.hasMore).toBe(true);
+    expect(body.oldestSeq).toBe(body.events[0]!.seq);
+    await app.close();
+  });
+
+  it('beforeSeq 游标回翻：续页恰好耗尽时 hasMore=false', async () => {
+    const { app, user, threadId } = await seedEvents(10);
+    const first = await app.inject({ method: 'GET', url: `/api/v1/threads/${threadId}/events?limit=4`, headers: auth(user.token) });
+    const oldest = (first.json() as { oldestSeq: number }).oldestSeq;
+    const res = await app.inject({
+      method: 'GET',
+      url: `/api/v1/threads/${threadId}/events?limit=4&beforeSeq=${oldest}`,
+      headers: auth(user.token),
+    });
+    const body = res.json() as { events: Array<{ payload: { content: string } }>; hasMore: boolean; oldestSeq: number };
+    expect(body.events.map((e) => e.payload.content)).toEqual(['合成消息3', '合成消息4', '合成消息5', '合成消息6']);
+    expect(body.hasMore).toBe(true);
+    // 第三页：剩余 2 条，hasMore 必须翻 false
+    const third = await app.inject({
+      method: 'GET',
+      url: `/api/v1/threads/${threadId}/events?limit=4&beforeSeq=${body.oldestSeq}`,
+      headers: auth(user.token),
+    });
+    const tail = third.json() as { events: Array<{ payload: { content: string } }>; hasMore: boolean };
+    expect(tail.events.map((e) => e.payload.content)).toEqual(['合成消息1', '合成消息2']);
+    expect(tail.hasMore).toBe(false);
+    await app.close();
+  });
+
+  it('无参数保持全量回放兼容（契约不破碎）', async () => {
+    const { app, user, threadId } = await seedEvents(6);
+    const res = await app.inject({ method: 'GET', url: `/api/v1/threads/${threadId}/events`, headers: auth(user.token) });
+    const body = res.json() as { events: Array<unknown>; hasMore?: boolean };
+    expect(body.events.length).toBe(6);
+    expect(body.hasMore).toBeUndefined();
+    await app.close();
+  });
+
+  it('跨租户线程分页参数不泄漏（404 语义同全量）', async () => {
+    const { app, threadId } = await seedEvents(3);
+    const other = await registerUser(app, 'other@example.com');
+    const res = await app.inject({ method: 'GET', url: `/api/v1/threads/${threadId}/events?limit=2`, headers: auth(other.token) });
+    expect(res.statusCode).toBe(404);
+    await app.close();
   });
 });

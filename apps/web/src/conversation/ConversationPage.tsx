@@ -329,10 +329,18 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
   const [contextRefresh, setContextRefresh] = useState(0);
   const [reloadNonce, setReloadNonce] = useState(0);
 
-  const { stream, phase, notice, sendMessage, cancelRun, dispatchAction, markApprovalDecided } = useThreadStream(
-    activeThreadId,
-    reloadNonce,
-  );
+  const {
+    stream,
+    phase,
+    notice,
+    sendMessage,
+    cancelRun,
+    dispatchAction,
+    markApprovalDecided,
+    hasMoreHistory,
+    loadingEarlier,
+    loadEarlier,
+  } = useThreadStream(activeThreadId, reloadNonce);
 
   const activeThread = threads.find((thread) => thread.id === activeThreadId) ?? null;
 
@@ -1261,6 +1269,9 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
                     : undefined
                 }
                 welcome={welcomeDossier}
+                hasMoreHistory={hasMoreHistory}
+                loadingEarlier={loadingEarlier}
+                onLoadEarlier={() => void loadEarlier()}
               />
               {!canWrite && (
                 <div className="conv-readonly-bar" role="status">

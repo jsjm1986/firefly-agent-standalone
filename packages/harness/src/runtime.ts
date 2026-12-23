@@ -643,9 +643,9 @@ export class AgentRuntime<C = unknown> {
   }
 
   /** 读取线程事件历史（回放渲染用）。 */
-  async listEvents(threadId: string): Promise<ThreadEvent[]> {
+  async listEvents(threadId: string, opts?: { sinceSeq?: number; beforeSeq?: number; limit?: number }): Promise<ThreadEvent[]> {
     await this.requireThread(threadId);
-    return this.store.listEvents(threadId);
+    return this.store.listEvents(threadId, opts);
   }
 
   async getThread(threadId: string): Promise<Thread | null> {

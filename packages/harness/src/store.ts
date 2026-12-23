@@ -28,7 +28,7 @@ export interface HarnessStore {
    * 把每步成本从 O(全部事件) 降到 O(新增事件)（安全终审实证：agent 循环每模型步
    * 全量重读，活跃企业数月后单回合 3-20 秒事件循环阻塞的死亡螺旋）。
    */
-  listEvents(threadId: string, opts?: { sinceSeq?: number }): Promise<ThreadEvent[]>;
+  listEvents(threadId: string, opts?: { sinceSeq?: number; beforeSeq?: number; limit?: number }): Promise<ThreadEvent[]>;
 
   createRun(run: AgentRun): Promise<void>;
   getRun(runId: string): Promise<AgentRun | null>;
@@ -121,9 +121,12 @@ export class MemoryHarnessStore implements HarnessStore {
     return { ...full };
   }
 
-  async listEvents(threadId: string, opts?: { sinceSeq?: number }): Promise<ThreadEvent[]> {
+  async listEvents(threadId: string, opts?: { sinceSeq?: number; beforeSeq?: number; limit?: number }): Promise<ThreadEvent[]> {
     const all = this.events.get(threadId) ?? [];
-    const rows = opts?.sinceSeq != null ? all.filter((event) => event.seq > opts.sinceSeq!) : all;
+    let rows = opts?.sinceSeq != null ? all.filter((event) => event.seq > opts.sinceSeq!) : all;
+    if (opts?.beforeSeq != null) rows = rows.filter((event) => event.seq < opts.beforeSeq!);
+    // limit 取窗口内最新 N 条（游标回翻语义）——切片保持 seq 升序。
+    if (opts?.limit != null && rows.length > opts.limit) rows = rows.slice(rows.length - opts.limit);
     return rows.map((event) => ({ ...event, payload: { ...event.payload } }));
   }
 

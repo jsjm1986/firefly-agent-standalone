@@ -32,7 +32,18 @@ export function PageAssistant({ companyId, page, title }: { companyId: string; p
   const [starting, setStarting] = useState(false);
   const [compacting, setCompacting] = useState(false);
   const [retry, setRetry] = useState(0);
-  const { stream, phase, notice, sendMessage, cancelRun, dispatchAction, markApprovalDecided } = useThreadStream(threadId, retry);
+  const {
+    stream,
+    phase,
+    notice,
+    sendMessage,
+    cancelRun,
+    dispatchAction,
+    markApprovalDecided,
+    hasMoreHistory,
+    loadingEarlier,
+    loadEarlier,
+  } = useThreadStream(threadId, retry);
 
   // 切换企业或页面类型时重置已绑定线程，确保按 (companyId, pageKey) 精确复用单条页面协助线程。
   useEffect(() => {
@@ -138,6 +149,9 @@ export function PageAssistant({ companyId, page, title }: { companyId: string; p
               threadId={threadId}
               dispatchAction={dispatchAction}
               onApprovalDecided={markApprovalDecided}
+              hasMoreHistory={hasMoreHistory}
+              loadingEarlier={loadingEarlier}
+              onLoadEarlier={() => void loadEarlier()}
             />
             <Composer
               threadId={threadId}
