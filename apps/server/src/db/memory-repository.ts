@@ -1307,6 +1307,8 @@ export class MemoryRepository implements Repository {
       version,
       status: 'DRAFT',
       parentDraftId: input.parentDraftId,
+      attachmentSourceIds: input.attachmentSourceIds,
+      quoteAttachment: input.quoteAttachment ?? undefined,
       executionMode: 'MANUAL_COPY',
       reviewedBy: null,
       reviewedAt: null,

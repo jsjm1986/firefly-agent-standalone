@@ -1562,6 +1562,44 @@
 }
 
 /* ---------- 触达草稿 ---------- */
+/* 复核卡随信附件区：单证行是复核判断的一部分，样式对齐铅字表格纪律 */
+.rg-draft-attachments {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 8px;
+  padding: 7px 10px;
+  background: var(--surface-raised, #f4f3ef);
+  border: 1px solid var(--line-soft, #e5e2d8);
+  border-radius: 2px;
+  font-size: 12px;
+  color: var(--ink-soft, #3d4149);
+}
+.rg-draft-attachment {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  background: var(--surface, #faf9f5);
+  border: 1px solid var(--line, #d9d7cf);
+  border-radius: 2px;
+  font-size: 12px;
+  color: var(--accent, #2f3e8f);
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+.rg-draft-attachment:hover:not(:disabled) {
+  border-color: var(--accent, #2f3e8f);
+}
+.rg-draft-attachment:disabled {
+  color: var(--muted, #6e737b);
+  cursor: not-allowed;
+}
+.rg-draft-attachment-note {
+  font-size: 11px;
+  color: var(--muted, #6e737b);
+}
+
 .rg-draft-head-extra {
   display: inline-flex;
   align-items: center;

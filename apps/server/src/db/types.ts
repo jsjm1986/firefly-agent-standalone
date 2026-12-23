@@ -697,6 +697,9 @@ export type OutreachDraft = {
   /** FE-07④ 来源：AI（人工触发的 AI 拟稿）/ AUTO（托管巡检自动拟稿）/ MANUAL（邮件中心人工修订保存）。 */
   origin?: string;
   parentDraftId: string | null;
+  /** 附件选择随草稿存续（读回）：企业资料库源文件 id 与正式报价单引用。 */
+  attachmentSourceIds?: string[];
+  quoteAttachment?: DraftQuoteAttachment | null;
   executionMode: string; // MANUAL_COPY
   reviewedBy: string | null;
   reviewedAt: string | null;
@@ -706,6 +709,12 @@ export type OutreachDraft = {
   executionNote: string | null;
   createdAt: string;
   updatedAt: string;
+};
+
+/** 草稿挂带的正式报价单引用：引用不可变版本而非快照，发送时按版本现场渲染。 */
+export type DraftQuoteAttachment = {
+  quoteVersionId: string;
+  documentType?: 'QUOTATION' | 'PI';
 };
 
 export type CreateOutreachDraftInput = {
@@ -727,6 +736,9 @@ export type CreateOutreachDraftInput = {
   /** 来源标记，缺省 'AI'；换版继承母版。 */
   origin?: string;
   parentDraftId: string | null;
+  /** 附件选择随草稿存续：企业资料库源文件 id（≤3）与正式报价单引用。 */
+  attachmentSourceIds?: string[];
+  quoteAttachment?: DraftQuoteAttachment | null;
 };
 
 export type DraftTransitionPatch = {
@@ -832,6 +844,9 @@ export type ReplyDraft = {
   /** FE-07④ 来源：AI（人工触发的 AI 拟稿）/ AUTO（托管巡检自动拟稿）/ MANUAL（邮件中心人工修订保存）。 */
   origin?: string;
   parentDraftId: string | null;
+  /** 附件选择随草稿存续（读回）：企业资料库源文件 id 与正式报价单引用。 */
+  attachmentSourceIds?: string[];
+  quoteAttachment?: DraftQuoteAttachment | null;
   reviewedBy: string | null;
   reviewedAt: string | null;
   copiedAt: string | null;
@@ -867,6 +882,9 @@ export type CreateReplyDraftInput = {
   /** 来源标记，缺省 'AI'；换版继承母版。 */
   origin?: string;
   parentDraftId: string | null;
+  /** 附件选择随草稿存续：企业资料库源文件 id（≤3）与正式报价单引用。 */
+  attachmentSourceIds?: string[];
+  quoteAttachment?: DraftQuoteAttachment | null;
 };
 
 // ---------------------------------------------------------------------------

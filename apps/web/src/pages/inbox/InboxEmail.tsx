@@ -1,7 +1,7 @@
 import { postUiAction } from '../../api/inbox';
 import { App, Button, Space, Input } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
-import { apiRequest } from '../../api/client';
+import { apiRequest, getToken } from '../../api/client';
 import { ReviewedEmailButton } from '../../components/ReviewedEmailButton';
 
 type Mailbox = {
@@ -30,6 +30,13 @@ type ReplyDraft = {
   warnings?: string[];
   missingInformation?: string[];
   recommendedNextAction?: string;
+  attachmentSourceIds?: string[];
+  quoteAttachment?: { quoteVersionId: string; documentType?: 'QUOTATION' | 'PI' } | null;
+  /** 服务端一次解析的附件显示信息——复核人据此判断带单内容，不对裸 id 猜。 */
+  attachmentDisplay?: {
+    sources: Array<{ id: string; title: string }>;
+    quote: { documentType: 'QUOTATION' | 'PI'; revision: number | null; missing: boolean } | null;
+  } | null;
 };
 type Triage = {
   status: string;
@@ -171,11 +178,31 @@ export type ComposerDraftPayload = {
   subject: string;
   localizedText: string;
   chineseText: string;
+  /** 附件选择随草稿存续——载入编辑器时恢复原选，不外发不丢单。 */
+  attachmentSourceIds?: string[];
+  quoteAttachment?: { quoteVersionId: string; documentType?: 'QUOTATION' | 'PI' } | null;
 };
+
+/** 鉴权拉取附件字节转 blob 新页签打开——浏览器的 PDF 阅读器自带另存，一站解决预览与取件。 */
+async function openAttachmentInTab(url: string): Promise<void> {
+  try {
+    const token = getToken();
+    const res = await fetch(url, { headers: token ? { authorization: `Bearer ${token}` } : {} });
+    if (!res.ok) throw new Error(`附件打开失败（${res.status}）`);
+    const blob = await res.blob();
+    const href = URL.createObjectURL(blob);
+    window.open(href, '_blank', 'noopener');
+    setTimeout(() => URL.revokeObjectURL(href), 60_000);
+  } catch {
+    // 失败静默降级不可取——但此处无 message 句柄，alert 是最后的诚实路径。
+    window.alert('附件打开失败，请稍后重试或载入编辑器处理。');
+  }
+}
 
 export function InboxReplyDrafts({
   channel,
   customerId,
+  companyId,
   revision,
   onChanged,
   blocked,
@@ -184,6 +211,7 @@ export function InboxReplyDrafts({
   channel?: string;
   blocked?: boolean;
   customerId: string;
+  companyId?: string;
   revision: number;
   onChanged: () => void;
   onLoadIntoComposer?: (draft: ComposerDraftPayload) => void;
@@ -223,9 +251,15 @@ export function InboxReplyDrafts({
       } else {
         await postUiAction(name, { draftId: draft.id });
         if (name === 'mark-copied') {
+          const hasAttachments = Boolean(draft.attachmentSourceIds?.length || draft.quoteAttachment);
           try {
             await navigator.clipboard.writeText(draft.localizedText);
-            message.success('已复制。请确认站外发送后再登记。');
+            if (hasAttachments) {
+              // 诚实降级：二进制附件不可能穿过剪贴板——明示并指引附件区取件，杜绝「见附件」无附件事故。
+              message.warning('已复制正文。附件不会随复制外发——请在下方附件区打开 PDF 另存后，在邮箱客户端手动附加。', 6);
+            } else {
+              message.success('已复制。请确认站外发送后再登记。');
+            }
           } catch {
             message.warning('浏览器未允许复制，请手动选择正文复制并在发送后登记。');
           }
@@ -324,6 +358,54 @@ export function InboxReplyDrafts({
               {draft.rationale.slice(0, 3).join('；')}
             </div>
           ) : null}
+          {draft.attachmentDisplay && (draft.attachmentDisplay.quote || draft.attachmentDisplay.sources.length > 0) ? (
+            <div className="rg-draft-attachments">
+              <strong>随信附件：</strong>
+              {draft.attachmentDisplay.quote ? (
+                <button
+                  type="button"
+                  className="rg-draft-attachment"
+                  disabled={!companyId || draft.attachmentDisplay.quote.missing}
+                  title={
+                    draft.attachmentDisplay.quote.missing
+                      ? '报价版本已不存在，请载入编辑器重新选择'
+                      : '在新页签打开 PDF（发送件同一份内容），可另存后手动附加'
+                  }
+                  onClick={() =>
+                    companyId &&
+                    draft.quoteAttachment &&
+                    void openAttachmentInTab(
+                      `/api/v1/companies/${encodeURIComponent(companyId)}/quotations/${encodeURIComponent(
+                        draft.quoteAttachment.quoteVersionId,
+                      )}/documents/preview?type=${draft.attachmentDisplay!.quote!.documentType}`,
+                    )
+                  }
+                >
+                  {draft.attachmentDisplay.quote.documentType === 'PI' ? '形式发票 PI' : '正式报价单'}
+                  {draft.attachmentDisplay.quote.revision ? ` V${draft.attachmentDisplay.quote.revision}` : ''} PDF
+                  {draft.attachmentDisplay.quote.missing ? '（版本已失效）' : ''}
+                </button>
+              ) : null}
+              {draft.attachmentDisplay.sources.map((src) => (
+                <button
+                  key={src.id}
+                  type="button"
+                  className="rg-draft-attachment"
+                  disabled={!companyId}
+                  title="在新页签打开原始文件，可另存后手动附加"
+                  onClick={() =>
+                    companyId &&
+                    void openAttachmentInTab(
+                      `/api/v1/companies/${encodeURIComponent(companyId)}/sources/${encodeURIComponent(src.id)}/original`,
+                    )
+                  }
+                >
+                  {src.title}
+                </button>
+              ))}
+              <span className="rg-draft-attachment-note">复制外发时附件不随剪贴板，请逐件打开另存后手动附加</span>
+            </div>
+          ) : null}
           <Space wrap size={6}>
             {draft.channelType === 'EMAIL' && onLoadIntoComposer && !blocked && draft.status !== 'SENDING' ? (
               <Button
@@ -337,6 +419,8 @@ export function InboxReplyDrafts({
                     subject: draft.subject || '',
                     localizedText: draft.localizedText,
                     chineseText: draft.chineseText,
+                    attachmentSourceIds: draft.attachmentSourceIds,
+                    quoteAttachment: draft.quoteAttachment,
                   })
                 }
               >

@@ -1,5 +1,6 @@
 import { detectLetterLanguage, promisesAttachment } from '@firefly/domain';
 import { loadLibraryAttachments } from '../mail/attachments.js';
+import { resolveQuoteAttachment } from '../mail/quote-attachment.js';
 /**
  * 邮件中心（Mail Center）系统性 B2B 外贸邮件收发、翻译、AI 辅助写作与附件直发 API。
  *
@@ -18,7 +19,7 @@ import { z } from 'zod';
 import { claimsForCustomer, linkedProducts, normalizedFactText } from '../db/profile-facts.js';
 import { salesContext, decideSales, salesDraftHint } from '../workflows/sales-decision.js';
 import { focusSchema, focusPrompt, AppError, type OutreachSequenceRecord, type Principal } from '@firefly/shared';
-import { effectiveDailySendCap, inferOutreachLanguage, renderTradeDocumentPdf } from '@firefly/domain';
+import { effectiveDailySendCap, inferOutreachLanguage } from '@firefly/domain';
 import { FakeChatProvider, type ChatProvider } from '@firefly/harness';
 import { authenticate, requireRole, writeRoles } from '../auth/index.js';
 import type { ConversationMessage, Repository } from '../db/types.js';
@@ -34,7 +35,6 @@ import {
 } from '../mail/smtp-imap.js';
 import { draftMatchesLatest } from '../workflows/reply-basis.js';
 import { sendReviewedCompanyEmail, syncCompanyInbox, type EmailConnectionRoutesContext } from './email-connections.js';
-import { createTradeDocumentForQuote } from './trade-documents.js';
 import { assertQuoteSendable, businessDate, businessZone } from './trade-orders.js';
 import type { UploadStorage } from './sources.js';
 import {
@@ -848,6 +848,8 @@ export async function registerMailCenterRoutes(app: FastifyInstance, context: Ma
           modelName: 'operator',
           modelMode: 'live',
           parentDraftId: null,
+          attachmentSourceIds: body.attachmentSourceIds,
+          quoteAttachment: body.quoteAttachment ?? null,
         });
         return { sent: false, savedAsDraft: true, draftKind: 'reply' as const, draft };
       }
@@ -868,6 +870,8 @@ export async function registerMailCenterRoutes(app: FastifyInstance, context: Ma
         modelName: 'operator',
         modelMode: 'live',
         parentDraftId: null,
+        attachmentSourceIds: body.attachmentSourceIds,
+        quoteAttachment: body.quoteAttachment ?? null,
       });
       return { sent: false, savedAsDraft: true, draftKind: 'outreach' as const, draft };
     };
@@ -917,32 +921,10 @@ export async function registerMailCenterRoutes(app: FastifyInstance, context: Ma
     let attachedQuoteVersionId: string | undefined;
     let attachmentTerms: Record<string, unknown> | undefined;
     if (body.quoteAttachment) {
-      const versions = await repository.listQuoteVersions(request.user.tenantId, companyId);
-      const version = versions.find((v) => v.id === body.quoteAttachment!.quoteVersionId);
-      if (!version || (version.input as Record<string, unknown> | undefined)?.['customerId'] !== customer.id)
-        throw notFound('当前客户的正式报价版本');
-      attachmentTerms = version.input as Record<string, unknown>;
-      await assertQuoteSendable(repository, request.user, companyId, attachmentTerms);
-      const existingDocs = await repository.listTradeDocuments(request.user, companyId, version.id);
-      const desiredType: 'QUOTATION' | 'PI' =
-        body.quoteAttachment.documentType ?? (existingDocs.some((d) => String(d.type) === 'PI') ? 'PI' : 'QUOTATION');
-      let targetDoc = existingDocs
-        .filter((d) => String(d.type) === desiredType)
-        .sort((a, b) => String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')))[0];
-      if (!targetDoc) {
-        const created = await createTradeDocumentForQuote(repository, request.user, companyId, version.id, { type: desiredType });
-        targetDoc = created.document;
-      }
-      const pdfBytes = await renderTradeDocumentPdf({
-        document: targetDoc as unknown as Parameters<typeof renderTradeDocumentPdf>[0]['document'],
-        version: version as unknown as Parameters<typeof renderTradeDocumentPdf>[0]['version'],
-      });
-      attachments.push({
-        filename: `${desiredType}-V${version.revision}-${targetDoc.id.slice(0, 8)}.pdf`,
-        contentType: 'application/pdf',
-        content: Buffer.from(pdfBytes),
-      });
-      attachedQuoteVersionId = version.id;
+      const resolved = await resolveQuoteAttachment(repository, request.user, companyId, customer.id, body.quoteAttachment);
+      attachments.push(resolved.attachment);
+      attachmentTerms = resolved.terms;
+      attachedQuoteVersionId = resolved.quoteVersionId;
     }
 
     if (!attachments.length && promisesAttachment(body.localizedText))

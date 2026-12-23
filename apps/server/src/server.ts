@@ -516,6 +516,7 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
     ...(options.pauseBetweenSends ? { pauseBetweenSends: options.pauseBetweenSends } : {}),
     ...(options.smtpTransport ? { smtpTransport: options.smtpTransport } : {}),
     ...(options.imapTransport ? { imapTransport: options.imapTransport } : {}),
+    uploadStorage: sourceStorage,
   };
   // 模型原生联系方式提取器——与 deepseekWebTools 同密钥同模型，语义理解层（深抓官网时主路径）
   const contactExtractor =

@@ -1113,6 +1113,7 @@ export function InboxPage() {
               blocked={Boolean(blocked)}
               key={`drafts-${selected.id}`}
               customerId={selected.id}
+              companyId={data?.companyId}
               revision={emailRevision}
               onChanged={refreshAll}
               onLoadIntoComposer={canWrite ? handleLoadDraftIntoComposer : undefined}

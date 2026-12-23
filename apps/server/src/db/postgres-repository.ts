@@ -2155,8 +2155,8 @@ export class PostgresRepository implements Repository {
       const result = await client.query(
         `INSERT INTO outreach_drafts
           (id,tenant_id,company_id,customer_id,channel_id,channel_type,target_language,subject,chinese_text,localized_text,
-           rationale,warnings,evidence_claim_ids,model_provider,model_name,model_mode,version,status,parent_draft_id,execution_mode,created_by,origin)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,'DRAFT',$18,'MANUAL_COPY',$19,$20)
+           rationale,warnings,evidence_claim_ids,model_provider,model_name,model_mode,version,status,parent_draft_id,execution_mode,created_by,origin,attachment_source_ids,quote_attachment)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,'DRAFT',$18,'MANUAL_COPY',$19,$20,$21,$22)
          RETURNING *`,
         [
           input.id ?? randomUUID(),
@@ -2179,6 +2179,8 @@ export class PostgresRepository implements Repository {
           input.parentDraftId,
           principal.userId,
           input.origin ?? 'AI',
+          JSON.stringify(input.attachmentSourceIds ?? []),
+          input.quoteAttachment ? JSON.stringify(input.quoteAttachment) : null,
         ],
       );
       return mapOutreachDraft(result.rows[0]!);
@@ -2584,8 +2586,8 @@ export class PostgresRepository implements Repository {
         if (!parent.rowCount) throw new AppError(409, 'REPLY_DRAFT_CHANGED', '原回复草稿已有变化，请刷新后再继续');
       }
       const r = await c.query(
-        `INSERT INTO conversation_reply_drafts(id,tenant_id,company_id,conversation_id,customer_id,channel_id,channel_type,target_language,subject,chinese_text,localized_text,rationale,communication_summary,missing_information,recommended_next_action,warnings,evidence_claim_ids,model_provider,model_name,model_mode,version,parent_draft_id,created_by,basis_message_id,origin)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25) RETURNING *`,
+        `INSERT INTO conversation_reply_drafts(id,tenant_id,company_id,conversation_id,customer_id,channel_id,channel_type,target_language,subject,chinese_text,localized_text,rationale,communication_summary,missing_information,recommended_next_action,warnings,evidence_claim_ids,model_provider,model_name,model_mode,version,parent_draft_id,created_by,basis_message_id,origin,attachment_source_ids,quote_attachment)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27) RETURNING *`,
         [
           input.id ?? randomUUID(),
           principal.tenantId,
@@ -2612,6 +2614,8 @@ export class PostgresRepository implements Repository {
           principal.userId,
           input.basisMessageId ?? null,
           input.origin ?? 'AI',
+          JSON.stringify(input.attachmentSourceIds ?? []),
+          input.quoteAttachment ? JSON.stringify(input.quoteAttachment) : null,
         ],
       );
       return mapReplyDraft(r.rows[0]!);

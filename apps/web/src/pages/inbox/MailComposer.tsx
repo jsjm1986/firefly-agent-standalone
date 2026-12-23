@@ -174,6 +174,17 @@ export function MailComposer({
       setLocalizedText(externalSeed.draft.localizedText);
       setChineseText(externalSeed.draft.chineseText);
       setSourceDraft({ id: externalSeed.draft.id, kind: externalSeed.draft.kind });
+      // 附件选择随草稿回补水：源文件逐项恢复、报价单按版本引用复原；
+      // 有附件即展开托盘——让用户看见「这封草稿带单」，而非藏在折叠后。
+      const seedSources = externalSeed.draft.attachmentSourceIds ?? [];
+      setSelectedSourceIds(seedSources);
+      if (externalSeed.draft.quoteAttachment) {
+        setSelectedQuoteId(externalSeed.draft.quoteAttachment.quoteVersionId);
+        if (externalSeed.draft.quoteAttachment.documentType) setSelectedDocType(externalSeed.draft.quoteAttachment.documentType);
+      } else {
+        setSelectedQuoteId('');
+      }
+      if (seedSources.length || externalSeed.draft.quoteAttachment) setAttachOpen(true);
       setTab('edit');
     } else if (externalSeed.chineseIntent) {
       const intent = externalSeed.chineseIntent.trim();

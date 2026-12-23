@@ -7,6 +7,8 @@ import { assertContact } from '../db/customer-verification.js';
  * 包含：域名配置、MX/SPF/DKIM/DMARC 中文检查、OAuth state（哈希保存、10 分钟过期）、
  * AES-256-GCM 令牌加密、收件箱同步、经人工复核后的邮件发送与审计。
  */
+import { loadLibraryAttachments } from '../mail/attachments.js';
+import { resolveQuoteAttachment } from '../mail/quote-attachment.js';
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import * as nodeDns from 'node:dns/promises';
 import type { FastifyInstance } from 'fastify';
@@ -59,6 +61,8 @@ export type EmailConnectionRoutesContext = {
   /** 测试注入通用 SMTP/IMAP 传输层。 */
   smtpTransport?: SmtpTransport;
   imapTransport?: ImapTransport;
+  /** 附件存储：草稿挂带的企业资料库文件由此读取。 */
+  uploadStorage?: import('./sources.js').UploadStorage;
 };
 
 export function scheduleCompanyInbox(runner: WorkflowRunner, principal: Principal, companyId: string, subscription: string, dueAt: string) {
@@ -664,6 +668,16 @@ export async function sendReviewedCompanyEmail(
   }
   if (draft.status !== 'REVIEWED') throw new AppError(409, 'OUTREACH_REVIEW_REQUIRED', '邮件必须先完成人工复核才能发送');
   await assertCurrentClaimBasis(repository, principal, draft.companyId, draft.evidenceClaimIds ?? [], true);
+  // 附件随草稿存续：发送一刻按草稿记录重建——企业资料库源文件经敏感度/完整性校验，
+  // 报价单按不可变版本现场渲染 PDF（演练单/过期单在此被 assertQuoteSendable 拦下）。
+  if (draft.attachmentSourceIds?.length)
+    attachments.push(
+      ...(await loadLibraryAttachments(repository, principal, draft.companyId, context.uploadStorage, draft.attachmentSourceIds)),
+    );
+  if (draft.quoteAttachment) {
+    const resolved = await resolveQuoteAttachment(repository, principal, draft.companyId, draft.customerId, draft.quoteAttachment);
+    attachments.push(resolved.attachment);
+  }
   const connection = await repository.getEmailConnection(principal, draft.companyId);
   const zohoReady = Boolean(connection && connection.status === 'CONNECTED' && connection.providerAccountId);
   if (!attachments.length && promisesAttachment(draft.localizedText))
@@ -1345,6 +1359,12 @@ export async function registerEmailConnectionRoutes(
         (['DRAFT', 'REVIEWED', 'COPIED'].includes(item.status) &&
           ('conversationId' in item ? draftMatchesLatest(item, latest) : !conversation?.lastMessageAt)),
     );
+    // 附件显示信息一次解析：复核卡需要看见「这封草稿带什么单」——
+    // 报价版本号/条款/总额与资料文件名都是复核判断的一部分，不该让复核人对着裸 id 猜。
+    const companyId = items[0]?.companyId;
+    const needsAttachments = items.some((item) => item.attachmentSourceIds?.length || item.quoteAttachment);
+    const sources = companyId && needsAttachments ? await repository.listSources(request.user, companyId) : [];
+    const versions = companyId && needsAttachments ? await repository.listQuoteVersions(request.user.tenantId, companyId) : [];
     return {
       canWrite: ['OWNER', 'ADMIN', 'OPERATOR'].includes(request.user.role),
       canReview: request.user.role !== 'VIEWER',
@@ -1354,11 +1374,28 @@ export async function registerEmailConnectionRoutes(
             item.status === 'SENDING'
               ? (await repository.listWorkspaceRecords(request.user, item.companyId, 'DISPATCH', item.id))[0]?.data
               : undefined;
+          const quoteVersion = item.quoteAttachment ? versions.find((v) => v.id === item.quoteAttachment!.quoteVersionId) : undefined;
           return {
             ...item,
             kind: 'conversationId' in item ? 'reply' : 'outreach',
             from: record?.['from'],
             to: record?.['to'] ?? channels.find((c) => c.id === item.channelId)?.address,
+            attachmentDisplay:
+              item.attachmentSourceIds?.length || item.quoteAttachment
+                ? {
+                    sources: (item.attachmentSourceIds ?? []).map((id) => ({
+                      id,
+                      title: sources.find((s) => s.id === id)?.title ?? '资料已不可用',
+                    })),
+                    quote: item.quoteAttachment
+                      ? {
+                          documentType: item.quoteAttachment.documentType ?? 'QUOTATION',
+                          revision: quoteVersion?.revision ?? null,
+                          missing: !quoteVersion,
+                        }
+                      : null,
+                  }
+                : null,
           };
         }),
       ),

@@ -81,6 +81,23 @@ function strArray(value: unknown): string[] {
   return Array.isArray(value) ? value.map(String) : [];
 }
 
+/** jsonb 对象列解析：空值/非法值归 null，数组与标量拒绝（附件引用必须是单对象）。 */
+function jsonbObject<T>(value: unknown): T | null {
+  if (value == null) return null;
+  const parsed =
+    typeof value === 'string'
+      ? (() => {
+          try {
+            return JSON.parse(value);
+          } catch {
+            return null;
+          }
+        })()
+      : value;
+  if (typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  return parsed as T;
+}
+
 export function mapCompany(row: PgRow): Company {
   return {
     id: str(row.id),
@@ -379,6 +396,8 @@ export function mapOutreachDraft(row: PgRow): OutreachDraft {
     status: str(row.status),
     origin: row['origin'] ? str(row['origin']) : 'AI',
     parentDraftId: strOrNull(row.parent_draft_id),
+    attachmentSourceIds: strArray(row.attachment_source_ids).length ? strArray(row.attachment_source_ids) : undefined,
+    quoteAttachment: jsonbObject<import('./types.js').DraftQuoteAttachment>(row.quote_attachment) ?? undefined,
     executionMode: str(row.execution_mode),
     reviewedBy: strOrNull(row.reviewed_by),
     reviewedAt: isoOrNull(row.reviewed_at),
@@ -486,6 +505,8 @@ export function mapReplyDraft(row: PgRow): ReplyDraft {
     status: str(row.status),
     origin: row['origin'] ? str(row['origin']) : 'AI',
     parentDraftId: strOrNull(row.parent_draft_id),
+    attachmentSourceIds: strArray(row.attachment_source_ids).length ? strArray(row.attachment_source_ids) : undefined,
+    quoteAttachment: jsonbObject<import('./types.js').DraftQuoteAttachment>(row.quote_attachment) ?? undefined,
     reviewedBy: strOrNull(row.reviewed_by),
     reviewedAt: isoOrNull(row.reviewed_at),
     copiedAt: isoOrNull(row.copied_at),

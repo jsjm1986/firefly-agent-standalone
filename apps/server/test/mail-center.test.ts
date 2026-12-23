@@ -539,6 +539,161 @@ describe('邮件中心（Mail Center）系统性收发、翻译、AI 写作、PD
       await app.close();
     }
   });
+  it('草稿附件存续链：保存即落库、清单富化显示、复核送发按草稿重建附件', async () => {
+    const sentMails: SmtpSendRequest[] = [];
+    const blobStore = new Map<string, Buffer>();
+    const mockSmtp: SmtpTransport = {
+      async verify() {
+        return;
+      },
+      async send(req) {
+        sentMails.push(req);
+        return { messageId: `draft-chain-${sentMails.length}@factory.com` };
+      },
+    };
+    const mockStorage: UploadStorage = {
+      async put(key, content) {
+        blobStore.set(key, Buffer.from(content));
+      },
+      async get(key) {
+        const buf = blobStore.get(key);
+        if (!buf) throw new Error('missing blob');
+        return buf;
+      },
+    };
+    const repository = new MemoryRepository();
+    const app = await buildServer({
+      env: testEnv({ EMAIL_TOKEN_ENCRYPTION_KEY: 'mail-center-test-secret-key-0123456789' }),
+      repository,
+      seedAnboDemo: false,
+      smtpTransport: mockSmtp,
+      uploadStorage: mockStorage,
+      chatProvider: {
+        async chat() {
+          return { content: '中文译文', toolCalls: [] };
+        },
+      },
+    });
+    try {
+      const user = await registerUser(app, 'chain-boss@factory.test', 'ChainBoss2026!');
+      const p = principalOf(user);
+      const company = await repository.createCompany(p, { legalName: '附件链测试厂', displayName: 'Attach Chain' });
+      const intake = await repository.createCustomerIntake(
+        p,
+        company.id,
+        [{ legalName: 'Chain Buyer', countryCode: 'DE', domain: 'chainbuyer.de', email: 'buy@chainbuyer.de', sourceType: 'OWN' }],
+        false,
+      );
+      const customerId = intake[0]!.customerId;
+      await repository.updateCustomer(p, customerId, { status: 'READY_FOR_OUTREACH' });
+      const channel = await repository.createCustomerChannel(p, {
+        companyId: company.id,
+        customerId,
+        contactId: null,
+        type: 'EMAIL',
+        scope: 'COMPANY',
+        address: 'buy@chainbuyer.de',
+        displayName: 'Chain Buyer',
+        verificationStatus: 'OPERATOR_CONFIRMED',
+        sourceUrl: null,
+      });
+      const catalogKey = `${company.id}/chain-catalog.pdf`;
+      await mockStorage.put(catalogKey, Buffer.from('%PDF-1.7 Chain Catalog'));
+      const sourceDoc = await repository.createSource(
+        p,
+        {
+          companyId: company.id,
+          kind: 'PDF',
+          title: 'Chain Catalog.pdf',
+          mimeType: 'application/pdf',
+          storageKey: catalogKey,
+        },
+        ['Chain buyer catalog content'],
+      );
+      const qInput = tradeCore.demo();
+      qInput.customerId = customerId;
+      qInput.simulation = false;
+      const quoteRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/companies/${company.id}/quotations`,
+        headers: { ...auth(user.token), 'idempotency-key': randomUUID() },
+        payload: qInput,
+      });
+      expect(quoteRes.statusCode).toBe(201);
+      const quoteId = quoteRes.json().version.id as string;
+      const smtpSave = await app.inject({
+        method: 'PUT',
+        url: `/api/v1/companies/${company.id}/smtp-mailbox`,
+        headers: auth(user.token),
+        payload: {
+          displayName: 'Chain Desk',
+          senderEmail: 'export@chain.test',
+          replyToEmail: 'export@chain.test',
+          smtpHost: 'smtp.chain.test',
+          smtpPort: 465,
+          smtpSecure: true,
+          smtpUser: 'export@chain.test',
+          smtpPassword: 'pw',
+          imapHost: 'imap.chain.test',
+          imapPort: 993,
+          imapSecure: true,
+          imapUser: 'export@chain.test',
+          imapPassword: 'pw',
+          enabled: true,
+        },
+      });
+      expect(smtpSave.statusCode).toBe(200);
+
+      // 1. 存草稿携带附件选择——附件是草稿内容的组成部分，必须随草稿落库。
+      const saveRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/companies/${company.id}/mail-center/send`,
+        headers: auth(user.token),
+        payload: {
+          customerId,
+          channelId: channel.id,
+          subject: 'Catalog and PI for your project',
+          localizedText: 'Dear Chain Buyer, please find our catalog and PI attached.',
+          chineseText: '请查收附件中的画册与形式发票。',
+          saveDraftOnly: true,
+          attachmentSourceIds: [sourceDoc.id],
+          quoteAttachment: { quoteVersionId: quoteId, documentType: 'PI' },
+        },
+      });
+      expect(saveRes.statusCode).toBe(200);
+      const draftId = saveRes.json().draft.id as string;
+      const persisted = await repository.getOutreachDraft(p, draftId);
+      expect(persisted?.attachmentSourceIds).toEqual([sourceDoc.id]);
+      expect(persisted?.quoteAttachment).toMatchObject({ quoteVersionId: quoteId, documentType: 'PI' });
+
+      // 2. 复核清单端点富化显示信息——复核人看见版本号与文件名，不对裸 id 猜。
+      const listRes = await app.inject({
+        method: 'GET',
+        url: `/api/v1/customers/${customerId}/email-reply-drafts`,
+        headers: auth(user.token),
+      });
+      expect(listRes.statusCode).toBe(200);
+      const item = listRes.json().items.find((d: { id: string }) => d.id === draftId);
+      expect(item.attachmentDisplay.sources).toEqual([{ id: sourceDoc.id, title: 'Chain Catalog.pdf' }]);
+      expect(item.attachmentDisplay.quote).toMatchObject({ documentType: 'PI', missing: false });
+      expect(item.attachmentDisplay.quote.revision).toBeGreaterThan(0);
+
+      // 3. 复核后系统送发——附件在发送一刻按草稿记录重建，真身入信。
+      const reviewed = await repository.transitionOutreachDraft(p, draftId, 'DRAFT', 'REVIEWED');
+      expect(reviewed?.status).toBe('REVIEWED');
+      const base = `/api/v1/outreach-drafts/${draftId}`;
+      const preview = (await app.inject({ url: `${base}/email-preview`, headers: auth(user.token) })).json();
+      const sent = await app.inject({ method: 'POST', url: `${base}/send-email`, headers: auth(user.token), payload: preview });
+      expect(sent.statusCode).toBe(200);
+      expect(sentMails).toHaveLength(1);
+      expect(sentMails[0]!.attachments).toHaveLength(2);
+      expect(sentMails[0]!.attachments![0]!.filename).toContain('Chain Catalog');
+      expect(sentMails[0]!.attachments![1]!.filename).toMatch(/^PI-V\d+-.*\.pdf$/);
+      expect(sentMails[0]!.attachments![1]!.content.subarray(0, 5).toString('utf8')).toBe('%PDF-');
+    } finally {
+      await app.close();
+    }
+  });
 });
 
 it('按当前产品和核准来源写作，隔离敏感和跨产品资料，模型不可用时保留原稿', async () => {
