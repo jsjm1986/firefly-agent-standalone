@@ -172,6 +172,7 @@ type ToolResult = {
 // - 模型循环：messages → provider.chat(tools) → tool calls 逐个执行 → 回灌结果 → 直到模型输出终稿文本或达到 maxSteps（按线程异步解析：常规对话默认 20/AGENT_MAX_STEPS，调查运行 50/AGENT_INVESTIGATION_MAX_STEPS）
 // - 上下文装配：system prompt + 工作区摘要 + 相关业务上下文 + transcript（默认保留 300 条消息；超过 AGENT_COMPACTION_TRIGGER_* 后压缩前情，保留最近完整回合）
 // - 运行护栏：启动/定时巡检恢复孤儿 running；失效 waiting_approval 自动收尾；同一工具连续失败达到阈值后熔断重复重试；接近最后一步时提示模型收口
+// - 入参泛化修复：模型按协议以字符串发射 tool_call.arguments，畸形 JSON（围栏/Python 字面量/尾逗号/括号错配）经 parseToolArgsJson（jsonrepair 确定性修复阶梯）在双提供方与运行时矫正层同源吸收——修复只解决「解析不到」，zod schema 仍是执行语义闸；修复不能时回灌反馈必须携带解析错误位置+附近摘录+可执行修正指令（零上下文的「请修正后重试」只会换来逐字节相同的重试）
 ```
 
 ### 5.4 Model Gateway 接口（移植旧契约，TS 化）
