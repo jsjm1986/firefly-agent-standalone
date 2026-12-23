@@ -218,7 +218,18 @@ export function TradeOrdersPanel({
       </Space>
       {error ? <Alert type="error" title={error} /> : null}
       {loading ? <p role="status">正在加载订单</p> : null}
-      {!loading && !error && !shown.length ? <p>{dueOnly ? '暂无到期订单待办' : '暂无订单'}</p> : null}
+      {!loading && !error && !shown.length ? (
+        dueOnly ? (
+          <p>暂无到期订单待办</p>
+        ) : quoteId ? (
+          <p>暂无订单</p>
+        ) : (
+          <p>
+            暂无订单。订单在正式报价版本页登记——到<Link to={quotationUrl(companyId)}>智能制单</Link>
+            打开一份版本，用「登记已确认订单」录入真实订单编号与双方确认依据。
+          </p>
+        )
+      ) : null}
       <ul className="rg-plain-list">
         {shown.map((order) => (
           <li key={order.id} className="quote-section">
