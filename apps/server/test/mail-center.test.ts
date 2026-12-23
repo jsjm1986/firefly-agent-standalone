@@ -276,7 +276,11 @@ describe('邮件中心（Mail Center）系统性收发、翻译、AI 写作、PD
       expect(composeBody.subject).toBeTruthy();
       expect(composeBody.localizedText).toBeTruthy();
       expect(composeBody.chineseText).toContain('1000 片交期 25 天');
-      expect(composeBody.targetLanguage).toBe('Deutsch');
+      // 服务端边界归一契约（2026-12-23 起）：客户端母语 token（Deutsch/Tiếng Việt…）
+      // 在边界转为英文正统（German/Vietnamese…）——草稿库与检测器同轨，
+      // 防同会话前后草稿 token 分裂致 reusableReply 等值匹配失效。
+      // 客户端经 toSelectLanguage 回映射母语 token 供选择器显示，双向无损。
+      expect(composeBody.targetLanguage).toBe('German');
 
       // 7. 先存为草稿 (saveDraftOnly: true)
       const draftSaveRes = await app.inject({
