@@ -147,6 +147,7 @@ type RunRow = {
   status: RunStatus;
   output: unknown;
   error: string | null;
+  error_kind: 'business' | 'system' | null;
   idempotency_key: string | null;
   wake_at: Date;
   worker_id: string | null;
@@ -745,7 +746,7 @@ export class DurableEngine {
     const run = await this.inTenant(tenantId, async (client) => {
       const queued = await client.query<{ workflow: string; status: RunStatus }>(
         `UPDATE ${this.t('durable_runs')}
-         SET status = 'queued', error = NULL, output = NULL, wake_at = now(), updated_at = now()
+         SET status = 'queued', error = NULL, error_kind = NULL, output = NULL, wake_at = now(), updated_at = now()
          WHERE id = $1 AND tenant_id = $2 AND status = 'failed' RETURNING workflow, status`,
         [runId, tenantId],
       );
@@ -843,6 +844,7 @@ export class DurableEngine {
         tenantId: run.tenant_id,
         status: run.status,
         error: run.error,
+        errorKind: run.error_kind ?? null,
         stepSeq: run.step_seq,
         wakeAt: TERMINAL_STATUSES.includes(run.status) ? null : new Date(run.wake_at).toISOString(),
         createdAt: new Date(run.created_at).toISOString(),
@@ -884,6 +886,7 @@ export class DurableEngine {
         input: run.input,
         output: decodeSpecial(run.output) ?? null,
         error: run.error,
+        errorKind: run.error_kind ?? null,
         currentStep: last ? last.name : null,
         completedSteps: steps.filter((s) => !s.internal && s.status === 'completed').map((s) => s.name),
         steps,
@@ -1144,7 +1147,9 @@ export class DurableEngine {
         isPermanentBusinessError(err)
           ? errorMessage(err)
           : `工作流「${row.workflow}」执行失败：${errorMessage(err)}`;
-      await this.failRun(row, message, ctx.seqCounter);
+      // 分类知识在此刻存在（isPermanentBusinessError 刚判定过重试策略）——必须随失败落库，
+      // 否则投影层只能拿 message 字符串靠文案签名猜测（签名漂移即整族误标系统故障）。
+      await this.failRun(row, message, ctx.seqCounter, isPermanentBusinessError(err) ? 'business' : 'system');
       return 'done';
     }
   }
@@ -1185,13 +1190,13 @@ export class DurableEngine {
     return 'done';
   }
 
-  private async failRun(row: RunRow, message: string, stepSeq?: number): Promise<void> {
+  private async failRun(row: RunRow, message: string, stepSeq?: number, errorKind: 'business' | 'system' = 'system'): Promise<void> {
     const result = await this.tenantQuery(
       row.tenant_id,
       `UPDATE ${this.t('durable_runs')}
-       SET status = 'failed', error = $2, worker_id = NULL, step_seq = COALESCE($3, step_seq), updated_at = now()
+       SET status = 'failed', error = $2, error_kind = $5, worker_id = NULL, step_seq = COALESCE($3, step_seq), updated_at = now()
        WHERE id = $1 AND status = ANY($4::text[])`,
-      [row.id, message, stepSeq ?? null, ACTIVE_STATUSES],
+      [row.id, message, stepSeq ?? null, ACTIVE_STATUSES, errorKind],
     );
     if ((result.rowCount ?? 0) > 0) {
       this.emitEvent({

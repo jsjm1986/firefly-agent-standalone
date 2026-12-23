@@ -40,10 +40,25 @@ const GUARDRAIL_ERROR_SIGNATURES = [
   '渠道尚未确认',
   '至少需要一条已批准企业事实',
   '请先生成企业画像',
+  // conversation_reply / assertContact 族（customer-verification.ts + definitions.ts 回复链）——
+  // 列上线前存量行的回落判别；新行由 error_kind 列直接分类，不再依赖本表。
+  '请使用本次来信的原渠道回复',
+  '客户仍在培育期',
+  '已暂停联系至',
+  '已停止联系',
+  '客户已排除',
+  '请先完成客户核验',
+  '项核验任务未完成',
+  '请先核对客户身份',
+  '请重新核对该客户的联系渠道',
 ];
 
-export function failureKindOf(error: string | null): 'guardrail' | 'system' | null {
+export function failureKindOf(error: string | null, errorKind?: 'business' | 'system' | null): 'guardrail' | 'system' | null {
   if (!error) return null;
+  // error_kind 列是失败一刻引擎判定的权威分类（isPermanentBusinessError 同源）——优先于文案签名。
+  if (errorKind === 'business') return 'guardrail';
+  if (errorKind === 'system') return 'system';
+  // 存量行（列上线前）回落签名表；漂移风险同上，随时间自然消亡。
   return GUARDRAIL_ERROR_SIGNATURES.some((sig) => error.includes(sig)) ? 'guardrail' : 'system';
 }
 
@@ -53,6 +68,7 @@ export function projectRunSummary(run: {
   workflow: string;
   status: WorkflowRunStatus;
   error: string | null;
+  errorKind?: 'business' | 'system' | null;
   stepSeq: number;
   wakeAt: string | null;
   createdAt: string;
@@ -73,7 +89,7 @@ export function projectRunSummary(run: {
     retryable: run.status === 'failed',
     deadLetter: run.status === 'failed' && typeof run.error === 'string' && run.error.includes('重试次数耗尽'),
     // 失败性质重分类：护栏拦截（业务正确行为）与系统故障分野——前端据此中性化呈现
-    failureKind: run.status === 'failed' ? failureKindOf(run.error) : null,
+    failureKind: run.status === 'failed' ? failureKindOf(run.error, run.errorKind) : null,
   };
 }
 
@@ -108,6 +124,7 @@ export function registerTaskRoutes(app: FastifyInstance, context: TaskRoutesCont
         workflow: snapshot.workflow,
         status: snapshot.status,
         error: snapshot.error,
+        errorKind: snapshot.errorKind ?? null,
         stepSeq: snapshot.steps?.length ?? snapshot.completedSteps.length,
         wakeAt: null,
         createdAt: snapshot.createdAt,

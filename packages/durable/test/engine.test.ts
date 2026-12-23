@@ -66,6 +66,7 @@ CREATE TABLE ${SCHEMA}.durable_runs (
   status text NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','running','sleeping','waiting','completed','failed','cancelled')),
   output jsonb,
   error text,
+  error_kind text,
   idempotency_key text,
   wake_at timestamptz NOT NULL DEFAULT now(),
   worker_id text,
@@ -458,6 +459,11 @@ describeDb('DurableEngine（真实 Postgres）', () => {
     const gate = snapshot.steps.find((step) => step.name === 'business-gate');
     expect(gate?.status).toBe('failed');
     expect(gate?.attempts).toBe(1);
+    // error_kind 持久化：失败一刻的业务/系统分类知识不得丢弃（投影层权威事实源，
+    // 根治文案签名表整族漏判——conversation_reply 护栏误标系统故障实证）。
+    expect(snapshot.errorKind).toBe('business');
+    const listed = await engine.listRuns(tenantId, { limit: 5 });
+    expect(listed.find((row) => row.runId === started.runId)?.errorKind).toBe('business');
   });
 
   it('业务错误分类：400/422 等同形 4xx 均不重试（鸭式识别，跨包原型丢失仍生效）', async () => {
@@ -514,6 +520,8 @@ describeDb('DurableEngine（真实 Postgres）', () => {
     expect(attempts).toBe(2);
     expect(retryingEvents.length).toBe(1);
     expect(snapshot.error).toContain('重试次数耗尽');
+    // 5xx 重试耗尽是系统故障而非业务拦截——error_kind 分野的另一半铁证。
+    expect(snapshot.errorKind).toBe('system');
   });
 
   it('sleep 挂起与按时唤醒', async () => {

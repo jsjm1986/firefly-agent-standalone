@@ -47,6 +47,31 @@ describe('任务投影·护栏失败重分类（修复 #3）', () => {
       expect(projectRunSummary({ ...base, error: err }).failureKind).toBe('system');
     }
   });
+  it('conversation_reply 护栏族——原渠道/培育期/暂停停止/核验未竟全认（存量行回落）', () => {
+    // dev/prod 实证误标：这两条以红色「失败」呈现，实为护栏正确执法
+    for (const msg of [
+      '请使用本次来信的原渠道回复',
+      '客户仍在培育期，请到约定日期再联系。',
+      '已暂停联系至 2027-01-05。采购季未启',
+      '已停止联系。客户明确要求不再联络',
+      '客户已排除。请先确认是否恢复联系。',
+      '请先完成客户核验',
+      '仍有 2 项核验任务未完成，请先核对客户信息',
+      '请先核对客户身份并确认可以联系，已验证的邮箱仍可接收来信。',
+      '请重新核对该客户的联系渠道',
+    ]) {
+      expect(projectRunSummary({ ...base, error: msg }).failureKind).toBe('guardrail');
+    }
+  });
+  it('errorKind 列权威优先于文案签名——business 必 guardrail、system 必 system', () => {
+    // 列上线后新行不再依赖文案猜测：签名表未收录的全新护栏文案也能正确分类
+    expect(projectRunSummary({ ...base, error: '某种前所未见的全新护栏文案', errorKind: 'business' }).failureKind).toBe('guardrail');
+    // 反向：护栏文案命中签名表但引擎权威判定 system 时，以引擎为准
+    // （理论防御：文案巧合撞签名不应洗白真正的系统故障）
+    expect(projectRunSummary({ ...base, error: '客户已有沟通记录但其实是系统异常', errorKind: 'system' }).failureKind).toBe('system');
+    // 未失败运行的 errorKind 不影响 failureKind 为空
+    expect(projectRunSummary({ ...base, status: 'completed' as const, error: null, errorKind: null }).failureKind).toBeNull();
+  });
   it('非失败运行 failureKind 为空', () => {
     expect(projectRunSummary({ ...base, status: 'completed' as const, error: null }).failureKind).toBeNull();
   });

@@ -106,6 +106,7 @@ export type RunSnapshot = {
   output: unknown | null;
   /** 失败原因（中文）；取消/未完成为 null。 */
   error: string | null;
+  errorKind?: 'business' | 'system' | null;
   /**
    * 最近到达的步骤位置（按序号最大的步骤记录推断，含内部步骤）。
    * 注意：正在执行中的步骤在落库前不可见，此为近似观测值；无步骤记录时为 null。
@@ -131,6 +132,9 @@ export type RunSummary = {
   tenantId: string;
   status: RunStatus;
   error: string | null;
+  /** 失败分类：business=业务护栏正确拦截（4xx 应用错误）；system=系统故障；
+   * null=存量行（持久化列上线前）或未失败。 */
+  errorKind?: 'business' | 'system' | null;
   /** 高水位步骤序号——进度近似观测。 */
   stepSeq: number;
   wakeAt: string | null;

@@ -38,6 +38,7 @@ export type WorkflowRunSnapshot = {
   input: unknown;
   output: unknown | null;
   error: string | null;
+  errorKind?: 'business' | 'system' | null;
   currentStep: string | null;
   completedSteps: string[];
   steps?: WorkflowRunStep[];
@@ -52,6 +53,8 @@ export type WorkflowRunSummary = {
   tenantId: string;
   status: WorkflowRunStatus;
   error: string | null;
+  /** 失败分类（business=业务护栏正确拦截）；null/undefined=存量行或未失败——投影层回落文案签名兼容。 */
+  errorKind?: 'business' | 'system' | null;
   stepSeq: number;
   wakeAt: string | null;
   createdAt: string;
@@ -114,6 +117,7 @@ export class DurableWorkflowRunner implements WorkflowRunner {
       input: row.input,
       output: row.output ?? null,
       error: row.error ?? null,
+      errorKind: row.errorKind ?? null,
       currentStep: row.currentStep ?? null,
       completedSteps: row.completedSteps,
       steps: (row.steps ?? []).map((st) => ({
@@ -318,6 +322,13 @@ export class MemoryWorkflowRunner implements WorkflowRunner {
       if (this.runs.get(record.runId)?.status === 'cancelled') return;
       record.status = 'failed';
       record.error = error instanceof Error ? error.message : String(error);
+      // 与 durable 引擎同源分类：4xx 应用错误是业务护栏正确拦截而非系统故障。
+      const statusCode = (error as { statusCode?: unknown })?.statusCode;
+      const errCode = (error as { code?: unknown })?.code;
+      record.errorKind =
+        typeof statusCode === 'number' && statusCode >= 400 && statusCode < 500 && errCode !== 'INSUFFICIENT_BALANCE'
+          ? 'business'
+          : 'system';
     }
     record.updatedAt = new Date().toISOString();
     this.emit({
@@ -428,6 +439,7 @@ export class MemoryWorkflowRunner implements WorkflowRunner {
         tenantId: run.tenantId,
         status: run.status,
         error: run.error,
+        errorKind: run.errorKind ?? null,
         stepSeq: run.completedSteps.length,
         wakeAt: null,
         createdAt: run.createdAt,
