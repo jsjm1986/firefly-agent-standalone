@@ -460,6 +460,61 @@ describe('threads / SSE / 工具审批', () => {
     await app.close();
   });
 
+  it('SSE 续传按 last-event-id 增量回放（重连不重放全史）', async () => {
+    // 合成事件注入——回放语义只依赖 seq 单调性，与 agent 循环无关。
+    const harnessStore = new MemoryHarnessStore();
+    const fixture = await createTestApp({}, { harnessStore });
+    const user = await registerUser(fixture.app);
+    const created = await fixture.app.inject({ method: 'POST', url: '/api/v1/threads', headers: auth(user.token), payload: {} });
+    const threadId = (created.json() as { thread: { id: string } }).thread.id;
+    for (let i = 1; i <= 5; i++) {
+      await harnessStore.appendEvent({
+        id: `replay-evt-${i}`,
+        threadId,
+        tenantId: user.principal.tenantId,
+        type: 'agent_message',
+        payload: { content: `回放消息${i}`, messageId: `replay-msg-${i}` },
+        createdAt: new Date(Date.now() + i * 1000).toISOString(),
+      } as never);
+    }
+    const app = fixture.app;
+    await app.listen({ host: '127.0.0.1', port: 0 });
+    const address = app.server.address();
+    const port = typeof address === 'object' && address ? address.port : 0;
+    const all = await app.runtime.listEvents(threadId);
+    const maxSeq = all.reduce((max, event) => (event.seq > max ? event.seq : max), 0);
+    const cutoff = maxSeq - 2;
+    const body = await new Promise<string>((resolveBody, reject) => {
+      const request = http.request(
+        {
+          host: '127.0.0.1',
+          port,
+          path: `/api/v1/threads/${threadId}/stream`,
+          headers: { authorization: `Bearer ${user.token}`, 'last-event-id': String(cutoff) },
+        },
+        (response) => {
+          let data = '';
+          response.on('data', (chunk) => {
+            data += String(chunk);
+            if (data.includes('event: ready')) {
+              request.destroy();
+              resolveBody(data);
+            }
+          });
+        },
+      );
+      request.end();
+      setTimeout(() => reject(new Error('SSE 超时')), 2000);
+    }).catch(() => 'fallback');
+    expect(body).not.toBe('fallback');
+    // 回放帧的 id 游标全部晚于断点——若全量重放则必有 seq<=cutoff 的帧。
+    const replayedIds = [...body.matchAll(/^id: (\d+)$/gm)].map((match) => Number(match[1]));
+    expect(replayedIds.length).toBeGreaterThan(0);
+    expect(replayedIds.every((seq) => seq > cutoff)).toBe(true);
+    expect(replayedIds).toContain(maxSeq);
+    await app.close();
+  });
+
   it('跨租户线程返回 404', async () => {
     const { app, threadId } = await setupCompany();
     const other = await registerUser(app, 'other@example.com');

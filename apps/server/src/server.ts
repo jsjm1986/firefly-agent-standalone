@@ -1456,6 +1456,27 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
   };
   const resumeTimer = setInterval(resume, 800);
   resumeTimer.unref();
+  // durable 终态运行留存清理：引擎已建成 pruneCompletedRuns 而从未接线调度——
+  // durable_runs/steps 是工作流执行的操作性遥测（非业务台账），无界增长属设计断头线。
+  // 每日+启动后 2 分钟各清一次，默认保留 30 天（DURABLE_PRUNE_DAYS 可调）。
+  if (durableEngine && pool) {
+    const pruneDays = Number(process.env.DURABLE_PRUNE_DAYS ?? 30);
+    const prune = () => {
+      if (closing) return;
+      void durableEngine
+        .pruneCompletedRuns(pruneDays)
+        .then((deleted) => {
+          if (deleted > 0) app.log.info(`durable 终态运行清理：删除 ${deleted} 条（保留 ${pruneDays} 天）`);
+        })
+        .catch((error) => {
+          if (!closing) app.log.warn({ err: error }, 'durable 终态运行清理失败');
+        });
+    };
+    const pruneBoot = setTimeout(prune, 120_000);
+    pruneBoot.unref();
+    const pruneTimer = setInterval(prune, 24 * 3600 * 1000);
+    pruneTimer.unref();
+  }
   const unsubscribeResume = workflowRunner.onEvent((event) => {
     if (['run.completed', 'run.failed', 'run.cancelled'].includes(event.type)) resume();
   });

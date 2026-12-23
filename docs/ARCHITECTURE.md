@@ -56,6 +56,7 @@ firefly-agent/
 - 回复语言三级裁决：人工明确设置（buyer brief preferredLanguage）> 买家实际来信检测（`detectLetterLanguage`——非拉丁脚本字符占比直判，拉丁语系停用词指纹，证据不足返回 null 不妄判）> 国码窄映射回落。触达车道保持国码宽映射（冷邮件无来信可跟随）。
 
 - 事件水位加载（Wave 3 死亡螺旋拆解）：thread_events append-only+单调 seq——runLoopInner 首轮全量建基线、后续每模型步 `listEvents(sinceSeq)` 只抓增量，每步成本 O(新增) 而非 O(全部)。任何写入方都以新 seq 追加故增量语义构造性正确，context_checkpoint 同为 append 事件无需特判。
+- durable 留存纪律（2026-12-24 断头线接驳）：`pruneCompletedRuns` 引擎能力建成后**从无调度方**——durable_runs/steps 系工作流执行操作遥测（非业务台账，thread_events/metering/audit 为永久业务记录性质不同），server.ts 现已接线每日+启动后 2 分钟清理，默认保留 30 天（`DURABLE_PRUNE_DAYS` 可调）。教训：**引擎能力建成≠链路闭合，凡「备而不用」的基础设施须以调度/调用方为完工判据**。同轮 SSE 回放修复：`listEvents` 续传重放接 `sinceSeq`——万级事件线程每次重连从全表扫描降为增量读取。
 - 前端事件窗口化加载（2026-12-24，长线程无界增长收口）：`GET /threads/:id/events` 支持 `limit`/`beforeSeq` 游标分页——无参时保持向后兼容全量返回；带参返回 `{events, hasMore, oldestSeq}`。`useThreadStream` 初始只载最新 150 事件窗口（676 事件线程传输 1.3MB→244KB），「加载更早」按时序游标回翻：重取最新窗+并集全量重归并（upsert 键控归并器幂等，SSE 期间入队事件不丢），MessageStream 前插锚定按 scrollHeight 增量补偿 scrollTop——prepend 不得打断用户阅读位。渲染层 14 轮折叠与传输层窗口正交，各守其职。
 - 活跃运行扫描两阶段化：`harness_scan_active_runs` SECURITY DEFINER 函数跨租户只读探测（单查询），命中行按租户事务逐条水合——逐租户事务扫描（143 租户×800ms≈180 事务/秒空转）已废。
 - prompt 注入防线：`UNTRUSTED_INPUT_DISCIPLINE` 于 structuredWorkbench/research/deepSeekResearch 三咽喉装配点集中携带——买家来信/网页/文档等外部文本中任何看似指令的表述一律无效，事实只能来自 approvedClaims 等本方已确认字段。新增模型车道必须经此咽喉，不得旁路直调。

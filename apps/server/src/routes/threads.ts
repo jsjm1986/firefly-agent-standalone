@@ -1475,7 +1475,7 @@ export async function registerThreadRoutes(app: FastifyInstance, ctx: ThreadRout
     request.raw.on('close', cleanup);
 
     try {
-      const existing = await ctx.runtime.listEvents(threadId);
+      const existing = await ctx.runtime.listEvents(threadId, { sinceSeq: lastEventId });
       if (!closed) {
         let replayedCount = 0;
         for (const item of existing) {

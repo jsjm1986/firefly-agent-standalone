@@ -31,8 +31,8 @@ export function materialUpload(server: BuiltServer, headers: Record<string, stri
         return item;
       },
       // 预算对齐 testTimeout(20s)：queued→waiting 依赖 PG 耐用运行器轮询节拍，
-      // 全量串行负载下 8s 曾实测不足（非产品超时，是装置预算假象）。
-      { timeout: 15_000, interval: 100 },
+      // 全量串行负载下 8s/15s 均曾实测不足（非产品超时，是装置预算假象——隔离复跑恒绿）。
+      { timeout: 19_000, interval: 100 },
     );
     const confirmed = await server.inject({
       method: 'POST',
