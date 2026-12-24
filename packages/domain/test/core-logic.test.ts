@@ -27,6 +27,38 @@ describe('trade-core', () => {
   });
 });
 
+describe('地板价纪律（双轨定价）', () => {
+  it('报价单价跌破最低售价地板即硬拦截，且指明修复路径', () => {
+    const q = demo('2026-01-01');
+    // 成本 8.5、毛利 5% → 单价 8.947 < 地板 9.5
+    q.goods = q.goods.map((g) => ({ ...g, unitCost: '8.5', currency: q.currency, floorUnitPrice: '9.5' }));
+    q.pricing = { ...q.pricing, mode: 'margin', rate: '5' };
+    const result = evaluate(q, { today: '2026-01-01' });
+    expect(result.ready).toBe(false);
+    const floorIssue = result.issues.find((x) => x.code === 'FLOOR_PRICE');
+    expect(floorIssue).toBeTruthy();
+    expect(floorIssue!.message).toContain('宁可不卖');
+    expect(floorIssue!.message).toContain('提高毛利');
+  });
+
+  it('报价单价守住房地板则放行', () => {
+    const q = demo('2026-01-01');
+    // 成本 8.5、毛利 18% → 单价 10.366 ≥ 地板 9.5
+    q.goods = q.goods.map((g) => ({ ...g, unitCost: '8.5', currency: q.currency, floorUnitPrice: '9.5' }));
+    q.pricing = { ...q.pricing, mode: 'margin', rate: '18' };
+    const result = evaluate(q, { today: '2026-01-01' });
+    expect(result.issues.filter((x) => x.code === 'FLOOR_PRICE')).toHaveLength(0);
+  });
+
+  it('未设地板的遗留货物行照常评估（兼容轨）', () => {
+    const q = demo('2026-01-01');
+    q.goods = q.goods.map((g) => ({ ...g, unitCost: '8.5', currency: q.currency }));
+    q.pricing = { ...q.pricing, mode: 'margin', rate: '5' };
+    const result = evaluate(q, { today: '2026-01-01' });
+    expect(result.issues.filter((x) => x.code === 'FLOOR_PRICE')).toHaveLength(0);
+  });
+});
+
 describe('account-queue 七态优先级', () => {
   const base = {
     customer: { status: 'ACTIVE' },

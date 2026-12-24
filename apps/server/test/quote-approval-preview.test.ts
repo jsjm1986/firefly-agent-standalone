@@ -244,3 +244,69 @@ describe('trade_order_register 收款期限锚定警示（G1）', () => {
     expect(res.summary).not.toContain('收款期限未锚定');
   });
 });
+
+describe('地板价纪律集成链（双轨定价）', () => {
+  async function floorFixture(floorUnitPrice: string) {
+    const base = await setupFixture();
+    await savePriceCatalog(base.repo, principal, base.company.id, [
+      {
+        id: 'shaft-1',
+        productName: '精密轴',
+        hsCode: '',
+        currency: 'USD',
+        unit: 'pcs',
+        exwUnitPrice: '8.5',
+        floorUnitPrice,
+        defaultMarginPct: '18',
+        moq: 500,
+        leadTime: '25 天',
+        paymentTerms: '30% T/T 预付 + 70% 发货前付清',
+        unitsPerPackage: 1,
+        packageGrossKg: '',
+        packageNetKg: '',
+        packageCbm: '',
+        packagingConfirmed: false,
+        loadingPort: 'Ningbo',
+        attachmentSourceIds: [],
+      },
+    ]);
+    return base;
+  }
+
+  it('毛利压穿地板：预演卡亮出拦截明细且执行被硬拒', async () => {
+    const { ctx, customerId } = await floorFixture('9.5');
+    const tools = createServerTools();
+    const quote = tools.find((t) => t.name === 'quote_create_or_update')!;
+    // 成本 8.5、毛利 5% → 单价 8.947 < 地板 9.5
+    const input = { ...quoteInput(customerId), marginPct: 5 };
+    const prepared = await quote.prepareApproval!(ctx, input);
+    const summary = prepared?.userSummary ?? '';
+    expect(summary).toContain('确定性拦截');
+    expect(summary).toContain('最低售价地板');
+    expect(summary).toContain('宁可不卖');
+    // 执行路径同教义：批准了也生成不了版本
+    await expect(quote.execute!(ctx as never, input as never)).rejects.toThrow();
+  });
+
+  it('毛利守住房地板：预演无拦截且版本精确生成', async () => {
+    const { ctx, customerId } = await floorFixture('9.5');
+    const tools = createServerTools();
+    const quote = tools.find((t) => t.name === 'quote_create_or_update')!;
+    const prepared = await quote.prepareApproval!(ctx, quoteInput(customerId));
+    expect(prepared?.userSummary ?? '').not.toContain('确定性拦截');
+    const res = await quote.execute!(ctx as never, quoteInput(customerId) as never);
+    const version = (res.output as { version: { result: { computedTotal: string } } }).version;
+    expect(version.result.computedTotal).toBe('20731.71');
+  });
+
+  it('未设地板的遗留底价表：照常报价不受拦（兼容轨）', async () => {
+    const { ctx, customerId } = await setupFixture();
+    const tools = createServerTools();
+    const quote = tools.find((t) => t.name === 'quote_create_or_update')!;
+    const input = { ...quoteInput(customerId), marginPct: 5 };
+    const prepared = await quote.prepareApproval!(ctx, input);
+    expect(prepared?.userSummary ?? '').not.toContain('最低售价地板');
+    const res = await quote.execute!(ctx as never, input as never);
+    expect((res.output as { version: unknown }).version).toBeTruthy();
+  });
+});

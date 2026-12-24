@@ -420,7 +420,7 @@ function buildDeterministicSpec(args: {
   );
 
   const floorPriceSummary = catalogItem
-    ? `${catalogItem.currency} ${catalogItem.exwUnitPrice}/${catalogItem.unit}（出厂底价，目标毛利 ${catalogItem.defaultMarginPct}%）`
+    ? `${catalogItem.currency} ${catalogItem.exwUnitPrice}/${catalogItem.unit}（单位成本不含利，目标毛利 ${catalogItem.defaultMarginPct}%）`
     : '尚未录入基础出厂底价（录入后可自动试算报价）';
   const moqSummary = catalogItem ? `${catalogItem.moq} ${catalogItem.unit}` : '待补充起订门槛';
   const leadTimeSummary = catalogItem ? catalogItem.leadTime : '待补充交期';
@@ -604,7 +604,7 @@ export async function listProductAiSpecs(
           ...existing,
           commercialBoundary: {
             ...existing.commercialBoundary,
-            floorPriceSummary: `${catalogItem.currency} ${catalogItem.exwUnitPrice}/${catalogItem.unit}（出厂底价，目标毛利 ${catalogItem.defaultMarginPct}%）`,
+            floorPriceSummary: `${catalogItem.currency} ${catalogItem.exwUnitPrice}/${catalogItem.unit}（单位成本不含利，目标毛利 ${catalogItem.defaultMarginPct}%）`,
             moqSummary: `${catalogItem.moq} ${catalogItem.unit}`,
             leadTimeSummary: catalogItem.leadTime,
           },

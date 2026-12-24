@@ -987,7 +987,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
           unitCost: z
             .union([z.number().positive(), z.string().trim().min(1)])
             .optional()
-            .describe('出厂单位成本；留空时自动匹配底价表'),
+            .describe('不含利润的单位成本；留空时自动匹配底价表（最低售价地板由底价表统一带出，不接受逐单临时指定）'),
           source: z.string().trim().max(200).optional().describe('成本依据说明'),
         }),
       )
@@ -1201,6 +1201,9 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
           unitCost: resolvedUnitCost,
 
           currency: row.unitCost !== undefined ? currency : (catItem?.currency ?? currency),
+
+          // 地板价随成本同源带出——含利最低售价是宁可不卖的纪律线，引擎硬校验
+          ...(catItem?.floorUnitPrice ? { floorUnitPrice: catItem.floorUnitPrice } : {}),
 
           source:
             row.source ||
@@ -3670,6 +3673,15 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
             return `· ${item.description}：${item.quantity} ${item.unit || '件'} × ${cur} ${fmt(unitPrice)} = ${cur} ${fmt(item.goodsAmount)}`;
           });
           const totalLine = `合计 ${cur} ${fmt(evaluation.computedTotal)}`;
+          // 评估拦截项必须上浮——calculate 不抛错而是返回 issues，预演若只显示数字，
+          // 地板价拦截等纪律就成了批准后才发现的盲区（与盲批同源缺陷）
+          const issueLines =
+            evaluation.ready === false && Array.isArray(evaluation.issues) && evaluation.issues.length
+              ? [
+                  `⚠️ 本试算存在 ${evaluation.issues.length} 项确定性拦截，批准后无法生成版本，请先修正：`,
+                  ...evaluation.issues.slice(0, 5).map((issue: { message?: string }) => `· ${issue.message ?? ''}`),
+                ]
+              : [];
           const body = raw as ChatQuoteInput;
           const termsLine = [
             body.term && body.term !== 'SERVICE' ? `条款 ${body.term}${body.loadingPort ? ' ' + body.loadingPort : ''}` : '',
@@ -3703,6 +3715,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
             ...rows,
             totalLine,
             termsLine,
+            ...issueLines,
             capabilityWarning,
             base,
           ]
@@ -5169,14 +5182,14 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
                     title: `企业基础出厂价目表（${items.length} 款）`,
                     columns: [
                       { key: 'product', title: '产品名称' },
-                      { key: 'price', title: '出厂成本价' },
+                      { key: 'price', title: '单位成本（地板价）' },
                       { key: 'margin', title: '默认毛利' },
                       { key: 'moq', title: '起订量' },
                       { key: 'leadTime', title: '交期与装运港' },
                     ],
                     rows: items.map((item) => ({
                       product: item.productName,
-                      price: `${item.currency} ${item.exwUnitPrice} / ${item.unit}`,
+                      price: `${item.currency} ${item.exwUnitPrice} / ${item.unit}${item.floorUnitPrice ? `（地板 ${item.floorUnitPrice}）` : ''}`,
                       margin: item.defaultMarginPct ? item.defaultMarginPct + '%' : '待补充',
                       moq: `${item.moq} ${item.unit}`,
                       leadTime: `${item.leadTime} · ${item.loadingPort}`,
@@ -5198,14 +5211,20 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
     {
       ...companyWriteTool(
         'price_catalog_upsert',
-        '通过对话录入或更新一款产品的出厂底价、毛利率、起订量和交期，存入企业基础价目表，供托管引擎收到询盘时自动精准试算报价。',
+        '通过对话录入或更新一款产品的单位成本、最低售价地板、毛利率、起订量和交期，存入企业基础价目表，供托管引擎收到询盘时自动精准试算报价。双轨定价纪律：exwUnitPrice 是不含利润的单位成本（毛利计算基准），floorUnitPrice 是含利最低售价地板——报价跌破地板将被确定性引擎硬拦截，地板是宁可不卖的纪律线，务必如实设立。',
         companyInput.extend({
           productName: z.string().trim().min(1).max(200).describe('产品名称或型号'),
           exwUnitPrice: z
             .union([z.string(), z.number()])
             .transform((v) => String(v).trim())
             .refine((v) => /^\d+(\.\d{1,6})?$/.test(v), '出厂单价须为正数')
-            .describe('工厂出厂单价（EXW）'),
+            .describe('不含利润的单位成本（EXW 出厂口径，毛利计算基准）——不是含利售价'),
+          floorUnitPrice: z
+            .union([z.string(), z.number()])
+            .transform((v) => String(v).trim())
+            .refine((v) => /^\d+(\.\d{1,6})?$/.test(v), '最低售价须为正数')
+            .optional()
+            .describe('含利最低售价地板：低于此价宁可不卖。报价单价跌破地板将被硬拦截'),
           currency: z.enum(['USD', 'CNY', 'EUR', 'GBP', 'AUD', 'SGD', 'MYR', 'AED', 'JPY']).optional(),
           unit: z.string().trim().min(1).max(32).optional().describe('计量单位，如 pcs / set / ton'),
           defaultMarginPct: z
@@ -5246,6 +5265,14 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
           const prev = matchIndex >= 0 ? existing[matchIndex] : undefined;
           if (!prev && (!input.currency || !input.unit || !input.moq))
             throw new AppError(422, 'CATALOG_BASIS_REQUIRED', '请确认底价币种、计价单位和起订量，避免误用其他产品的价格。');
+          // 地板低于成本=定价结构自相矛盾（含利红线穿透成本线），录入时即拒——
+          // 宁可拦住录入也不让自相矛盾的价目表流进报价引擎
+          if (input.floorUnitPrice !== undefined && Number(input.floorUnitPrice) < Number(input.exwUnitPrice))
+            throw new AppError(
+              422,
+              'FLOOR_BELOW_COST',
+              `最低售价地板 ${input.floorUnitPrice} 低于单位成本 ${input.exwUnitPrice}——地板是含利红线，必然高于成本，请核对两个数字`,
+            );
           const userSuppliedPackaging =
             input.unitsPerPackage !== undefined ||
             input.packageGrossKg !== undefined ||
@@ -5264,6 +5291,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
             currency: input.currency ?? prev?.currency ?? 'USD',
             unit: input.unit ?? prev?.unit ?? 'pcs',
             exwUnitPrice: input.exwUnitPrice,
+            floorUnitPrice: input.floorUnitPrice ?? prev?.floorUnitPrice ?? '',
             defaultMarginPct: input.defaultMarginPct ?? prev?.defaultMarginPct ?? '',
             moq: input.moq ?? prev?.moq ?? 1,
             leadTime: input.leadTime ?? prev?.leadTime ?? '',
@@ -5283,7 +5311,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
             : '包装毛重与体积待补充（不影响 EXW/FOB 算价，测算海运/空运费前补一句单件毛重和体积即可）';
           return {
             output: { item: candidate, items: saved },
-            summary: `已保存「${candidate.productName}」出厂底价 ${candidate.currency} ${candidate.exwUnitPrice}/${candidate.unit}（毛利 ${candidate.defaultMarginPct ? candidate.defaultMarginPct + '%' : '待补充'}，起订量 ${candidate.moq}；${packHint}）`,
+            summary: `已保存「${candidate.productName}」单位成本 ${candidate.currency} ${candidate.exwUnitPrice}/${candidate.unit}${candidate.floorUnitPrice ? `，最低售价地板 ${candidate.currency} ${candidate.floorUnitPrice}` : '，⚠️ 未设最低售价地板'}（毛利 ${candidate.defaultMarginPct ? candidate.defaultMarginPct + '%' : '待补充'}，起订量 ${candidate.moq}；${packHint}）`,
             ui: [
               uiBlock(
                 'DataTable',
@@ -5291,14 +5319,14 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
                   title: `企业基础出厂价目表（${saved.length} 款）`,
                   columns: [
                     { key: 'product', title: '产品名称' },
-                    { key: 'price', title: '出厂成本价' },
+                    { key: 'price', title: '单位成本（地板价）' },
                     { key: 'margin', title: '默认毛利' },
                     { key: 'moq', title: '起订量' },
                     { key: 'pack', title: '包装与交期' },
                   ],
                   rows: saved.map((item) => ({
                     product: item.productName,
-                    price: `${item.currency} ${item.exwUnitPrice} / ${item.unit}`,
+                    price: `${item.currency} ${item.exwUnitPrice} / ${item.unit}${item.floorUnitPrice ? `（地板 ${item.floorUnitPrice}）` : ''}`,
                     margin: item.defaultMarginPct ? item.defaultMarginPct + '%' : '待补充',
                     moq: `${item.moq} ${item.unit}`,
                     pack: `${item.leadTime} · ${item.packageGrossKg && item.packageCbm ? `${item.packageGrossKg}kg/${item.packageCbm}m³` : '箱规待补'}`,

@@ -230,6 +230,7 @@ function BuilderView({
           quantity: String(qtyNum),
           unit: item.unit || 'pcs',
           unitCost: item.exwUnitPrice,
+          ...(item.floorUnitPrice ? { floorUnitPrice: item.floorUnitPrice } : {}),
           currency: item.currency,
           source: '企业基础底价表',
           validUntil,

@@ -38,6 +38,8 @@ export interface QuoteGoodsRow {
   source: string;
   validUntil: string;
   status: string;
+  /** 含利最低售价地板（与 currency 同币种）；设了就必须守——报价单价跌破地板即硬拦截 */
+  floorUnitPrice?: string;
 }
 
 export interface QuoteCostRow {
@@ -417,6 +419,20 @@ export function evaluate(input: QuoteInput, options: { today?: string } = {}): Q
     const rawCost = mul(converted, dec(g.quantity));
     const sale = money(mul(rawCost, factor));
     goodsTotal = add(goodsTotal, sale);
+    // 地板价纪律：最低售价是「宁可不卖」的红线。报价单价跌破地板即硬拦截——
+    // 提高毛利可修复；成本高于地板则是定价结构问题，须重核成本或下调地板
+    if (g.floorUnitPrice && positiveAmount(g.floorUnitPrice)) {
+      const floorConverted = convert(dec(g.floorUnitPrice), g.currency, path + '.floorUnitPrice');
+      if (floorConverted) {
+        const unitSale = div(sale, dec(g.quantity));
+        if (sub(unitSale, floorConverted).n < 0n)
+          error(
+            'FLOOR_PRICE',
+            `产品 ${i + 1} 报价单价 ${fixed(unitSale, digits)} 低于最低售价地板 ${fixed(floorConverted, digits)} ${q.currency}——地板价是宁可不卖的纪律：请提高毛利、重核成本，或放弃此单`,
+            path + '.floorUnitPrice',
+          );
+      }
+    }
     if (mode === 'sell') costKnown = false;
     else goodsCost = add(goodsCost, money(rawCost));
     items.push({

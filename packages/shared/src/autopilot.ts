@@ -318,6 +318,14 @@ export const priceCatalogItemSchema = z.object({
     .string()
     .trim()
     .regex(/^\d+(?:\.\d{1,6})?$/, '单价须为正数'),
+  // 双轨定价纪律：exwUnitPrice=不含利润的单位成本（毛利计算基准）；
+  // floorUnitPrice=含利最低售价地板——报价单价跌破地板即被确定性引擎硬拦截，
+  // 地板是「宁可不卖」的纪律线，留空表示尚未设立（预演会提示补齐）
+  floorUnitPrice: z
+    .string()
+    .trim()
+    .regex(/^(?:\d+(?:\.\d{1,6})?)?$/, '最低售价须为正数')
+    .default(''),
   defaultMarginPct: z
     .string()
     .trim()

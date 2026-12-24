@@ -1,7 +1,7 @@
 /**
  * 企业基础价目与包装参数表（/quotation?view=catalog）。
  *
- * 维护工厂标准 EXW 出厂底价、默认毛利率、MOQ 与箱规后，
+ * 维护产品单位成本（不含利）、含利最低售价地板、默认毛利率、MOQ 与箱规后，
  * 托管引擎收到客户 RFQ 询盘时可自动调用 BigInt 报价引擎生成确定性试算预览，供老板一键拍板。
  */
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons';
@@ -20,6 +20,7 @@ function emptyItem(): PriceCatalogItem {
     currency: 'USD',
     unit: 'pcs',
     exwUnitPrice: '',
+    floorUnitPrice: '',
     defaultMarginPct: '',
     moq: 1,
     leadTime: '',
@@ -76,6 +77,15 @@ export function PriceCatalogPanel({ companyId, canWrite }: { companyId: string; 
         message.warning(`「${row.productName}」建议毛利率须在 0–94% 之间`);
         return;
       }
+      const floor = String(row.floorUnitPrice ?? '').trim();
+      if (floor && (!/^\d+(\.\d{1,6})?$/.test(floor) || Number(floor) <= 0)) {
+        message.warning(`「${row.productName}」最低售价地板须为大于 0 的数字，或留空`);
+        return;
+      }
+      if (floor && Number(floor) < Number(row.exwUnitPrice)) {
+        message.warning(`「${row.productName}」最低售价地板低于单位成本——地板是含利红线，请核对`);
+        return;
+      }
       const gross = String(row.packageGrossKg ?? '').trim();
       const net = String(row.packageNetKg ?? '').trim();
       const cbm = String(row.packageCbm ?? '').trim();
@@ -108,9 +118,9 @@ export function PriceCatalogPanel({ companyId, canWrite }: { companyId: string; 
     <section className="hs-block">
       <div className="hs-block-head">
         <div>
-          <h2>产品出厂底价与包装表</h2>
+          <h2>产品成本、最低售价与包装表</h2>
           <p>
-            收到询盘后，系统按表中底价试算，供你核准。海关编码可选填。
+            收到询盘后，系统按「成本+毛利」试算报价，跌破最低售价地板的单会被直接拦下。海关编码可选填。
             {showPackaging ? '向右滚动查看箱规与付款条款。' : '也可以在对话中录入底价。'}
           </p>
         </div>
@@ -141,7 +151,7 @@ export function PriceCatalogPanel({ companyId, canWrite }: { companyId: string; 
           </button>
         </div>
       ) : items.length === 0 ? (
-        <p className="settings-note">尚未维护基础价目表。点击右上角「新增产品行」录入标准出厂成本、毛利率和箱规。</p>
+        <p className="settings-note">尚未维护基础价目表。点击右上角「新增产品行」录入单位成本、最低售价地板、毛利率和箱规。</p>
       ) : (
         <div className="quote-catalog-scroll" tabIndex={0} role="region" aria-label="产品价格与包装参数">
           <table className={'hs-table quote-catalog' + (showPackaging ? ' with-packing' : '')}>
@@ -150,7 +160,8 @@ export function PriceCatalogPanel({ companyId, canWrite }: { companyId: string; 
                 <th>产品名称</th>
                 <th>海关编码</th>
                 <th>币种</th>
-                <th className="hs-num">工厂出厂价</th>
+                <th className="hs-num">单位成本（不含利）</th>
+                <th className="hs-num">最低售价地板</th>
                 <th className="hs-num">建议毛利 %</th>
                 <th className="hs-num">起订量</th>
                 <th>单位</th>
@@ -209,10 +220,21 @@ export function PriceCatalogPanel({ companyId, canWrite }: { companyId: string; 
                   <td className="hs-num">
                     <input
                       className="hs-inline-input hs-num"
-                      aria-label={`第${idx + 1}行工厂出厂价`}
+                      aria-label={`第${idx + 1}行单位成本`}
                       value={row.exwUnitPrice}
                       disabled={!canWrite}
+                      placeholder="不含利"
                       onChange={(e) => updateRow(idx, { exwUnitPrice: e.target.value })}
+                    />
+                  </td>
+                  <td className="hs-num">
+                    <input
+                      className="hs-inline-input hs-num"
+                      aria-label={`第${idx + 1}行最低售价地板`}
+                      value={row.floorUnitPrice ?? ''}
+                      disabled={!canWrite}
+                      placeholder="含利红线"
+                      onChange={(e) => updateRow(idx, { floorUnitPrice: e.target.value })}
                     />
                   </td>
                   <td className="hs-num">
