@@ -56,6 +56,19 @@ export const intakeNamesCompatible = (a: string, b: string): boolean => {
   return na === nb || na.includes(nb) || nb.includes(na);
 };
 
+/**
+ * 新客核验任务清单（单一事实来源）——collectLeads 线索入池与 createCustomerIntake
+ * 勘探/手工/来信录入共用：任何路径创建的 VERIFYING 客户都必须带同一份核对清单，
+ * 否则核验面板无事项可点、用户找不到放行路径（Groschopp 零任务死端事故）。
+ */
+export function verificationTaskInputs(hasContacts: boolean): Array<{ type: string; title: string }> {
+  return [
+    { type: 'COMPANY_REVIEW', title: '复核企业真实性、业务匹配与证据来源' },
+    ...(hasContacts ? [] : [{ type: 'CONTACT_ENRICH', title: '补充采购、技术或项目决策人' }]),
+    { type: 'CHANNEL_VERIFY', title: '核验邮箱、LinkedIn、Facebook或WhatsApp入口' },
+  ];
+}
+
 export function intakeRows(
   principal: Principal,
   companyId: string,

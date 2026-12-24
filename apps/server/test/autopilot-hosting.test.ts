@@ -1702,6 +1702,7 @@ describe('全自动 B2B 外贸托管闭环（SMTP/IMAP、批示包、序列、�
     expect(blockedSend.statusCode).toBe(409);
     await repository.createCustomerChannel(p, { ...coldChannel, verificationStatus: 'OPERATOR_CONFIRMED' });
     await repository.updateCustomer(p, coldBuyer!.id, { status: 'ACTIVE' });
+    for (const task of await repository.listCustomerTasks(p, coldBuyer!.id)) await repository.decideCustomerTask(p, task.id, 'DONE');
     const qSend = await app.inject({
       method: 'POST',
       url: `/api/v1/companies/${company.id}/quotations/${versionId}/send-email`,

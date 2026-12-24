@@ -24,6 +24,8 @@ async function setup() {
       )
     )[0]!.customerId;
     await repo.updateCustomer(p, customerId, { status: 'ACTIVE' });
+    // 核验任务收尾：ACTIVE 客户语义上已完成核验（intake 现在随建任务，Groschopp 根治后行为变更）
+    for (const task of await repo.listCustomerTasks(p, customerId)) await repo.decideCustomerTask(p, task.id, 'DONE');
     const { id: channelId } = await repo.createCustomerChannel(p, {
       companyId,
       customerId,

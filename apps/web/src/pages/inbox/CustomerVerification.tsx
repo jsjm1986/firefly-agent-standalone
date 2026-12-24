@@ -5,10 +5,18 @@ import { refreshBusinessGuide } from '../../utils/business-guide-events';
 
 type Verification = {
   tasks: Array<{ id: string; title: string; type: string; status: string }>;
+  unverifiedChannels?: Array<{ id: string; type: string; address: string; displayName: string; sourceUrl: string | null }>;
   hasConfirmedChannel: boolean;
   pendingTasks: number;
   canReview: boolean;
   canWrite: boolean;
+};
+
+const channelTypeLabels: Record<string, string> = {
+  EMAIL: '邮箱',
+  WHATSAPP: 'WhatsApp',
+  LINKEDIN: 'LinkedIn',
+  FACEBOOK: 'Facebook',
 };
 
 const taskHints: Record<string, string> = {
@@ -70,6 +78,24 @@ export function CustomerVerification({
     }
   };
 
+  const confirmChannel = async (channel: { type: string; address: string }) => {
+    if (busy) return;
+    setBusy(`channel:${channel.address}`);
+    try {
+      // 同址同型登记在服务端幂等：已有未验证行原位升格为人工确认，不产生重复渠道。
+      await apiRequest('/ui-actions', {
+        method: 'POST',
+        body: { action: 'register-channel', payload: { customerId, type: channel.type, value: channel.address, confirmOwnership: true } },
+      });
+      setError('');
+      setRefresh((value) => value + 1);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '无法确认渠道，请重试');
+    } finally {
+      setBusy('');
+    }
+  };
+
   const markReady = async () => {
     if (busy || !data?.hasConfirmedChannel || data.pendingTasks) return;
     setBusy(customerId);
@@ -88,6 +114,11 @@ export function CustomerVerification({
     <section className="inbox-ops-card inbox-verification">
       <h3>联系前先核对这几项</h3>
       {!data && !error ? <p role="status">正在读取核验事项…</p> : null}
+      {data && !data.tasks.length && !data.hasConfirmedChannel ? (
+        <p className="inbox-verification-empty">
+          系统尚未列出具体核对事项。请先确认下方渠道归属（或手动登记一个确定属于该客户的联系渠道），核对无误后即可放行联系。
+        </p>
+      ) : null}
       {data?.tasks.length ? (
         <ul className="inbox-verification-tasks">
           {data.tasks.map((task) => {
@@ -121,6 +152,30 @@ export function CustomerVerification({
       {data ? (
         <div className="inbox-verification-channel">
           <p>{data.hasConfirmedChannel ? '已登记可用的联系渠道。' : '还缺一个已确认的联系渠道。'}</p>
+          {!data.hasConfirmedChannel && data.unverifiedChannels?.length ? (
+            <ul className="inbox-verification-candidates">
+              {data.unverifiedChannels.map((channel) => (
+                <li key={channel.id}>
+                  <span>
+                    <strong>{channel.address}</strong>
+                    {` · ${channelTypeLabels[channel.type] ?? channel.type}`}
+                    {channel.sourceUrl ? ' · 出自客户官网' : ''}
+                  </span>
+                  {data.canWrite ? (
+                    <button
+                      type="button"
+                      className="rg-btn rg-btn-sm"
+                      aria-label={`确认归属 ${channel.address}`}
+                      disabled={Boolean(busy)}
+                      onClick={() => void confirmChannel(channel)}
+                    >
+                      {busy === `channel:${channel.address}` ? '保存中…' : '确认归属'}
+                    </button>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          ) : null}
           {!data.hasConfirmedChannel && data.canWrite ? (
             <button type="button" className="rg-btn rg-btn-sm" onClick={onRegisterChannel}>
               登记客户渠道

@@ -84,6 +84,59 @@ function defineContract(
           false,
         );
         expect(withContact[0]!.action).toBe('ADD_CONTACT');
+
+        // 核验任务随新建落地（Groschopp 零任务死端根治）：无联系人客户三项齐全；
+        // 已有客户重复 intake（EXISTING/ADD_CONTACT）不得重复发任务。
+        const beta = (await repo.listCustomers(owner, company.id))[0]!;
+        const betaTasks = await repo.listCustomerTasks(owner, beta.id);
+        const betaTypes = betaTasks.map((t) => t.type).sort();
+        expect(betaTypes).toEqual(['CHANNEL_VERIFY', 'COMPANY_REVIEW', 'CONTACT_ENRICH'].sort());
+        expect(betaTasks.every((t) => t.status === 'TODO')).toBe(true);
+        await repo.createCustomerIntake(owner, company.id, [{ legalName: 'Beta Corp', countryCode: 'DE' }], false);
+        expect((await repo.listCustomerTasks(owner, beta.id)).length).toBe(betaTasks.length);
+        // 带联系人录入的新客免 CONTACT_ENRICH（与 collectLeads 同语义）
+        await repo.createCustomerIntake(
+          owner,
+          company.id,
+          [{ legalName: 'Gamma Inc', countryCode: 'US', contact: 'Amy', email: 'amy@gamma.example' }],
+          false,
+        );
+        const gamma = (await repo.listCustomers(owner, company.id)).find((c) => c.legalName === 'Gamma Inc')!;
+        const gammaTypes = (await repo.listCustomerTasks(owner, gamma.id)).map((t) => t.type).sort();
+        expect(gammaTypes).toEqual(['CHANNEL_VERIFY', 'COMPANY_REVIEW'].sort());
+      } finally {
+        await cleanup();
+      }
+    });
+
+    it('createCustomerChannel 幂等升格：同址再登记原位升级、无重复行、已确认不降格', async () => {
+      const { repo, owner, cleanup } = await makeRepo();
+      try {
+        const company = await repo.createCompany(owner, { legalName: '契约渠道制造', displayName: '契约渠道' });
+        await repo.createCustomerIntake(owner, company.id, [{ legalName: 'Channel Corp', countryCode: 'DE' }], false);
+        const customer = (await repo.listCustomers(owner, company.id))[0]!;
+        const base = {
+          companyId: company.id,
+          customerId: customer.id,
+          contactId: null,
+          type: 'EMAIL',
+          scope: 'COMPANY' as const,
+          address: 'info@channel.example',
+          displayName: 'Channel Corp · EMAIL',
+          sourceUrl: 'https://channel.example/contact',
+        };
+        // 发现链落库：UNVERIFIED 候选
+        const discovered = await repo.createCustomerChannel(owner, { ...base, verificationStatus: 'UNVERIFIED' });
+        expect(discovered.verificationStatus).toBe('UNVERIFIED');
+        // 一键确认 = 同址同型再登记：行 id 不变、原位升格、无重复
+        const confirmed = await repo.createCustomerChannel(owner, { ...base, verificationStatus: 'OPERATOR_CONFIRMED' });
+        expect(confirmed.id).toBe(discovered.id);
+        expect(confirmed.verificationStatus).toBe('OPERATOR_CONFIRMED');
+        const all = await repo.listCustomerChannels(owner, customer.id);
+        expect(all.filter((row) => row.type === 'EMAIL' && row.address === 'info@channel.example')).toHaveLength(1);
+        // 已确认渠道再次撞键不得降格回 UNVERIFIED（发现链重扫不得洗掉人工确认）
+        const rescanned = await repo.createCustomerChannel(owner, { ...base, verificationStatus: 'UNVERIFIED' });
+        expect(rescanned.verificationStatus).toBe('OPERATOR_CONFIRMED');
       } finally {
         await cleanup();
       }

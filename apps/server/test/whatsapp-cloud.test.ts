@@ -119,6 +119,7 @@ it.each(process.env.DATABASE_URL ? ['memory', 'postgres'] : ['memory'])(
         )
       )[0]!;
       await repo.updateCustomer(p, customerId, { status: 'READY_FOR_OUTREACH' });
+      for (const task of await repo.listCustomerTasks(p, customerId)) await repo.decideCustomerTask(p, task.id, 'DONE');
       await repo.createCustomerChannel(p, {
         companyId,
         customerId,

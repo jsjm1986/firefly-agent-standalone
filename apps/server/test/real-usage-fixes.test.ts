@@ -575,6 +575,7 @@ describe('真实使用场景 6 项核心修复回归测试', () => {
     );
     const customerId = intake[0]!.customerId!;
     await repo.updateCustomer(principal, customerId, { status: 'READY_FOR_OUTREACH' });
+    for (const task of await repo.listCustomerTasks(principal, customerId)) await repo.decideCustomerTask(principal, task.id, 'DONE');
     await repo.createCustomerChannel(principal, {
       companyId: company.id,
       customerId,

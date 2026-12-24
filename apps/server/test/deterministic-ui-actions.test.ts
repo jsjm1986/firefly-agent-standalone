@@ -133,6 +133,58 @@ describe('确定性 ui-actions · 客户与会话', () => {
     await app.close();
   });
 
+  it('Groschopp 场景：发现链 UNVERIFIED 邮箱下发核验面板，同址登记原位升格不留重复', async () => {
+    const { app, repository, user, principal, seeded } = await seededFixture();
+    const job = (await repository.listCompanyDiscoveryJobs(principal, seeded.company.id))[0]!;
+    const leads = await repository.listDiscoveryLeads(principal, job.id);
+    const existing = await repository.listCustomers(principal, seeded.company.id);
+    const lead = leads.find((item) => !existing.some((customer) => customer.sourceLeadId === item.id))!;
+    const customer = (await repository.collectLeads(principal, seeded.company.id, [lead.id], null)).customers[0]!;
+
+    // 发现链深研官网落库的未验证邮箱（buyer-intelligence 工作流语义，Groschopp 实况复刻）
+    const discovered = await repository.createCustomerChannel(principal, {
+      companyId: seeded.company.id,
+      customerId: customer.id,
+      contactId: null,
+      type: 'EMAIL',
+      scope: 'COMPANY',
+      address: 'info@groschopp.example',
+      displayName: `${customer.legalName} · EMAIL`,
+      verificationStatus: 'UNVERIFIED',
+      sourceUrl: 'https://www.groschopp.example/contact',
+    });
+
+    // 核验端点必须把未验证渠道下发——面板据此刻一键确认，否则用户只能盲目重打
+    const headers = auth(user.token);
+    const inspect = await app.inject({ url: `/api/v1/customers/${customer.id}/verification`, headers });
+    expect(inspect.statusCode).toBe(200);
+    const candidates = inspect.json().unverifiedChannels as Array<{ id: string; address: string; sourceUrl: string | null }>;
+    expect(candidates.some((row) => row.id === discovered.id && row.address === 'info@groschopp.example')).toBe(true);
+    expect(candidates.find((row) => row.id === discovered.id)?.sourceUrl).toBe('https://www.groschopp.example/contact');
+    expect(inspect.json().hasConfirmedChannel).toBe(false);
+
+    // 一键确认 = 同址同型再登记：原位升格为人工确认，渠道总数不变、行 id 不变
+    const before = await repository.listCustomerChannels(principal, customer.id);
+    const confirmed = await uiAction(app, user.token, 'register-channel', {
+      customerId: customer.id,
+      type: 'EMAIL',
+      value: 'info@groschopp.example',
+      confirmOwnership: true,
+    });
+    expect(confirmed.statusCode, confirmed.body).toBe(200);
+    expect(confirmed.json().data.channel.id).toBe(discovered.id);
+    expect(confirmed.json().data.channel.verificationStatus).toBe('OPERATOR_CONFIRMED');
+    const after = await repository.listCustomerChannels(principal, customer.id);
+    expect(after.filter((row) => row.type === 'EMAIL' && row.address === 'info@groschopp.example').length).toBe(1);
+    expect(after.length).toBe(before.length);
+
+    // 双门槛之渠道门即时通行
+    const reinspect = await app.inject({ url: `/api/v1/customers/${customer.id}/verification`, headers });
+    expect(reinspect.json().hasConfirmedChannel).toBe(true);
+    expect((reinspect.json().unverifiedChannels as unknown[]).length).toBe(0);
+    await app.close();
+  });
+
   it('memory-add 校验来源消息、中文七类与乐观版本', async () => {
     const { app, repository, user, principal, seeded } = await seededFixture();
     const customer = (await repository.listCustomers(principal, seeded.company.id))[0]!;

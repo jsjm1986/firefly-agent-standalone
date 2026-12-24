@@ -1328,6 +1328,9 @@ describe.skipIf(!reachable)('外贸自动化旅程与持久化写入', () => {
       verificationStatus: 'VERIFIED',
       sourceUrl: null,
     });
+    // 核验任务收尾：intake 现随建核验清单——本测试目标是收件拟稿链，核验链覆盖见获客导入核验用例
+    for (const task of await repository.listCustomerTasks(principal, customer.id))
+      await repository.decideCustomerTask(principal, task.id, 'DONE');
 
     emails.setHandler((url, init) => {
       if (url.includes('/oauth/v2/token'))

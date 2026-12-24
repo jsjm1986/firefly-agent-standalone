@@ -91,6 +91,11 @@ export async function registerConversationRoutes(app: FastifyInstance, context: 
       channels: channels
         .filter(confirmedOutreachChannel)
         .map(({ id, type, address, displayName, contactId }) => ({ id, type, address, displayName, contactId })),
+      // 未验证渠道同步下发：发现链抓取的官网邮箱就在这里——核验面板据此刻一键确认，
+      // 不再要求用户重打系统已知的地址（登记链后台幂等原位升格）。
+      unverifiedChannels: channels
+        .filter((channel) => channel.type !== 'WEBSITE' && channel.verificationStatus === 'UNVERIFIED')
+        .map(({ id, type, address, displayName, sourceUrl }) => ({ id, type, address, displayName, sourceUrl })),
       tasks: tasks.map(({ id, title, type, status }) => ({ id, title, type, status })),
       hasConfirmedChannel,
       pendingTasks,

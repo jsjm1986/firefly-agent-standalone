@@ -85,6 +85,7 @@ it('被动信号：发送被官方 401 拒绝即落 AUTH_ERROR', async () => {
     await setup.repository.createCustomerIntake(p, companyId, [{ legalName: 'Health check', countryCode: 'SG', sourceType: 'OWN' }], false)
   )[0]!;
   await setup.repository.updateCustomer(p, customerId, { status: 'READY_FOR_OUTREACH' });
+  for (const task of await setup.repository.listCustomerTasks(p, customerId)) await setup.repository.decideCustomerTask(p, task.id, 'DONE');
   const channel = await setup.repository.createCustomerChannel(p, {
     companyId,
     customerId,

@@ -38,7 +38,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { AppError, conflict, notFound } from '@firefly/shared';
 import { Pool, type PoolClient, type QueryResultRow } from 'pg';
-import { addMemory, contactsToCollect, domainKey, intakeRows, withOrigin } from './customer-intake.js';
+import { verificationTaskInputs, addMemory, contactsToCollect, domainKey, intakeRows, withOrigin } from './customer-intake.js';
 import { duplicateOfDecided, inheritedReview, normalizedFactText, sameFactSlot } from './profile-facts.js';
 import {
   iso,
@@ -1900,11 +1900,7 @@ export class PostgresRepository implements Repository {
         customerIds.add(customerId);
         createdCount += 1;
         await addContacts(contactsOfLead);
-        const taskInputs = [
-          { type: 'COMPANY_REVIEW', title: '复核企业真实性、业务匹配与证据来源' },
-          ...(contactsOfLead.length ? [] : [{ type: 'CONTACT_ENRICH', title: '补充采购、技术或项目决策人' }]),
-          { type: 'CHANNEL_VERIFY', title: '核验邮箱、LinkedIn、Facebook或WhatsApp入口' },
-        ];
+        const taskInputs = verificationTaskInputs(contactsOfLead.length > 0);
         for (const task of taskInputs) {
           const taskId = randomUUID();
           await client.query(
@@ -1972,6 +1968,15 @@ export class PostgresRepository implements Repository {
               await c.query(
                 'INSERT INTO customer_contacts(id,tenant_id,customer_id,full_name,job_title,email,verification_status) VALUES ($1,$2,$3,$4,$5,$6,$7)',
                 [v.id, principal.tenantId, x.id, v.fullName, v.jobTitle, v.email, v.verificationStatus],
+              );
+          // 新创建的 VERIFYING 客户必须带核验清单（与 collectLeads 同一事实来源）——
+          // 勘探/手工/来信录入曾零任务直入，核验面板空荡、用户找不到放行路径（Groschopp 事故）。
+          // 部分唯一索引 + ON CONFLICT DO NOTHING 保证重入幂等。
+          if (!original.has(x.id) && x.status === 'VERIFYING')
+            for (const taskInput of verificationTaskInputs(x.contacts.length > 0))
+              await c.query(
+                'INSERT INTO customer_work_tasks (id,tenant_id,company_id,customer_id,type,title,status,assignee_user_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING',
+                [randomUUID(), principal.tenantId, companyId, x.id, taskInput.type, taskInput.title, 'TODO', principal.userId],
               );
         }
       return items;

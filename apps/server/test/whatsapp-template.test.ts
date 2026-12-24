@@ -114,6 +114,7 @@ it('模板发送全链：守卫分层+落会话审计+内容寻址防重', async
     await repo.createCustomerIntake(p, companyId, [{ legalName: 'Template Buyer', countryCode: 'SG', sourceType: 'OWN' }], false)
   )[0]!;
   await repo.updateCustomer(p, customerId, { status: 'READY_FOR_OUTREACH' });
+  for (const task of await repo.listCustomerTasks(p, customerId)) await repo.decideCustomerTask(p, task.id, 'DONE');
   await repo.createCustomerChannel(p, {
     companyId,
     customerId,
@@ -181,6 +182,7 @@ it('模板发送全链：守卫分层+落会话审计+内容寻址防重', async
     await repo.createCustomerIntake(p, companyId, [{ legalName: 'Second Buyer', countryCode: 'SG', sourceType: 'OWN' }], false)
   )[0]!;
   await repo.updateCustomer(p, secondId, { status: 'READY_FOR_OUTREACH' });
+  for (const task of await repo.listCustomerTasks(p, secondId)) await repo.decideCustomerTask(p, task.id, 'DONE');
   await repo.createCustomerChannel(p, {
     companyId,
     customerId: secondId,
@@ -209,6 +211,7 @@ it('canonical 渲染器回归：$ 不腐蚀+{{n}} 字面量不递归+控制字�
     await repo.createCustomerIntake(p, companyId, [{ legalName: 'Dollar Buyer', countryCode: 'SG', sourceType: 'OWN' }], false)
   )[0]!;
   await repo.updateCustomer(p, customerId, { status: 'READY_FOR_OUTREACH' });
+  for (const task of await repo.listCustomerTasks(p, customerId)) await repo.decideCustomerTask(p, task.id, 'DONE');
   await repo.createCustomerChannel(p, {
     companyId,
     customerId,
@@ -265,6 +268,7 @@ it('演练客户硬阻断+未审批模板拦截', async () => {
     )
   )[0]!;
   await repo.updateCustomer(p, customerId, { status: 'READY_FOR_OUTREACH' });
+  for (const task of await repo.listCustomerTasks(p, customerId)) await repo.decideCustomerTask(p, task.id, 'DONE');
   await repo.createCustomerChannel(p, {
     companyId,
     customerId,
@@ -340,6 +344,7 @@ it('dispatchOnce 不确定态矩阵：5xx 永占防重 / 4xx 可重试 / 成功�
       await repo.createCustomerIntake(p, companyId, [{ legalName: name, countryCode: 'SG', sourceType: 'OWN' }], false)
     )[0]!;
     await repo.updateCustomer(p, customerId, { status: 'READY_FOR_OUTREACH' });
+    for (const task of await repo.listCustomerTasks(p, customerId)) await repo.decideCustomerTask(p, task.id, 'DONE');
     await repo.createCustomerChannel(p, {
       companyId,
       customerId,
@@ -402,6 +407,8 @@ it('负向守卫矩阵：冷启动状态闸+不支持形态拦截+跨客户号�
       await repo.createCustomerIntake(p, companyId, [{ legalName: name, countryCode: 'SG', sourceType: 'OWN' }], false)
     )[0]!;
     await repo.updateCustomer(p, customerId, { status: status as never });
+    // 核验任务一律收尾：本矩阵逐闸独立验证——状态闸（NOT_READY）不与任务闸（TASKS_PENDING）串扰
+    for (const task of await repo.listCustomerTasks(p, customerId)) await repo.decideCustomerTask(p, task.id, 'DONE');
     await repo.createCustomerChannel(p, {
       companyId,
       customerId,

@@ -37,6 +37,7 @@ async function fixture() {
   );
   const customerId = intake[0]!.customerId!;
   await repo.updateCustomer(principal, customerId, { status: 'ACTIVE' });
+  for (const task of await repo.listCustomerTasks(principal, customerId)) await repo.decideCustomerTask(principal, task.id, 'DONE');
   const channel = await repo.createCustomerChannel(principal, {
     companyId: company.id,
     customerId,

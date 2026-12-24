@@ -49,6 +49,9 @@ describe.skipIf(!reachable)('customer_work_tasks 部分唯一索引（真实 Pos
     const company = await repo.createCompany(owner, { legalName: '任务验证有限公司', displayName: '任务验证' });
     const [row] = await repo.createCustomerIntake(owner, company.id, [{ legalName: 'Verify Tasks Ltd', countryCode: 'GB' }], false);
     customerId = row!.customerId;
+    // intake 现随建核验任务（Groschopp 根治）——本测试标的是部分唯一索引语义而非 intake，
+    // 先收尾自动任务清场，否则第一条手工 COMPANY_REVIEW TODO 即被开放去重幂等吞掉。
+    for (const task of await repo.listCustomerTasks(owner, customerId)) await repo.decideCustomerTask(owner, task.id, 'DONE');
   }, 60000);
 
   afterAll(async () => {

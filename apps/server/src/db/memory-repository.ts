@@ -13,7 +13,15 @@ import { openWorkspace } from './registration.js';
  */
 import { randomUUID } from 'node:crypto';
 import { AppError, notFound } from '@firefly/shared';
-import { addMemory, attachContactSources, contactsToCollect, domainKey, intakeRows, withOrigin } from './customer-intake.js';
+import {
+  verificationTaskInputs,
+  addMemory,
+  attachContactSources,
+  contactsToCollect,
+  domainKey,
+  intakeRows,
+  withOrigin,
+} from './customer-intake.js';
 import { duplicateOfDecided, inheritedReview, normalizedFactText, sameFactSlot } from './profile-facts.js';
 import type {
   PlatformTenantDetail,
@@ -1114,11 +1122,7 @@ export class MemoryRepository implements Repository {
       this.customers.set(customer.id, customer);
       result.push(customer);
       createdCount += 1;
-      for (const taskInput of [
-        { type: 'COMPANY_REVIEW', title: '复核企业真实性、业务匹配与证据来源' },
-        ...(contacts.length ? [] : [{ type: 'CONTACT_ENRICH', title: '补充采购、技术或项目决策人' }]),
-        { type: 'CHANNEL_VERIFY', title: '核验邮箱、LinkedIn、Facebook或WhatsApp入口' },
-      ]) {
+      for (const taskInput of verificationTaskInputs(contacts.length > 0)) {
         const task: CustomerTask = {
           id: randomUUID(),
           tenantId: principal.tenantId,
@@ -1146,8 +1150,32 @@ export class MemoryRepository implements Repository {
     preview: boolean,
   ): Promise<IntakeResultItem[]> {
     const all = [...this.customers.values()].filter((c) => c.tenantId === principal.tenantId && c.companyId === companyId);
+    const preExisting = new Set(all.map((c) => c.id));
     const { changes, items } = intakeRows(principal, companyId, all, rows);
-    if (!preview) for (const row of changes) this.customers.set(row.id, row);
+    if (!preview)
+      for (const row of changes) {
+        this.customers.set(row.id, row);
+        // 新创建的 VERIFYING 客户必须带核验清单——否则核验面板空荡，用户找不到放行路径。
+        if (!preExisting.has(row.id) && row.status === 'VERIFYING') {
+          const contacts = (row as { contacts?: unknown[] }).contacts ?? [];
+          for (const taskInput of verificationTaskInputs(contacts.length > 0)) {
+            const task: CustomerTask = {
+              id: randomUUID(),
+              tenantId: principal.tenantId,
+              companyId,
+              customerId: row.id,
+              type: taskInput.type,
+              title: taskInput.title,
+              status: 'TODO',
+              assigneeUserId: principal.userId,
+              dueAt: null,
+              completedAt: null,
+              createdAt: now(),
+            };
+            this.customerTasks.set(task.id, task);
+          }
+        }
+      }
     return items;
   }
 

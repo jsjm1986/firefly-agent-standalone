@@ -107,6 +107,7 @@ describe('邮件中心（Mail Center）系统性收发、翻译、AI 写作、PD
       );
       const customerId = intake[0]!.customerId;
       await repository.updateCustomer(pA, customerId, { status: 'READY_FOR_OUTREACH' });
+      for (const task of await repository.listCustomerTasks(pA, customerId)) await repository.decideCustomerTask(pA, task.id, 'DONE');
       const emailChannel = await repository.createCustomerChannel(pA, {
         companyId: company.id,
         customerId,
@@ -311,6 +312,7 @@ describe('邮件中心（Mail Center）系统性收发、翻译、AI 写作、PD
 
       const other = (await repository.createCustomerIntake(pA, company.id, [{ legalName: 'Second Buyer', countryCode: 'DE' }], false))[0]!;
       await repository.updateCustomer(pA, other.customerId, { status: 'READY_FOR_OUTREACH' });
+      for (const task of await repository.listCustomerTasks(pA, other.customerId)) await repository.decideCustomerTask(pA, task.id, 'DONE');
       const addr = await repository.createCustomerChannel(pA, {
         companyId: company.id,
         customerId: other.customerId,
@@ -599,6 +601,7 @@ describe('邮件中心（Mail Center）系统性收发、翻译、AI 写作、PD
       );
       const customerId = intake[0]!.customerId;
       await repository.updateCustomer(p, customerId, { status: 'READY_FOR_OUTREACH' });
+      for (const task of await repository.listCustomerTasks(p, customerId)) await repository.decideCustomerTask(p, task.id, 'DONE');
       const channel = await repository.createCustomerChannel(p, {
         companyId: company.id,
         customerId,
