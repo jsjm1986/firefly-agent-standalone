@@ -2,6 +2,7 @@ import { App, Modal } from 'antd';
 import { CUSTOMER_STAGES } from '@firefly/shared';
 import { useState } from 'react';
 import { apiRequest } from '../api/client';
+import { describeImportError } from './import-error';
 import { useBench } from './state';
 
 const fields: Record<string, string[]> = {
@@ -61,7 +62,7 @@ export function CustomerImport({ close }: { close: () => void }) {
       setPreview(preview.map((v) => ({ ...v, ...result.items.find((it) => it.row === v.row) })));
       if (!result.items.length) message.info('本批备注没有足够依据，请核对原有阶段。');
     } catch (e) {
-      setError((e as Error).message);
+      setError(describeImportError(e));
     } finally {
       setBusy(false);
     }
@@ -97,7 +98,7 @@ export function CustomerImport({ close }: { close: () => void }) {
         setPreview(res.items);
       }
     } catch (e) {
-      setError((e as Error).message);
+      setError(describeImportError(e));
     } finally {
       setBusy(false);
     }
