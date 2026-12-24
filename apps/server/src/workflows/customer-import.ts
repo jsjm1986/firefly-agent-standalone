@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { directory } from '@firefly/domain';
+import { directory, resolveCountryCode } from '@firefly/domain';
 import { AppError, CUSTOMER_STAGES, type Principal } from '@firefly/shared';
 import { requestsNoContact, stopImportedContact } from '../db/contact-policy.js';
 import type { IntakeRowInput, Repository } from '../db/types.js';
@@ -49,11 +49,7 @@ export const customerImportSchema = z.object({
           .trim()
           .min(2)
           .max(80)
-          .transform(
-            (value) =>
-              directory.find((d) => [d.code, d.name, d.en].some((s) => s?.toLowerCase() === value.toLowerCase()))?.code ??
-              value.toUpperCase(),
-          ),
+          .transform((value) => resolveCountryCode(value) ?? value.toUpperCase()),
         marketScope: z.string().max(200).optional(),
         domain: z.string().max(200).optional(),
         buyerType: z.string().max(100).optional(),

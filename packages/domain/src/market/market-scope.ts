@@ -62,3 +62,51 @@ export function countriesInScope(scope: MarketScope = {}): Set<string> | null {
 export function withinScope<T extends { countryCode: string }>(rows: T[], allowed: Set<string> | null): T[] {
   return allowed ? rows.filter((row) => allowed.has(row.countryCode)) : rows;
 }
+
+/**
+ * 高频口语中文名/英文短名 → ISO 两位代码。
+ * 正式中文名（美利坚合众国）与英文全名由 directory 本名覆盖，此表只补口语短名——
+ * 用户填「美国」「英国」才是常态，填「美利坚合众国」的几乎不存在（12-25 遍历实证：
+ * 六大贸易国口语名全军覆没，导入校验 422 且报错文案未指明根因）。
+ */
+const COUNTRY_INPUT_ALIASES: Record<string, string> = {
+  美国: 'US',
+  usa: 'US',
+  america: 'US',
+  'united states': 'US',
+  英国: 'GB',
+  uk: 'GB',
+  britain: 'GB',
+  england: 'GB',
+  韩国: 'KR',
+  'south korea': 'KR',
+  korea: 'KR',
+  俄罗斯: 'RU',
+  russia: 'RU',
+  荷兰: 'NL',
+  holland: 'NL',
+  印尼: 'ID',
+  伊朗: 'IR',
+  朝鲜: 'KP',
+  叙利亚: 'SY',
+  老挝: 'LA',
+  玻利维亚: 'BO',
+  委内瑞拉: 'VE',
+  坦桑尼亚: 'TZ',
+  摩尔多瓦: 'MD',
+  阿联酋: 'AE',
+  沙特: 'SA',
+  澳洲: 'AU',
+};
+
+/**
+ * 用户输入的国家写法 → ISO 两位代码。
+ * 先查正式目录（代码/中文名/英文全名全等），再查口语别名；都不中返回 undefined。
+ */
+export function resolveCountryCode(input: string): string | undefined {
+  const probe = input.trim().toLowerCase();
+  if (!probe) return undefined;
+  const direct = directory.find((place) => [place.code, place.name, place.en].some((s) => s?.toLowerCase() === probe))?.code;
+  if (direct) return direct;
+  return COUNTRY_INPUT_ALIASES[probe];
+}
