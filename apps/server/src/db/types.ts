@@ -604,6 +604,13 @@ export type IntakeRowInput = {
   contact?: string;
   role?: string;
   email?: string;
+  /**
+   * 复数决策人/联系人（rich contacts）——勘探深抓与调查发现树名树姓的采购/技术决策人
+   * 随入池全部落为客户联系人，不再只剩主邮箱一个「企业公开联络」。
+   * 与 contact/role/email 单数槽位并存：单数作主联络兜底（无姓名时落「企业公开联络」），
+   * 复数优先落库——同人同邮箱时富联系人先落，单数兜底被去重吸收。
+   */
+  extraContacts?: { name?: string; role?: string; email?: string; whatsapp?: string; sourceUrl?: string }[];
   source?: string;
   sourceType?: 'OWN' | 'DISCOVERY';
   note?: string;

@@ -152,7 +152,24 @@ export function candidates(data: Snapshot): Buyer[] {
           nextAction: item.aiOutreachAngle,
           enrichedAt: item.enrichedAt,
           discoveredPhones: item.discoveredPhones,
-          contacts: (item.discoveredEmails ?? []).map((email) => ({ email, fullName: '公开邮箱', sourceUrl: item.sourceUrl })),
+          // 决策人优先上桌：结构化联系人（姓名+职位）在前，未被覆盖的裸邮箱殿后作「公开邮箱」——
+          // 深抓/调查发现树名树姓的采购决策人必须在获客表即所见，而非入池后才浮现。
+          contacts: (() => {
+            const people = (item.discoveredContacts ?? [])
+              .filter((c) => c.name || c.role)
+              .map((c) => ({
+                ...(c.kind === 'EMAIL' ? { email: c.value } : {}),
+                ...(c.kind === 'WHATSAPP' ? { whatsapp: c.value } : {}),
+                fullName: c.name || c.role || '公开联系人',
+                ...(c.name && c.role ? { jobTitle: c.role } : {}),
+                ...(c.sourceUrl ? { sourceUrl: c.sourceUrl } : {}),
+              }));
+            const covered = new Set(people.map((c) => c.email?.toLowerCase()).filter(Boolean));
+            const bare = (item.discoveredEmails ?? [])
+              .filter((email) => !covered.has(email.toLowerCase()))
+              .map((email) => ({ email, fullName: '公开邮箱', sourceUrl: item.sourceUrl }));
+            return [...people, ...bare];
+          })(),
         })),
     ),
   ];

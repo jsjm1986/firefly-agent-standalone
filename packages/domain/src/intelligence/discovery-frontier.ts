@@ -17,6 +17,7 @@ import type {
   FrontierSliceDimension,
   MarketDiscoveryFrontier,
   ProductOfferingMode,
+  ProspectDiscoveredContact,
   ProspectPoolItem,
 } from '@firefly/shared';
 import {
@@ -33,6 +34,7 @@ import {
   type BuyerContactExtractor,
   dedupePhonesByEquivalence,
   isMaskedOrFormatDocEmail,
+  mergeProspectContacts,
 } from './contact-extraction.js';
 import type { DeepSeekWebTools } from './deepseek-search.js';
 import { buildGlobalDiscoveryPlan, type GlobalDiscoveryPlan, type GlobalDiscoveryPlanInput } from './global-buyer-discovery.js';
@@ -1688,9 +1690,39 @@ export async function deepEnrichFrontierProspect(
 
   const emails = new Set<string>(prospect.discoveredEmails ?? []);
   const phones = new Set<string>(prospect.discoveredPhones ?? []);
+
+  // 结构化决策人采集：探针/提取器产出的「姓名+职位+联系方式」汇入列表——
+  // 扁平 discoveredEmails 只保通道，人的维度（谁、什么职位）全靠本结构摆渡到入池。
+  // 只收带姓名或职位的条目：纯通道地址与扁平列表信息等价，入池无增益。
+  // 归并/封顶语义集中于 mergeProspectContacts（单事实源），此处只收集。
+  const collectedContacts: ProspectDiscoveredContact[] = [];
+  const pushStructuredContact = (entry: ProspectDiscoveredContact) => {
+    if (!entry.name && !entry.role) return;
+    collectedContacts.push(entry);
+  };
   for (const c of probe.discoveredContacts) {
-    if (c.email) emails.add(c.email.toLowerCase());
-    if (c.phone) phones.add(c.phone);
+    if (c.email) {
+      const em = c.email.toLowerCase();
+      emails.add(em);
+      if (!isMaskedOrFormatDocEmail(em))
+        pushStructuredContact({
+          kind: 'EMAIL',
+          value: em,
+          ...(c.name ? { name: c.name } : {}),
+          ...(c.role ? { role: c.role } : {}),
+          ...(c.sourceUrl ? { sourceUrl: c.sourceUrl } : {}),
+        });
+    }
+    if (c.phone) {
+      phones.add(c.phone);
+      pushStructuredContact({
+        kind: c.channelType === 'WHATSAPP' ? 'WHATSAPP' : 'PHONE',
+        value: c.phone,
+        ...(c.name ? { name: c.name } : {}),
+        ...(c.role ? { role: c.role } : {}),
+        ...(c.sourceUrl ? { sourceUrl: c.sourceUrl } : {}),
+      });
+    }
   }
 
   // 若官网直抓尚未拿到采购/商务专属邮箱、或需要 Stage-2 AI 读取官网正文做深度需求核实，调用 DeepSeek Fetch 提取正文与邮箱
@@ -1751,8 +1783,25 @@ export async function deepEnrichFrontierProspect(
         .catch(() => null);
       if (!raw) return;
       for (const c of validateExtractedContacts(raw, content, effDomain)) {
-        if (c.kind === 'EMAIL') emails.add(c.value);
-        else if (c.kind === 'PHONE' || c.kind === 'ZALO' || c.kind === 'WHATSAPP') phones.add(c.value);
+        if (c.kind === 'EMAIL') {
+          emails.add(c.value);
+          pushStructuredContact({
+            kind: 'EMAIL',
+            value: c.value,
+            ...(c.name ? { name: c.name } : {}),
+            ...(c.role ? { role: c.role } : {}),
+            sourceUrl: url,
+          });
+        } else if (c.kind === 'PHONE' || c.kind === 'ZALO' || c.kind === 'WHATSAPP') {
+          phones.add(c.value);
+          pushStructuredContact({
+            kind: c.kind,
+            value: c.value,
+            ...(c.name ? { name: c.name } : {}),
+            ...(c.role ? { role: c.role } : {}),
+            sourceUrl: url,
+          });
+        }
       }
     };
     const targetUrl = probe.domainHealth?.resolvedUrl ?? prospect.websiteUrl ?? `https://${effDomain}`;
@@ -1849,6 +1898,9 @@ export async function deepEnrichFrontierProspect(
     ...(probe.domainHealth?.mailProvider ? { mailProvider: probe.domainHealth.mailProvider } : {}),
     ...(sortedEmails.length ? { discoveredEmails: sortedEmails } : {}),
     ...(phones.size ? { discoveredPhones: dedupePhonesByEquivalence([...phones]).slice(0, 4) } : {}),
+    ...(mergeProspectContacts(collectedContacts, prospect.discoveredContacts).length
+      ? { discoveredContacts: mergeProspectContacts(collectedContacts, prospect.discoveredContacts) }
+      : {}),
     ...(probe.supplierPortals[0]?.url ? { supplierPortalUrl: probe.supplierPortals[0].url } : {}),
     status: prospect.status === 'PROMOTED' ? 'PROMOTED' : 'ENRICHED',
     enrichedAt: now,

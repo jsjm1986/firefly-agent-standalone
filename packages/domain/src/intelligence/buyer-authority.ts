@@ -1281,7 +1281,7 @@ async function probeOfficialBuyerWebsite(
             const isRole = ROLE_EMAIL_RE.test(c.value);
             contactMap.set(c.value, {
               email: c.value,
-              name: c.role,
+              name: c.name || c.role,
               role: c.role,
               channelType: 'EMAIL',
               isRoleAddress: isRole,
@@ -1294,7 +1294,7 @@ async function probeOfficialBuyerWebsite(
           } else if (c.kind === 'PHONE' || c.kind === 'ZALO' || c.kind === 'WHATSAPP') {
             contactMap.set(c.value, {
               phone: c.value,
-              name: c.role,
+              name: c.name || c.role,
               role: c.role,
               channelType: c.kind === 'WHATSAPP' ? 'WHATSAPP' : 'PHONE',
               tier: 'T2_FIRST_PARTY',

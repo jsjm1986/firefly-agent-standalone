@@ -14,8 +14,14 @@
  */
 import { randomUUID, createHash } from 'node:crypto';
 import { z } from 'zod';
-import type { ToolDefinition } from '@firefly/shared';
-import { dedupePhonesByEquivalence, phonesEquivalent, createPublicProcurement, type ProcurementLookup } from '@firefly/domain';
+import type { ProspectDiscoveredContact, ToolDefinition } from '@firefly/shared';
+import {
+  dedupePhonesByEquivalence,
+  phonesEquivalent,
+  mergeProspectContacts,
+  createPublicProcurement,
+  type ProcurementLookup,
+} from '@firefly/domain';
 import { FakeChatProvider, type ChatProvider } from '@firefly/harness';
 import { isVerbatimAnchor, normalizeForAnchor } from '../workflows/evidence-anchor.js';
 import type { Principal, Repository } from '../db/types.js';
@@ -287,8 +293,8 @@ function domainOf(url: string): string {
 
 // ---------- 信息源/主体机械判别（分类而非仅拦截——agent 拿判别做分流决策） ----------
 
-/** 联系方式回写类型（登记/合并共用）。 */
-type ReportedContact = { type: string; value: string; evidenceQuote: string };
+/** 联系方式回写类型（登记/合并共用）。name/role 承载决策人维度——只报通道不报人是历史丢损源。 */
+type ReportedContact = { type: string; value: string; evidenceQuote: string; name?: string; role?: string };
 
 /**
  * 联系方式回写裁判闸（与登记四道闸同纪律）：
@@ -300,9 +306,15 @@ type ReportedContact = { type: string; value: string; evidenceQuote: string };
 function validateReportedContacts(
   contacts: ReportedContact[],
   data: InvestigationData,
-): { emails: string[]; phones: string[]; rejected: Array<{ value: string; reason: string }> } {
+): {
+  emails: string[];
+  phones: string[];
+  structured: ProspectDiscoveredContact[];
+  rejected: Array<{ value: string; reason: string }>;
+} {
   const emails: string[] = [];
   const phones: string[] = [];
+  const structured: ProspectDiscoveredContact[] = [];
   const phoneDigitsSeen = new Set<string>();
   const rejected: Array<{ value: string; reason: string }> = [];
   for (const contact of contacts.slice(0, 8)) {
@@ -317,6 +329,13 @@ function validateReportedContacts(
       rejected.push({ value, reason: 'evidenceQuote 不是本调查抓取材料的逐字切片——禁止凭记忆/转述回填' });
       continue;
     }
+    // 姓名机械锚定：声称的联系人姓名必须逐字出现在引文中——防「引文真、人名编」的张冠李戴变体
+    const personName = (contact.name ?? '').trim();
+    if (personName && !quote.toLowerCase().includes(personName.toLowerCase())) {
+      rejected.push({ value, reason: '联系人姓名不在引文中——姓名与联系方式必须同源同文' });
+      continue;
+    }
+    const personRole = (contact.role ?? '').trim().slice(0, 80);
     const type = (contact.type ?? '').trim().toLowerCase();
     if (type === 'email') {
       const email = value.toLowerCase();
@@ -329,6 +348,14 @@ function validateReportedContacts(
         continue;
       }
       if (!emails.includes(email)) emails.push(email);
+      if (personName || personRole)
+        structured.push({
+          kind: 'EMAIL',
+          value: email,
+          ...(personName ? { name: personName } : {}),
+          ...(personRole ? { role: personRole } : {}),
+          sourceUrl: anchorEntry.url,
+        });
     } else if (type === 'phone' || type === 'zalo' || type === 'whatsapp') {
       const digits = value.replace(/[^\d]/g, '');
       if (digits.length < 7 || digits.length > 15) {
@@ -346,12 +373,20 @@ function validateReportedContacts(
       if (!phoneDigitsSeen.has(digits) && !phones.some((kept) => phonesEquivalent(kept, value))) {
         phoneDigitsSeen.add(digits);
         phones.push(value.slice(0, 32));
+        if (personName || personRole)
+          structured.push({
+            kind: type === 'zalo' ? 'ZALO' : type === 'whatsapp' ? 'WHATSAPP' : 'PHONE',
+            value: value.slice(0, 32),
+            ...(personName ? { name: personName } : {}),
+            ...(personRole ? { role: personRole } : {}),
+            sourceUrl: anchorEntry.url,
+          });
       }
     } else {
       rejected.push({ value, reason: `未支持的联系方式类型「${contact.type}」——仅 email/phone/zalo/whatsapp` });
     }
   }
-  return { emails, phones, rejected };
+  return { emails, phones, structured, rejected };
 }
 
 const MUNICIPAL_PATTERNS = ['ratsinfo', 'gremien.info', 'ratsinfomanagement', 'sessionnet', 'sdnet.', 'kommune-info'];
@@ -1185,6 +1220,9 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
                 type: z.enum(['email', 'phone', 'zalo', 'whatsapp']),
                 value: z.string().trim().min(3).max(200),
                 evidenceQuote: z.string().trim().min(8).max(200),
+                // 决策人维度：公开页面实载的联系人姓名/职位——后端机械校验姓名必在引文中
+                name: z.string().trim().min(2).max(80).optional(),
+                role: z.string().trim().min(2).max(80).optional(),
               }),
             )
             .max(8)
@@ -1304,11 +1342,16 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
             const existingPhones = Array.isArray(target['discoveredPhones']) ? (target['discoveredPhones'] as string[]) : [];
             // 等价类去重：国际/本地格式同号异写识别（E2E 实证 '+84' 与 '0' 前缀同号并存病灶）
             mergedPhones = dedupePhonesByEquivalence([...existingPhones, ...validated.phones]).slice(0, 4);
+            const existingStructured = Array.isArray(target['discoveredContacts'])
+              ? (target['discoveredContacts'] as ProspectDiscoveredContact[])
+              : [];
+            const mergedStructured = mergeProspectContacts(validated.structured, existingStructured);
             const nextItems = curItems.slice();
             nextItems[idx] = {
               ...target,
               discoveredEmails: mergedEmails,
               discoveredPhones: mergedPhones,
+              ...(mergedStructured.length ? { discoveredContacts: mergedStructured } : {}),
               contactEnrichedAt: stampEarly,
               contactEnrichedBy: investigationKey,
             };
@@ -1393,6 +1436,7 @@ export function createInvestigateTools(): ToolDefinition<ServerToolContext>[] {
           investigationKey: investigationKey,
           ...(newContacts && newContacts.emails.length ? { discoveredEmails: newContacts.emails.slice(0, 6) } : {}),
           ...(newContacts && newContacts.phones.length ? { discoveredPhones: newContacts.phones.slice(0, 4) } : {}),
+          ...(newContacts && newContacts.structured.length ? { discoveredContacts: newContacts.structured.slice(0, 8) } : {}),
         };
         // 行锁 delta 入池 + 并发登记竞态重检：两个调查并行登记同一新主体时——
         // 外侧去重读可能双双 miss，锁内按最新状态重检（id 由主体确定性生成，同主体必同 id），后到者去重拦截。

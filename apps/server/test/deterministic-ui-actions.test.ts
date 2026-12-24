@@ -181,7 +181,12 @@ describe('确定性 ui-actions · 客户与会话', () => {
     // 双门槛之渠道门即时通行
     const reinspect = await app.inject({ url: `/api/v1/customers/${customer.id}/verification`, headers });
     expect(reinspect.json().hasConfirmedChannel).toBe(true);
-    expect((reinspect.json().unverifiedChannels as unknown[]).length).toBe(0);
+    // info@groschopp.example 原位升格后不再出现在未验证清单——
+    // 残余候选只许是联系人附着邮箱虚拟候选（桥语义：Faisal 的在册邮箱尚未成渠，
+    // 上浮待确认是设计意图而非噪声——b64a67a 前桥时代的「length=0」预期已随桥落地失效）。
+    const remaining = reinspect.json().unverifiedChannels as Array<{ id: string; address: string }>;
+    expect(remaining.some((row) => row.address === 'info@groschopp.example')).toBe(false);
+    for (const row of remaining) expect(row.id.startsWith('contact-email:')).toBe(true);
     await app.close();
   });
 

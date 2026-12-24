@@ -172,6 +172,17 @@ export type AiMarketOpportunityRecommendation = {
   generatedAt: string;
 };
 
+export type ProspectDiscoveredContact = {
+  kind: 'EMAIL' | 'PHONE' | 'ZALO' | 'WHATSAPP';
+  value: string;
+  /** 联系人姓名（公开页面实载，如 "Thomas Weber"）——无名纯通道缺失。 */
+  name?: string;
+  /** 职位/角色描述（如 "Purchasing Manager" 或提取器的职能标注）。 */
+  role?: string;
+  /** 发现出处——仅供人工核对，不代表渠道已确认。 */
+  sourceUrl?: string;
+};
+
 export type ProspectPoolItem = {
   id: string;
   legalName: string;
@@ -199,6 +210,12 @@ export type ProspectPoolItem = {
   discoveredEmails?: string[];
   /** 官网公开电话/Zalo 号码（E.164 风格归一化数字串）——越南等市场电话文化优先于邮箱。 */
   discoveredPhones?: string[];
+  /**
+   * 结构化决策人/联络人——深抓探针与调查回写发现的「姓名+职位+联系方式」富联系人。
+   * discoveredEmails/discoveredPhones 是通道级并集（保持渠道去重语义），本字段承载人的维度——
+   * 入池时据此在客户工作台建树名树姓的联系人，而非只剩「企业公开联络」。
+   */
+  discoveredContacts?: ProspectDiscoveredContact[];
   supplierPortalUrl?: string;
   snowballFrom?: string;
   aiVerdict?: AiBuyerVerdict;

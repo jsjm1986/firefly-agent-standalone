@@ -110,6 +110,111 @@ describe('validateExtractedContacts 裁判闸', () => {
   });
 });
 
+describe('决策人姓名锚定（rich contacts 语义链）', () => {
+  const personPage =
+    'Contact our sales team: Thomas Weber, Purchasing Manager, thomas.weber@acme-corp.vn or call +49 30 1234567. General: info@acme-corp.vn';
+
+  it('姓名逐字落在证据切片内→随通道带出', () => {
+    const out = validateExtractedContacts(
+      [
+        {
+          type: 'EMAIL',
+          value: 'thomas.weber@acme-corp.vn',
+          evidence: 'Thomas Weber, Purchasing Manager, thomas.weber@acme-corp.vn',
+          role: '采购经理直线',
+          name: 'Thomas Weber',
+        },
+      ],
+      personPage,
+      DOMAIN,
+    );
+    expect(out).toHaveLength(1);
+    expect(out[0]?.name).toBe('Thomas Weber');
+  });
+
+  it('姓名不在证据切片内→姓名剥离但通道保留（锚定独立成立）', () => {
+    const out = validateExtractedContacts(
+      [
+        {
+          type: 'EMAIL',
+          value: 'thomas.weber@acme-corp.vn',
+          evidence: 'thomas.weber@acme-corp.vn or call',
+          role: '采购经理直线',
+          name: 'Thomas Weber',
+        },
+      ],
+      personPage,
+      DOMAIN,
+    );
+    expect(out).toHaveLength(1);
+    expect(out[0]?.name).toBeUndefined();
+    expect(out[0]?.value).toBe('thomas.weber@acme-corp.vn');
+  });
+
+  it('凭空编造的姓名（页面根本不存在）→姓名剥离', () => {
+    const out = validateExtractedContacts(
+      [
+        {
+          type: 'EMAIL',
+          value: 'info@acme-corp.vn',
+          evidence: 'General: info@acme-corp.vn',
+          role: '公开邮箱',
+          name: 'Hans Mueller',
+        },
+      ],
+      personPage,
+      DOMAIN,
+    );
+    expect(out).toHaveLength(1);
+    expect(out[0]?.name).toBeUndefined();
+  });
+
+  it('电话通道同样携带锚定姓名', () => {
+    const out = validateExtractedContacts(
+      [
+        {
+          type: 'PHONE',
+          value: '+49 30 1234567',
+          evidence: 'Thomas Weber, Purchasing Manager, thomas.weber@acme-corp.vn or call +49 30 1234567',
+          role: '直线',
+          name: 'Thomas Weber',
+        },
+      ],
+      personPage,
+      DOMAIN,
+    );
+    expect(out).toHaveLength(1);
+    expect(out[0]?.name).toBe('Thomas Weber');
+  });
+});
+
+describe('mergeProspectContacts 并集合并（并发不丢语义）', () => {
+  it('按 kind+value 归并、先见为基体、后来补空缺、异值并存', async () => {
+    const { mergeProspectContacts } = await import('../src/intelligence/contact-extraction.js');
+    const a = [
+      { kind: 'EMAIL' as const, value: 'sales@x.com', role: '销售部', sourceUrl: 'https://a' },
+      { kind: 'EMAIL' as const, value: 'info@x.com', sourceUrl: 'https://a' },
+    ];
+    const b = [
+      { kind: 'EMAIL' as const, value: 'sales@x.com', name: 'Thomas Weber', sourceUrl: 'https://b' },
+      { kind: 'PHONE' as const, value: '+84903123456', name: 'Nguyen Van A' },
+    ];
+    const merged = mergeProspectContacts(a, b);
+    expect(merged).toHaveLength(3);
+    const sales = merged.find((c) => c.value === 'sales@x.com')!;
+    // 先见者（a 侧）为基体：role/sourceUrl 不被覆盖；空缺 name 由后来者补齐
+    expect(sales.role).toBe('销售部');
+    expect(sales.name).toBe('Thomas Weber');
+    expect(sales.sourceUrl).toBe('https://a');
+  });
+
+  it('封顶 8 条防膨胀', async () => {
+    const { mergeProspectContacts } = await import('../src/intelligence/contact-extraction.js');
+    const many = Array.from({ length: 12 }, (_, i) => ({ kind: 'EMAIL' as const, value: `p${i}@x.com`, name: `Person ${i}` }));
+    expect(mergeProspectContacts(many)).toHaveLength(8);
+  });
+});
+
 describe('prefilterHasContactSignals 节俭前置筛', () => {
   it('@ 或长数字串或 mailto/tel 链接触发', () => {
     expect(prefilterHasContactSignals({ text: 'mail us a@b.com', url: 'https://x' })).toBe(true);

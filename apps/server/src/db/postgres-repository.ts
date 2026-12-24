@@ -1966,8 +1966,19 @@ export class PostgresRepository implements Repository {
           for (const v of x.contacts)
             if (!contactIds.has(v.id))
               await c.query(
-                'INSERT INTO customer_contacts(id,tenant_id,customer_id,full_name,job_title,email,verification_status) VALUES ($1,$2,$3,$4,$5,$6,$7)',
-                [v.id, principal.tenantId, x.id, v.fullName, v.jobTitle, v.email, v.verificationStatus],
+                'INSERT INTO customer_contacts(id,tenant_id,customer_id,full_name,job_title,email,linkedin_url,facebook_url,whatsapp,verification_status) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',
+                [
+                  v.id,
+                  principal.tenantId,
+                  x.id,
+                  v.fullName,
+                  v.jobTitle,
+                  v.email,
+                  v.linkedinUrl,
+                  v.facebookUrl,
+                  v.whatsapp,
+                  v.verificationStatus,
+                ],
               );
           // 新创建的 VERIFYING 客户必须带核验清单（与 collectLeads 同一事实来源）——
           // 勘探/手工/来信录入曾零任务直入，核验面板空荡、用户找不到放行路径（Groschopp 事故）。

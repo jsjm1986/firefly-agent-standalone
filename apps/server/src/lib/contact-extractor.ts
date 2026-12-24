@@ -27,9 +27,12 @@ const SYSTEM_PROMPT = [
   '4. role 用中文简短标注该通道的商务角色（如「销售部公开邮箱」「采购合作直线」「Zalo 商务号」）。',
   '5. 页面是什么语言就用什么语言理解——越南语/德语/阿拉伯语等同对待。',
   '6. 宁缺毋滥：没有合规联络通道就返回空数组。不要猜测、不要编造、不要从示例文本中提取。',
+  '7. 决策人姓名：若页面在该通道旁明确实载联系人姓名（如 "Thomas Weber, Purchasing Manager, thomas.weber@…"），',
+  '   用 name 字段输出该姓名【页面原文拼写】——姓名必须出现在 evidence 同一切片内（后端机械校验，不在即剥离）。',
+  '   只输出页面明确写出的人名；邮箱前缀臆测（info@ 推断某人）、职位名单无姓名、名人/创始人介绍与联络无关的一律不得输出。',
   '',
   '输出格式（严格 JSON，无其他文字）：',
-  '{"contacts":[{"type":"EMAIL","value":"sales@example.com","evidence":"逐字原文片段","role":"销售部公开邮箱","isNoise":false}]}',
+  '{"contacts":[{"type":"EMAIL","value":"thomas.weber@example.com","evidence":"Thomas Weber, Purchasing Manager, thomas.weber@example.com","role":"采购经理直线","name":"Thomas Weber","isNoise":false}]}',
 ].join('\n');
 
 /**

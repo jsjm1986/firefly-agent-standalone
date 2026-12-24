@@ -637,6 +637,17 @@ AI-first 扩展不另建跨租户共享表：`COMPANY_AI_PROFILE`、`MARKET_AI_P
 - **中断恢复**：`recoverInterruptedInvestigations` 在服务启动时（initialRecovery 后）跨租户扫描 RUNNING 调查——无活跃 run 者注入「继续」指令重驱（预算计数器在案续跑不重置），重驱上限 2 次防崩溃循环，超上限诚实标 FAILED 不假 RUNNING 泄漏。扫描按托管看门狗模式（systemPrincipal+成员归属，急停尊重）。
 - **安全红线·工具白名单**：`runtime.resolveAllowedToolNames` 按线程解析允许工具集——**声明面**（模型看不到集合外工具）+**执行面**（幻觉调用机械拒绝）双重过滤。调查线程白名单=调查十二件（minus investigate_start——嵌套禁止）+内部研究读取件；红线三件：无外发（email_send——触达系对外承诺级必经人）、无审批决定（claim_decide 等人工位不可代劳）、无嵌套调查。人格是软约束，装载是硬约束。非调查线程返回 null 不限制（有人在场，由人格与审批流治理）。
 
+### 2026-12-30 决策人 rich contacts 入池传输根治（四环丢失链）
+
+故障原型：勘探深研/专题调查发现树名树姓的采购决策人（姓名+职位+邮箱），入池传输只保扁平通道——客户联系人只剩主邮箱一个「企业公开联络」，其余决策人全部蒸发；获客表候选人一律「公开邮箱」无名无姓。丢失链四环逐一根治：
+
+- **语义层缺失（环零）**：提取器根本不采姓名——`RawExtractedContact` 增 `name` 字段+提示词明示「姓名必须出现在 evidence 同一切片内」。裁判闸 `validateExtractedContacts` 机械锚定：姓名逐字落在证据切片内才随通道带出，否则**剥姓名留通道**（通道锚定独立成立）；调查回写路径 `validateReportedContacts` 纪律更严——agent 报「人+通道」是整包声称，姓名不在引文中**整条拒收**（宁缺毋滥）。
+- **池持久层（环一）**：`ProspectPoolItem.discoveredContacts`（kind/value/name/role/sourceUrl，封顶 8）——与扁平 discoveredEmails/Phones 并存：扁平保通道并集语义，结构化保人的维度。`mergeProspectContacts`（contact-extraction.ts）是并集归并**单事实源**：按 kind+value 归并、先见为基体、后来只补空缺——深抓（probe+extractor 双源）、register_candidate 登记/合并回写、`mergeReplacementWithLatest` 并发替换写四处共用，重抓/并发互不丢。
+- **入池传输层（环二）**：`IntakeRowInput.extraContacts` 复数槽位。intakeRows 复数优先落库、单数 contact/email 殿后兜底——同邮箱时富联系人先入列，「企业公开联络」占位被去重吸收；去重对原数组就地判定同批互重自然吸收。PostgreSQL 持久层同族缺列修复：intake 的 INSERT 曾只写 full_name/job_title/email——whatsapp/linkedin/facebook 在库边界无声蒸发（collectLeads 路径本无此缺陷）。
+- **装配呈现层（环三）**：promote 把结构化联系人摆渡进 extraContacts——WHATSAPP kind 映射 whatsapp 字段，ZALO/PHONE 决策人以姓名职位落联系人（号码本就在渠道层）；渠道创建按邮箱匹配 contactId 自动锚定到正确的人（写信「致谁」有据）。`candidates()` 前端映射：决策人（姓名+职位）在前、未覆盖裸邮箱殿后「公开邮箱」兜底——获客表即所见。
+
+行为锁：域层姓名锚定/并集合并 6 例（contact-extraction.test.ts）、传输全链 5 例（rich-contacts-transport.test.ts：intake 复数落库/摆渡锚定/并发并集/深抓结构化产出）、调查裁判闸 3 例（investigate-tools.test.ts）、前端呈现 2 例（candidates.test.ts）。
+
 ### 2026-12-22 升级通道：管线穷尽自动升级调查自主体（三块拼图）
 
 确定性管线与通用调查自主体之间的桥——管线穷尽不再静默失败，泛化能力不再闲置：

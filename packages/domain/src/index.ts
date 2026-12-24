@@ -116,6 +116,7 @@ export {
   compressPageForExtraction,
   isMaskedOrFormatDocEmail,
   filterTemplateResidueEmails,
+  mergeProspectContacts,
 } from './intelligence/contact-extraction.js';
 export type { BuyerContactExtractor, RawExtractedContact, ValidatedExtractedContact } from './intelligence/contact-extraction.js';
 export {

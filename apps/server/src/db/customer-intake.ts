@@ -188,28 +188,38 @@ export function intakeRows(
         customer.profile = { ...customer.profile, researchOrigins: [...origins, { ...row.researchOrigin }] };
       }
     }
-    const hasContact = !!(row.contact || row.email);
-    const match =
-      hasContact &&
-      customer.contacts.some(
-        (c) =>
-          (row.email && norm(c.email) === norm(row.email)) ||
-          (row.contact && norm(c.fullName) === norm(row.contact) && (!row.email || !c.email)),
+    // 复数联系人优先生效：rich extras（树名树姓的决策人）先落，单数 contact/email 槽位殿后兜底——
+    // 同邮箱时富联系人先入列，兜底的「企业公开联络」被去重吸收，人的维度不再被覆盖丢失。
+    // 去重对 customer.contacts 原数组就地判定，同批内部互重也自然吸收。
+    const persons: { name?: string; role?: string; email?: string; whatsapp?: string; sourceUrl?: string }[] = [
+      ...(row.extraContacts ?? []).filter((c) => c && (c.name || c.email)).slice(0, 8),
+      ...(row.contact || row.email ? [{ name: row.contact, role: row.role, email: row.email }] : []),
+    ];
+    let addedContact = false;
+    for (const person of persons) {
+      const emailN = person.email ? norm(person.email) : '';
+      const nameN = person.name ? norm(person.name) : '';
+      const dupe = customer.contacts.some(
+        (c) => (emailN && norm(c.email) === emailN) || (nameN && norm(c.fullName) === nameN && (!emailN || !norm(c.email))),
       );
-    if (hasContact && !match)
+      if (dupe) continue;
       customer.contacts.push({
         id: randomUUID(),
         tenantId: principal.tenantId,
         customerId: customer.id,
-        fullName: row.contact || '企业公开联络',
-        jobTitle: row.role || '',
-        email: row.email || null,
+        fullName: person.name || '企业公开联络',
+        jobTitle: person.role || '',
+        email: person.email || null,
         linkedinUrl: null,
         facebookUrl: null,
-        whatsapp: null,
+        whatsapp: person.whatsapp || null,
         verificationStatus: 'UNVERIFIED',
+        ...(person.sourceUrl ? { sourceUrl: person.sourceUrl } : {}),
       });
-    if (!existing || (hasContact && !match) || newReference || profileUpdated) {
+      addedContact = true;
+    }
+    const hasContact = persons.length > 0;
+    if (!existing || addedContact || newReference || profileUpdated) {
       customer.updatedAt = stamp;
       changes.set(customer.id, customer);
       if (existing) known[known.indexOf(existing)] = customer;
@@ -219,7 +229,7 @@ export function intakeRows(
       row: index + 1,
       customerId: customer.id,
       legalName: customer.legalName,
-      action: !existing ? 'CREATE' : hasContact && !match ? 'ADD_CONTACT' : 'EXISTING',
+      action: !existing ? 'CREATE' : addedContact ? 'ADD_CONTACT' : 'EXISTING',
     });
   }
   return { changes: [...changes.values()], items: results };

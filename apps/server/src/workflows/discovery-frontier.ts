@@ -14,6 +14,7 @@ import {
   type MarketDiscoveryFrontier,
   type Principal,
   type ProductOfferingMode,
+  type ProspectDiscoveredContact,
   type ProspectPoolItem,
 } from '@firefly/shared';
 import {
@@ -22,6 +23,7 @@ import {
   cleanDomainHost,
   dedupePhonesByEquivalence,
   deepEnrichFrontierProspect,
+  mergeProspectContacts,
   executeFrontierExplorationRound,
   initializeDiscoveryFrontier,
   makeFrontierKey,
@@ -239,6 +241,14 @@ export function mergeReplacementWithLatest(latest: ProspectPoolItem, replacement
   const unionPhones = dedupePhonesByEquivalence([...latestPhones, ...replPhones]).slice(0, 4);
   if (unionPhones.length) out['discoveredPhones'] = unionPhones;
   else delete out['discoveredPhones'];
+  // 结构化决策人同理只增不减——否则深抓与调查合并并发时互冲，人的维度再次无声丢失
+  const latestContacts = Array.isArray(latestRaw['discoveredContacts'])
+    ? (latestRaw['discoveredContacts'] as ProspectDiscoveredContact[])
+    : [];
+  const replContacts = Array.isArray(out['discoveredContacts']) ? (out['discoveredContacts'] as ProspectDiscoveredContact[]) : [];
+  const unionContacts = mergeProspectContacts(replContacts, latestContacts);
+  if (unionContacts.length) out['discoveredContacts'] = unionContacts;
+  else delete out['discoveredContacts'];
   return out as unknown as ProspectPoolItem;
 }
 
@@ -770,6 +780,20 @@ export async function promoteFrontierPoolProspect(
         ...(target.domain ? { domain: target.domain } : {}),
         buyerType: target.aiBuyerCategory || target.buyerRole || target.sliceLabel,
         ...(primaryEmail ? { email: primaryEmail } : {}),
+        // 决策人摆渡：深抓/调查发现的「姓名+职位+联系方式」全部随入池落为客户联系人——
+        // 树名树姓的采购/技术决策人不再只剩主邮箱一个「企业公开联络」。
+        // 邮箱通道与联系人的锚定由下游按值匹配自动完成（同邮箱即同一人）。
+        ...(target.discoveredContacts?.length
+          ? {
+              extraContacts: target.discoveredContacts.slice(0, 8).map((c) => ({
+                ...(c.name ? { name: c.name } : {}),
+                ...(c.role ? { role: c.role } : {}),
+                ...(c.kind === 'EMAIL' ? { email: c.value } : {}),
+                ...(c.kind === 'WHATSAPP' ? { whatsapp: c.value } : {}),
+                ...(c.sourceUrl ? { sourceUrl: c.sourceUrl } : {}),
+              })),
+            }
+          : {}),
         // 轮次语义不变量：frontier 勘探从第 1 轮计；专题调查登记候选 discoveryRound 恒为 0（sentinel），
         // 对用户呈报「第 0 轮」是程序员计数法泄漏——如实呈报其真实来源性质。
         source: `${target.sourceName}（${target.discoveryRound >= 1 ? `第 ${target.discoveryRound} 轮` : '专题调查'} · ${target.sliceLabel}）`,

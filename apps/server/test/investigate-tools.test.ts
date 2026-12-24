@@ -1170,4 +1170,97 @@ describe('升级通道拼图 1：联系方式回写裁判闸', () => {
     const out = res.output as { duplicate?: boolean };
     expect(out.duplicate).toBe(true);
   });
+
+  it('决策人摆渡正道：姓名逐字在引文中→结构化联系人随登记入池', async () => {
+    // 姓名版材料：页面实载「人名+职位+邮箱」同切片
+    const PERSON_PAGE = MATERIAL + ' Kontakt: Thomas Weber, Einkaufsleiter, thomas.weber@wemott.example.de oder Tel +49 3012345678.';
+    const personWebTools = () => {
+      const base = fakeWebTools();
+      return {
+        ...base,
+        async fetchUrl(url: string) {
+          if (url.includes('wemott')) return { title: 'WeMott GmbH', content: PERSON_PAGE };
+          return base.fetchUrl(url);
+        },
+      };
+    };
+    const f = await fixture({ webTools: personWebTools() });
+    const res = await registerBase(f, [
+      {
+        type: 'EMAIL',
+        value: 'thomas.weber@wemott.example.de',
+        evidenceQuote: 'Thomas Weber, Einkaufsleiter, thomas.weber@wemott.example.de',
+        name: 'Thomas Weber',
+        role: 'Einkaufsleiter',
+      },
+    ]);
+    expect((res.output as { ok: boolean }).ok).toBe(true);
+    const item = await poolItem(f);
+    const structured = item!['discoveredContacts'] as Array<{ value: string; name?: string; role?: string }>;
+    expect(structured).toBeTruthy();
+    expect(structured[0]!.value).toBe('thomas.weber@wemott.example.de');
+    expect(structured[0]!.name).toBe('Thomas Weber');
+    expect(structured[0]!.role).toBe('Einkaufsleiter');
+  });
+
+  it('决策人裁判闸：姓名不在引文中→整条拒收（防「通道真、人名编」变体）', async () => {
+    const f = await fixture({ webTools: contactWebTools() });
+    const res = await registerBase(f, [
+      // 引文真实但不含所声称的姓名——姓名与通道必须同源同文
+      {
+        type: 'EMAIL',
+        value: 'einkauf@wemott.example.de',
+        evidenceQuote: 'Kontakt: einkauf@wemott.example.de oder Tel',
+        name: 'Hans Mueller',
+      },
+    ]);
+    expect((res.output as { ok: boolean }).ok).toBe(true);
+    const item = await poolItem(f);
+    // 姓名锚定失败整条拒收——邮箱也不落（宁缺毋滥：半真半假的记录比没有更危险）
+    expect(item!['discoveredEmails']).toBeUndefined();
+    expect(item!['discoveredContacts']).toBeUndefined();
+  });
+
+  it('合并回写摆渡：dup 路径带姓名联系人→结构化并入池条目', async () => {
+    const PERSON_PAGE = MATERIAL + ' Kontakt: Thomas Weber, Einkaufsleiter, thomas.weber@wemott.example.de oder Tel +49 3012345678.';
+    const personWebTools = () => {
+      const base = fakeWebTools();
+      return {
+        ...base,
+        async fetchUrl(url: string) {
+          if (url.includes('wemott')) return { title: 'WeMott GmbH', content: PERSON_PAGE };
+          return base.fetchUrl(url);
+        },
+      };
+    };
+    const f = await fixture({ webTools: personWebTools() });
+    await registerBase(f);
+    const tool = findTool(f.tools, 'investigate_register_candidate');
+    const res = await tool.execute(f.ctx, {
+      investigationKey: f.investigationKey,
+      candidate: {
+        legalName: 'WeMott GmbH',
+        countryCode: 'DE',
+        domain: 'wemott.example.de',
+        summary: '德国电动商用车进口商',
+        sourceName: '官网',
+        sourceUrl: 'https://wemott.example.de/',
+        evidenceQuote: 'Importeur und Grosshaendler fuer elektrische Nutzfahrzeuge',
+        contacts: [
+          {
+            type: 'EMAIL',
+            value: 'thomas.weber@wemott.example.de',
+            evidenceQuote: 'Thomas Weber, Einkaufsleiter, thomas.weber@wemott.example.de',
+            name: 'Thomas Weber',
+            role: 'Einkaufsleiter',
+          },
+        ],
+      },
+    });
+    expect((res.output as { ok: boolean; merged?: boolean }).ok).toBe(true);
+    const item = await poolItem(f);
+    const structured = item!['discoveredContacts'] as Array<{ value: string; name?: string }>;
+    expect(structured).toBeTruthy();
+    expect(structured.some((c) => c.name === 'Thomas Weber')).toBe(true);
+  });
 });

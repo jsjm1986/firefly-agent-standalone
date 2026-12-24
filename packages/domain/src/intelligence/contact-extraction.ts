@@ -21,6 +21,9 @@ export type RawExtractedContact = {
   value?: string;
   evidence?: string;
   role?: string;
+  /** 页面实载的联系人姓名（如 "Thomas Weber"）——决策人维度的语义层唯一来源；
+   *  裁判闸强制姓名逐字出现在证据切片内，否则姓名被剥离（联系人保留）。 */
+  name?: string;
   /** 模型自判：是否招聘/HR/客服/隐私类噪声——信任但需证据锚定兜底 */
   isNoise?: boolean;
 };
@@ -43,6 +46,8 @@ export type ValidatedExtractedContact = {
   value: string;
   evidence: string;
   role: string;
+  /** 证据切片内逐字锚定通过的联系人姓名——未通过即不存在（绝不带未锚定姓名出站）。 */
+  name?: string;
 };
 
 /** 语言中立通用噪声（跨市场永恒不变，非拟合规则——noreply 在任何语言里都是 noreply）。 */
@@ -147,6 +152,35 @@ export function phonesEquivalent(a: string, b: string): boolean {
 }
 
 /** 按等价类去重电话列表，保留先出现形态（通常更完整）。 */
+/**
+ * 结构化决策人并集合并（单事实源）——深抓/调查合并/并发管线替换写共用同一语义：
+ * 按 kind+value 归并，先见者为基体、后来者只补空缺字段（name/role/sourceUrl 不覆盖），
+ * 封顶 8 条防膨胀。只增不减是并发下唯一不丢的语义——与 discoveredEmails 并集同理。
+ */
+export function mergeProspectContacts(
+  ...lists: (readonly import('@firefly/shared').ProspectDiscoveredContact[] | undefined)[]
+): import('@firefly/shared').ProspectDiscoveredContact[] {
+  const out = new Map<string, import('@firefly/shared').ProspectDiscoveredContact>();
+  for (const list of lists) {
+    for (const c of list ?? []) {
+      if (!c.value) continue;
+      const key = `${c.kind}:${c.value.toLowerCase()}`;
+      const existing = out.get(key);
+      if (existing) {
+        out.set(key, {
+          ...existing,
+          name: existing.name ?? c.name,
+          role: existing.role ?? c.role,
+          sourceUrl: existing.sourceUrl ?? c.sourceUrl,
+        });
+      } else if (out.size < 8) {
+        out.set(key, c);
+      }
+    }
+  }
+  return [...out.values()];
+}
+
 export function dedupePhonesByEquivalence(phones: readonly string[]): string[] {
   const out: string[] = [];
   for (const ph of phones) {
@@ -167,6 +201,10 @@ export function validateExtractedContacts(raw: RawExtractedContact[], pageText: 
     if (item.isNoise) continue;
     // 硬锚定一：证据必须是页面原文逐字子串——模型编造的联系人找不到逐字证据，物理拒收
     if (evidence.length < 4 || !pageText.includes(evidence)) continue;
+    // 姓名锚定：声称的联系人姓名必须逐字落在同一证据切片内（防「通道真、人名编」变体）——
+    // 姓名过不了闸只剥姓名不杀通道：联系方式本身的锚定独立成立。
+    const rawName = (item.name ?? '').trim().slice(0, 80);
+    const anchoredName = rawName.length >= 2 && evidence.toLowerCase().includes(rawName.toLowerCase()) ? rawName : undefined;
 
     if (type === 'EMAIL') {
       const email = value.toLowerCase();
@@ -185,6 +223,7 @@ export function validateExtractedContacts(raw: RawExtractedContact[], pageText: 
         value: email,
         evidence: evidence.slice(0, 200),
         role: (item.role ?? '').trim().slice(0, 80) || '官网公开邮箱',
+        ...(anchoredName ? { name: anchoredName } : {}),
       });
     } else if (type === 'PHONE' || type === 'ZALO' || type === 'WHATSAPP') {
       const normalized = normalizePhoneDigits(value);
@@ -203,6 +242,7 @@ export function validateExtractedContacts(raw: RawExtractedContact[], pageText: 
         value: value.slice(0, 32),
         evidence: evidence.slice(0, 200),
         role: (item.role ?? '').trim().slice(0, 80) || (type === 'ZALO' ? 'Zalo 商务通道' : '官网公开电话'),
+        ...(anchoredName ? { name: anchoredName } : {}),
       });
     } else if (type === 'CONTACT_FORM' || type === 'LINKEDIN') {
       // URL 类通道：必须是合法 http(s) URL 且出现在证据或页面中
