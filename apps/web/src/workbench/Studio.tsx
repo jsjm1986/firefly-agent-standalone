@@ -14,10 +14,24 @@ import { InboxReplyDrafts } from '../pages/inbox/InboxEmail';
 import { postUiAction, registerChannel, updateCustomer } from '../api/inbox';
 import { apiRequest } from '../api/client';
 
+// 掩码/格式文档邮箱判别——与域层 isMaskedOrFormatDocEmail 同一纪律的展示侧镜像
+//（web 包不依赖 domain，逻辑须与 packages/domain/src/intelligence/contact-extraction.ts 逐字同义）：
+// xxxxxxxx@ 系官网防抓遮蔽串、first.last@ 系数据中介格式文档——永非真实商务邮箱，
+// 无论数据层污染如何，永不呈报为可触达渠道（与 .invalid 保留域守卫同一哲学）。
+const MASKED_LOCAL_RE = /^x{3,}$/i;
+const FORMAT_DOC_LOCAL_RE =
+  /^(?:first[._-]last|last[._-]first|firstlast|first[._-]l(?:ast)?|l[._-]first|firstname[._-]?(?:last|lastname)|your[._-]?(?:name|email))$/i;
+export function isNoiseEmailPlaceholder(address: string): boolean {
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(address)) return false;
+  const local = address.split('@')[0] ?? '';
+  return MASKED_LOCAL_RE.test(local) || FORMAT_DOC_LOCAL_RE.test(local);
+}
+
 export function addresses(c: Buyer, data: Snapshot) {
   const byKey = new Map<string, { type: string; address: string; confirmed: boolean }>();
   const add = (type: string, address?: string, confirmed = false) => {
     if (!address) return;
+    if (type === 'EMAIL' && isNoiseEmailPlaceholder(address)) return;
     // 不变量：RFC2606 保留域（.invalid/.example/.test/.localhost）是占位地址，
     // 不可能存在核验证据——无论数据层状态如何，永不呈报「已核验」（与 inbox/OpsPanel 同一纪律）。
     const reservedTld = /\.(invalid|example|test|localhost)(\/|$|:)/i.test(address);
@@ -32,7 +46,18 @@ export function addresses(c: Buyer, data: Snapshot) {
   }
   for (const phone of c.discoveredPhones ?? []) add('PHONE', phone);
   for (const p of data.channels) if (p.customerId === (c.customerId || c.id)) add(p.type, p.address, verified(p.verificationStatus));
-  return [...byKey.values()];
+  // 格式文档簇后置过滤（域层 filterFormatDocClusterEmails 的展示侧镜像）：
+  // first.last 族字面 token 在集内出现即格式枚举实锤——f.last/last/first 裸 token
+  // 单独看与真人不可区分（姓氏 Last 真实存在），共现才构成签名，一并剔除。
+  const emails = [...byKey.values()].filter((v) => v.type === 'EMAIL');
+  const emailPool = [...emails.map((v) => v.address), ...(c.contacts.map((p) => p.email).filter(Boolean) as string[])];
+  const clusterEvidence = emailPool.some((em) => /^(?:first[._-]last|last[._-]first|firstlast)@/i.test(em));
+  if (!clusterEvidence) return [...byKey.values()];
+  return [...byKey.values()].filter((v) => {
+    if (v.type !== 'EMAIL') return true;
+    const local = v.address.split('@')[0] ?? '';
+    return !/^(?:f[._-]?last|l[._-]?first|first|last)$/i.test(local);
+  });
 }
 export function useCollect() {
   const { id, refresh } = useBench();
@@ -43,6 +68,9 @@ export function useCollect() {
     collect: async (rows: Buyer[]) => {
       if (busy || !rows.length) return;
       setBusy(true);
+      // 入池即深抓（F1 设计）：每家企业官网深抓约需半分钟——批量操作以常驻进度播报
+      // 如实呈报时长，杜绝「五分钟空转圈、不知是否卡死」的零反馈黑洞（12-29 实测实证）。
+      const hideProgress = rows.length > 1 ? message.loading(`正在逐家深抓官网并入池（共 ${rows.length} 家，每家约需半分钟）…`, 0) : null;
       try {
         const groups = new Map<string, Buyer[]>();
         for (const b of rows) {
@@ -64,6 +92,7 @@ export function useCollect() {
       } catch (e) {
         message.error((e as Error).message);
       } finally {
+        hideProgress?.();
         setBusy(false);
         refresh();
       }
@@ -411,7 +440,19 @@ export function Studio({ buyer, close, initialTab }: { buyer: Buyer; close: () =
           ) : !customer ? (
             importAction('先存入客户池并核验渠道')
           ) : tab === '邮件' ? (
-            mail ? (
+            // 未入池候选无写信台（12-29 实证死链）：prospect 的 id 不是 customerId——
+            // 「立即登记」曾跳向不存在的客户页；且绕过入池核验纪律写信违背防发错人铁律。
+            // 如实呈报纪律路径并给入池扶手，而非一座死写信区。
+            !customer ? (
+              <div className="wb-studio-gate">
+                <h3 className="font-bold">先入池核验，再写信触达</h3>
+                <p className="wb-muted">
+                  该企业尚未存入客户池。萤火的外联纪律是：先入池 → 核验企业真实性与邮箱归属 → 再写信——
+                  核验未完成的触达既可能发错人，也会灼伤企业邮箱信誉。
+                </p>
+                {importAction('存入客户池并补全核验')}
+              </div>
+            ) : mail ? (
               <MailComposer
                 companyId={id}
                 customer={{

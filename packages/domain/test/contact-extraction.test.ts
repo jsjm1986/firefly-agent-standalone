@@ -339,3 +339,54 @@ describe('电话等价类去重（E2E 实证病灶：+84 与 0 前缀同号并�
     expect(out).toEqual(['(+84) 962 775 187', '+84 901 222 333']);
   });
 });
+
+describe('掩码/格式文档邮箱拦截（12-29 获客实测病灶）', () => {
+  const page = 'Contact us: xxxxxxxx@acme.com or see format first.last@acme.com, write sales@acme.com today';
+
+  it('纯 x 掩码串物理拒收——官网防抓遮蔽永非真实邮箱', () => {
+    const raw = [{ type: 'EMAIL', value: 'xxxxxxxx@acme.com', evidence: 'xxxxxxxx@acme.com' }];
+    expect(validateExtractedContacts(raw, page, 'acme.com')).toEqual([]);
+  });
+
+  it('格式文档字面 token 物理拒收——first.last/last.first/firstlast', () => {
+    for (const local of ['first.last', 'last.first', 'firstlast', 'first_last', 'firstname.lastname']) {
+      const em = `${local}@acme.com`;
+      const raw = [{ type: 'EMAIL', value: em, evidence: em }];
+      expect(validateExtractedContacts(raw, page.replace('first.last@acme.com', em), 'acme.com'), `${local} 应被拒`).toEqual([]);
+    }
+  });
+
+  it('f.last 单独过闸——与真人不可区分，只有簇共现才构成格式枚举签名', () => {
+    const em = 'f.last@acme.com';
+    const raw = [{ type: 'EMAIL', value: em, evidence: em }];
+    expect(validateExtractedContacts(raw, `${em} is here`, 'acme.com').length).toBe(1);
+  });
+
+  it('真人邮箱不受误伤——first.name 系真人、xavier/xenia 系 x 开头真名', () => {
+    for (const em of ['xavier@acme.com', 'xy@acme.com', 'sales@acme.com', 'mark.baake@acme.com']) {
+      const raw = [{ type: 'EMAIL', value: em, evidence: em }];
+      expect(validateExtractedContacts(raw, `${em} is here`, 'acme.com').length, `${em} 不应误伤`).toBe(1);
+    }
+  });
+
+  it('filterTemplateResidueEmails 簇规则：first.last 实锤同页裸 f.last/last/first 一并剔除', () => {
+    const out = filterTemplateResidueEmails([
+      'first.last@acme.com',
+      'f.last@acme.com',
+      'last@acme.com',
+      'perezc@acme.com',
+      'mark.baake@acme.com',
+    ]);
+    expect(out).toEqual(['perezc@acme.com', 'mark.baake@acme.com']);
+  });
+
+  it('无 first.last 实锤时裸 last/first 不动——真姓氏 Last 误伤代价高于漏判', () => {
+    const out = filterTemplateResidueEmails(['last@acme.com', 'perezc@acme.com']);
+    expect(out).toEqual(['last@acme.com', 'perezc@acme.com']);
+  });
+
+  it('掩码剔除不连带误伤 john——doe 簇规则的触发只认 doe 族实锤', () => {
+    const out = filterTemplateResidueEmails(['xxxxxxxx@acme.com', 'john@acme.com']);
+    expect(out).toEqual(['john@acme.com']);
+  });
+});

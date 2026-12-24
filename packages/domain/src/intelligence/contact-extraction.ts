@@ -57,19 +57,59 @@ const UNIVERSAL_NOISE_EMAIL_RE = /^(?:no-?reply|donotreply|do-not-reply|mailer-d
 export const TEMPLATE_RESIDUE_EMAIL_RE = /^(?:jdoe|doej|john[._-]?doe|jane[._-]?doe|doe|whistleblow(?:ing)?)@/i;
 
 /**
+ * 掩码/格式文档邮箱判别——12-29 获客实测实证的两类噪声：
+ * 1. 掩码展示：官网防抓混淆把邮箱显示为 xxxxxxxx@domain（Cloudflare 式遮蔽），
+ *    逐字证据锚定反而助其过闸——但纯 x 串永非真实商务邮箱，语言/市场中立。
+ * 2. 格式文档：数据中介/官网文档发布「邮箱格式 first.last@company」示例，
+ *    first.last/last.first/firstlast 等字面占位 token 永非真人邮箱
+ *   （无人类名 'first' 姓 'last'——与 john doe 族同构的签名）。
+ */
+export const MASKED_EMAIL_LOCAL_RE = /^x{3,}$/i;
+export const FORMAT_DOC_EMAIL_RE =
+  /^(?:first[._-]last|last[._-]first|firstlast|first[._-]l(?:ast)?|l[._-]first|firstname[._-]?(?:last|lastname)|your[._-]?(?:name|email))$/i;
+
+/** 单条邮箱是否掩码/格式文档噪声——提取侧与展示侧共用的单一事实源。 */
+export function isMaskedOrFormatDocEmail(email: string): boolean {
+  const local = email.split('@')[0] ?? '';
+  return MASKED_EMAIL_LOCAL_RE.test(local) || FORMAT_DOC_EMAIL_RE.test(local);
+}
+
+/**
  * 模板簇过滤：同一提取结果集中 doe 族命中且裸 john/jane 并存时——
  * john&jane 对是表单模板演示的经典签名对（John & Jane Doe 示例），
  * 与 doe 族同页出现即模板残留实锤，连同裸名一并剔除。
  * 单发裸 john/jane 不动——真人名邮箱的误伤代价高于漏判。
  */
 export function filterTemplateResidueEmails<T extends string>(emails: readonly T[]): T[] {
-  const kept = emails.filter((em) => !TEMPLATE_RESIDUE_EMAIL_RE.test(em));
-  const hasDoeFamily = kept.length !== emails.length;
-  if (!hasDoeFamily) return [...emails];
+  // 第零段·格式文档簇先行：锚定证据必须取自原始集合——字面 token 会在第一段被单条剔除，
+  // 若后行则簇证据已毁、f.last/last 裸 token 漏网（行为锁实证）。
+  const clusterFiltered = filterFormatDocClusterEmails(emails);
+  // 第一段·单条恒噪剔除：模板残留/掩码串/格式文档字面 token——各自独立实锤，无需簇证据
+  const afterSingles = clusterFiltered.filter((em) => !TEMPLATE_RESIDUE_EMAIL_RE.test(em) && !isMaskedOrFormatDocEmail(em));
+  // 第二段·doe 簇规则：doe 族命中且裸 john/jane 并存时——john&jane 对是表单模板演示的
+  // 经典签名对（John & Jane Doe 示例），连同裸名一并剔除；单发裸名不动（真人误伤代价高于漏判）
+  const hasDoeFamily = emails.some((em) => TEMPLATE_RESIDUE_EMAIL_RE.test(em));
+  if (!hasDoeFamily) return afterSingles;
   const bareJohnJane = /^(?:john|jane)@/i;
-  const clusterPresent = kept.some((em) => bareJohnJane.test(em));
-  if (!clusterPresent) return kept;
-  return kept.filter((em) => !bareJohnJane.test(em));
+  if (!afterSingles.some((em) => bareJohnJane.test(em))) return afterSingles;
+  return afterSingles.filter((em) => !bareJohnJane.test(em));
+}
+
+/**
+ * 格式文档簇过滤：first.last 族命中（逐字格式文档实锤）时，同页 f.last/last/first 等
+ * 格式枚举残件一并剔除——它们单独看与真人邮箱不可区分（如真存在姓氏 Last），
+ * 但与格式文档同页共现即枚举签名。无 first.last 族命中则原样保留。
+ */
+export function filterFormatDocClusterEmails<T extends string>(emails: readonly T[]): T[] {
+  const hasFormatDoc = emails.some((em) => {
+    const local = em.split('@')[0] ?? '';
+    return /^(?:first[._-]last|last[._-]first|firstlast)$/i.test(local);
+  });
+  if (!hasFormatDoc) return [...emails];
+  return emails.filter((em) => {
+    const local = em.split('@')[0] ?? '';
+    return !/^(?:f[._-]?last|l[._-]?first|first|last)$/i.test(local);
+  });
 }
 
 /** 节俭前置筛：页面是否可能含联络信号。语言中立——mailto/tel 协议、@、长数字串在任何市场同构。 */
@@ -137,6 +177,7 @@ export function validateExtractedContacts(raw: RawExtractedContact[], pageText: 
       // 硬锚定三：邮箱本体必须在证据中出现（防止证据是张冠李戴的其他段落）
       if (!evidence.toLowerCase().includes(email)) continue;
       if (UNIVERSAL_NOISE_EMAIL_RE.test(email)) continue;
+      if (isMaskedOrFormatDocEmail(email)) continue;
       if (seen.has(email)) continue;
       seen.add(email);
       out.push({

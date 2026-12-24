@@ -107,6 +107,12 @@ export function MailComposer({
     () => emailChannels.filter((c) => ['VERIFIED', 'OPERATOR_CONFIRMED'].includes(c.verificationStatus)),
     [emailChannels],
   );
+  // 候选渠道上浮（12-29 实证断点）：系统深抓已掌握的未核实邮箱此前在写信区完全不可见——
+  // 用户面对「尚无已确认邮箱」只能重复手打系统已知的地址。零确认时如实列出候选并指引确认路径。
+  const pendingChannels = useMemo(
+    () => emailChannels.filter((c) => !['VERIFIED', 'OPERATOR_CONFIRMED'].includes(c.verificationStatus)),
+    [emailChannels],
+  );
 
   const [focus, setFocus] = useState<OutreachFocus[]>([]);
   const [tab, setTab] = useState<ComposeTab>('zh');
@@ -596,6 +602,23 @@ export function MailComposer({
         ) : (
           <div className="mc-no-email-inline">
             <span>该客户尚无已确认邮箱</span>
+            {pendingChannels.length > 0 ? (
+              <span
+                className="mc-no-email-candidates"
+                title={
+                  '系统已发现的候选邮箱（归属待核实）：' +
+                  pendingChannels.map((c) => c.address).join('、') +
+                  '。在核验面板逐条「确认归属」后，此处立即可选——不必重复登记系统已掌握的地址。'
+                }
+              >
+                系统已发现 {pendingChannels.length} 个候选（
+                {pendingChannels
+                  .slice(0, 2)
+                  .map((c) => c.address)
+                  .join('、')}
+                {pendingChannels.length > 2 ? ' 等' : ''}）——在核验面板确认归属后即恢复可用
+              </span>
+            ) : null}
             {onRegisterEmail ? (
               <Button size="small" icon={<PlusOutlined />} onClick={onRegisterEmail}>
                 立即登记客户邮箱

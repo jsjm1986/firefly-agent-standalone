@@ -10,6 +10,7 @@ import { AppError } from '@firefly/shared';
 import { customerVerification, confirmedOutreachChannel } from '../db/customer-verification.js';
 import type { Repository } from '../db/types.js';
 import type { WorkflowRunner } from '../workflows/runner.js';
+import { isMaskedOrFormatDocEmail } from '@firefly/domain';
 import type { ModelGateway } from '@firefly/domain';
 import { assessConversationInquiry } from '../conversations/inquiry-assessment.js';
 import { authenticate, requireRole, reviewRoles, writeRoles } from '../auth/index.js';
@@ -85,17 +86,48 @@ export async function registerConversationRoutes(app: FastifyInstance, context: 
 
   app.get('/api/v1/customers/:customerId/verification', { preHandler: authenticate }, async (request) => {
     const { customerId } = z.object({ customerId: z.string().uuid() }).parse(request.params);
-    if (!(await context.repository.getCustomer(request.user, customerId))) throw notFound('客户档案');
+    const customer = await context.repository.getCustomer(request.user, customerId);
+    if (!customer) throw notFound('客户档案');
     const { tasks, channels, hasConfirmedChannel, pendingTasks } = await customerVerification(context.repository, request.user, customerId);
+    // 联系人附着邮箱桥（12-29 实证悬空）：深抓来的决策人邮箱此前只躺在联系人卡片里——
+    //  pill 可见但永不可确认、写信台永不可用。凡未入渠的联系人在册邮箱，以虚拟候选下发；
+    //  确认走 register-channel 幂等链一步成渠。掩码/格式文档噪声（xxxxxxxx@、first.last@）
+    //  与提取侧同一纪律剔除——垃圾永不可被确认升格。
+    const channelKeys = new Set(channels.map((channel) => `${channel.type}:${channel.address.toLowerCase()}`));
+    const contactEmailCandidates = [
+      ...new Map(
+        customer.contacts
+          .map((contact) => ({ contact, email: (contact.email ?? '').trim().toLowerCase() }))
+          .filter(({ email }) => email && !isMaskedOrFormatDocEmail(email) && !channelKeys.has(`EMAIL:${email}`))
+          .map(({ contact, email }) => [
+            email,
+            {
+              id: `contact-email:${email}`,
+              type: 'EMAIL',
+              address: email,
+              displayName: contact.fullName || email,
+              sourceUrl: null,
+            },
+          ]),
+      ).values(),
+    ];
     return {
       channels: channels
         .filter(confirmedOutreachChannel)
         .map(({ id, type, address, displayName, contactId }) => ({ id, type, address, displayName, contactId })),
       // 未验证渠道同步下发：发现链抓取的官网邮箱就在这里——核验面板据此刻一键确认，
       // 不再要求用户重打系统已知的地址（登记链后台幂等原位升格）。
-      unverifiedChannels: channels
-        .filter((channel) => channel.type !== 'WEBSITE' && channel.verificationStatus === 'UNVERIFIED')
-        .map(({ id, type, address, displayName, sourceUrl }) => ({ id, type, address, displayName, sourceUrl })),
+      unverifiedChannels: [
+        ...channels
+          .filter(
+            (channel) =>
+              channel.type !== 'WEBSITE' &&
+              channel.verificationStatus === 'UNVERIFIED' &&
+              !(channel.type === 'EMAIL' && isMaskedOrFormatDocEmail(channel.address)),
+          )
+          .map(({ id, type, address, displayName, sourceUrl }) => ({ id, type, address, displayName, sourceUrl })),
+        ...contactEmailCandidates,
+      ],
       tasks: tasks.map(({ id, title, type, status }) => ({ id, title, type, status })),
       hasConfirmedChannel,
       pendingTasks,

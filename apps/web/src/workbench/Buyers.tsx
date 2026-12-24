@@ -197,11 +197,16 @@ export function Buyers({ crm }: { crm: boolean }) {
   function confirmImport(list: Buyer[]) {
     modal.confirm({
       title: '确认存入客户池？',
-      content: list.map((v) => [v.legalName, v.product].filter(Boolean).join(' · ')).join('、'),
+      content:
+        list.map((v) => [v.legalName, v.product].filter(Boolean).join(' · ')).join('、') +
+        (list.length > 1
+          ? `。入池时系统将逐家深抓官网补全联系方式（${list.length} 家约需 ${Math.ceil((list.length * 35) / 60)} 分钟），后台执行、完成时播报——你可以继续其他操作`
+          : '。入池时系统将深抓该企业官网补全联系方式，约需半分钟'),
       okText: '确认入池',
       cancelText: '取消',
-      onOk: async () => {
-        await collect(list);
+      onOk: () => {
+        // 后台执行：弹窗即刻关闭，进度由常驻播报呈报——await 会把用户钉在数分钟的转圈前
+        void collect(list);
         setSelected([]);
       },
     });
@@ -527,21 +532,35 @@ export function Buyers({ crm }: { crm: boolean }) {
                               .reduce((acc, cur) => acc.set(cur.type, [...(acc.get(cur.type) || []), cur]), new Map<string, typeof list>())
                               .values(),
                           ]
-                            .map((group) => ({
-                              ...group[0]!,
-                              confirmed: group.some((g) => g.confirmed),
-                              addresses: group.map((g) => g.address),
-                            }))
+                            .map((group) => {
+                              // 核验口径不变量：核验是按地址逐条的，组内任一确认不等于全组确认——
+                              // 12-29 实证 LTK 组内 4 邮箱仅 1 条已核验，整组冒称「已核验」误导用户
+                              // 对未核实地址发信。confirmed 仅在全组确认时成立；混合组在 tooltip 逐条分列。
+                              const confirmedAddresses = group.filter((g) => g.confirmed).map((g) => g.address);
+                              const pendingAddresses = group.filter((g) => !g.confirmed).map((g) => g.address);
+                              return {
+                                ...group[0]!,
+                                confirmed: confirmedAddresses.length > 0 && pendingAddresses.length === 0,
+                                partial: confirmedAddresses.length > 0 && pendingAddresses.length > 0,
+                                confirmedAddresses,
+                                pendingAddresses,
+                                addresses: group.map((g) => g.address),
+                              };
+                            })
                             .map((v) => (
                               <button
                                 key={v.type}
                                 title={
-                                  v.addresses.join('、') + (v.confirmed ? '（渠道归属已核验）' : '（渠道归属待核实）') + '·点击直达触达台'
+                                  (v.confirmed
+                                    ? v.addresses.join('、') + '（渠道归属已核验）'
+                                    : v.partial
+                                      ? '已核验：' + v.confirmedAddresses.join('、') + '；待核实：' + v.pendingAddresses.join('、')
+                                      : v.addresses.join('、') + '（渠道归属待核实）') + '·点击直达触达台'
                                 }
                                 onClick={() => open(c, studioTabFor[v.type] || '客户全景画像')}
                                 className={
                                   'ch-pill ' +
-                                  (v.confirmed
+                                  (v.confirmed || v.partial
                                     ? v.type === 'WHATSAPP'
                                       ? 'ch-wa'
                                       : v.type === 'LINKEDIN'
@@ -555,6 +574,11 @@ export function Buyers({ crm }: { crm: boolean }) {
                                 {v.type === 'EMAIL' ? <Mail size={12} /> : <MessageCircle size={12} />}
                                 {channelNames[v.type] || v.type}
                                 {v.confirmed ? <Check size={11} strokeWidth={3} /> : null}
+                                {v.partial ? (
+                                  <span className="ch-partial-badge">
+                                    {v.confirmedAddresses.length}/{v.addresses.length}
+                                  </span>
+                                ) : null}
                               </button>
                             ))}
                           {!list.length &&

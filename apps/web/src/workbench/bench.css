@@ -267,6 +267,14 @@
 .workbench .ch-email:hover {
   background: #dbeafe;
 }
+.workbench .ch-partial-badge {
+  font-size: 10px;
+  font-weight: 600;
+  background: rgba(0, 0, 0, 0.08);
+  border-radius: 4px;
+  padding: 0 3px;
+  margin-left: 2px;
+}
 .workbench .ch-wa {
   background: #f0fdf4;
   color: #15803d;
@@ -989,4 +997,17 @@
 }
 .workbench .ch-pending:hover {
   background: #f8fafc;
+}
+.workbench .wb-studio-gate {
+  padding: 28px 24px;
+  max-width: 520px;
+}
+.workbench .wb-studio-gate h3 {
+  margin: 0 0 10px;
+  font-size: 15px;
+}
+.workbench .wb-studio-gate p {
+  margin: 0 0 16px;
+  font-size: 13px;
+  line-height: 1.7;
 }

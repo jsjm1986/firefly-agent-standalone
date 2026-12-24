@@ -32,6 +32,7 @@ import {
   validateExtractedContacts,
   type BuyerContactExtractor,
   dedupePhonesByEquivalence,
+  isMaskedOrFormatDocEmail,
 } from './contact-extraction.js';
 import type { DeepSeekWebTools } from './deepseek-search.js';
 import { buildGlobalDiscoveryPlan, type GlobalDiscoveryPlan, type GlobalDiscoveryPlanInput } from './global-buyer-discovery.js';
@@ -1719,7 +1720,8 @@ export async function deepEnrichFrontierProspect(
           local,
         ) &&
         !/noreply|no-reply|donotreply|example\.|mailer-daemon/i.test(em) &&
-        !/^(?:john[._]?doe|jane[._]?doe|doe|johnsmith|test|testuser|user|sample|demo)$/.test(local)
+        !/^(?:john[._]?doe|jane[._]?doe|doe|johnsmith|test|testuser|user|sample|demo)$/.test(local) &&
+        !isMaskedOrFormatDocEmail(em)
       ) {
         emails.add(em);
         if (emails.size >= 6) break;
