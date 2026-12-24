@@ -51,6 +51,8 @@ export type MailComposerProps = {
   quotes: MailCenterQuoteAttachment[];
   scopedSettingsUrl: string;
   blocked?: boolean;
+  /** 拦截的具体原因文案（核验中/已排除/暂停联系）——缺省回落通用话术 */
+  blockedReason?: string;
   isExercise?: boolean;
   variant?: 'inline' | 'drawer';
   /** 外部载入的草稿、快捷回复主题或底部直写栏传入的中文意图 */
@@ -89,6 +91,7 @@ export function MailComposer({
   quotes,
   scopedSettingsUrl,
   blocked = false,
+  blockedReason,
   isExercise = false,
   variant = 'inline',
   externalSeed,
@@ -691,7 +694,7 @@ export function MailComposer({
 
       {blocked ? (
         <div className="mc-composer-blocked" role="alert">
-          当前客户已停联或被排除，已禁止对外发信。如需继续沟通，请先在上方或右侧解除限制。
+          {blockedReason ?? '当前客户已停联或被排除，已禁止对外发信。如需继续沟通，请先在上方或右侧解除限制。'}
         </div>
       ) : null}
 

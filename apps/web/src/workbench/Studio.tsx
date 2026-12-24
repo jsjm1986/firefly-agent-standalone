@@ -432,6 +432,9 @@ export function Studio({ buyer, close, initialTab }: { buyer: Buyer; close: () =
                 attachableSources={mail.attachableSources}
                 scopedSettingsUrl={'/settings?tab=mail&company=' + id}
                 blocked={!eligible}
+                blockedReason={
+                  c.status === 'DISQUALIFIED' ? '已排除该客户，仅保留往来记录。' : c.restriction ? '暂停触达 · ' + c.restriction : undefined
+                }
                 isExercise={c.isExercise}
                 variant="drawer"
                 onRegisterEmail={() => go(next)}

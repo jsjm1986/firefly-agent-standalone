@@ -1193,6 +1193,7 @@ export function InboxPage() {
                     quotes={mailStatus?.quotes ?? []}
                     scopedSettingsUrl={scopedSettingsUrl}
                     blocked={Boolean(blocked)}
+                    blockedReason={blocked || undefined}
                     isExercise={selectedIsExercise}
                     externalSeed={composerSeed?.customerId === selected.id ? composerSeed : null}
                     onCollapse={() => setComposerExpanded(false)}
