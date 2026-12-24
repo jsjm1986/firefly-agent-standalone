@@ -1291,7 +1291,13 @@ export function InboxPage() {
           onSequenceChanged={refreshAll}
           verificationRevision={verificationRevision}
           onVerificationReady={() => {
-            handleActionSaved('客户已通过核验，可以开始邮件触达');
+            handleActionSaved('客户已通过核验，已为你备好第一封草稿');
+            // 接力不断链：核验完成即展开拟稿区并 AI 预填首轮草稿——
+            // 用户复核/编辑/发出，而非面对空输入框（与 quick-action compose 同一链路缩短哲学）。
+            if (selectedId) {
+              setComposerExpanded(true);
+              setComposerSeed({ customerId: selectedId, nonce: Date.now(), autoAiDraft: true });
+            }
             setMobilePane('thread');
           }}
         />

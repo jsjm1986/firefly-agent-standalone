@@ -22,7 +22,8 @@ const channelTypeLabels: Record<string, string> = {
 const taskHints: Record<string, string> = {
   COMPANY_REVIEW: '核对公司全名、官网和它经营的业务。',
   CONTACT_ENRICH: '核对已有联系人或公开的采购联系入口。',
-  CHANNEL_VERIFY: '登记一个确定属于该客户的联系渠道，再标记本项完成。',
+  CHANNEL_VERIFY:
+    '确认下方找到的联系方式归属，或登记一个确定属于该客户的渠道。手里没有可靠地址时，可让外贸大脑「深研这家客户，找采购联系入口」。',
 };
 
 export function CustomerVerification({
@@ -116,7 +117,7 @@ export function CustomerVerification({
       {!data && !error ? <p role="status">正在读取核验事项…</p> : null}
       {data && !data.tasks.length && !data.hasConfirmedChannel ? (
         <p className="inbox-verification-empty">
-          系统尚未列出具体核对事项。请先确认下方渠道归属（或手动登记一个确定属于该客户的联系渠道），核对无误后即可放行联系。
+          系统尚未列出具体核对事项。请先确认下方渠道归属（或手动登记一个确定属于该客户的联系渠道），核对无误后即可放行联系。找不到可靠联系方式时，可让外贸大脑深研这家客户。
         </p>
       ) : null}
       {data?.tasks.length ? (
@@ -177,9 +178,16 @@ export function CustomerVerification({
             </ul>
           ) : null}
           {!data.hasConfirmedChannel && data.canWrite ? (
-            <button type="button" className="rg-btn rg-btn-sm" onClick={onRegisterChannel}>
-              登记客户渠道
-            </button>
+            <>
+              <button type="button" className="rg-btn rg-btn-sm" onClick={onRegisterChannel}>
+                登记客户渠道
+              </button>
+              {!data.unverifiedChannels?.length ? (
+                <p className="inbox-verification-empty">
+                  系统暂未找到该客户的联系入口。可自行核实后登记，或让外贸大脑「深研这家客户，找采购联系入口」。
+                </p>
+              ) : null}
+            </>
           ) : null}
           {data.canWrite ? (
             <button
