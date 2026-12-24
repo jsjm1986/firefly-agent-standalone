@@ -334,7 +334,14 @@ export function Buyers({ crm }: { crm: boolean }) {
                   </button>
                 </div>
               ))}
-              {!dashboard.pendingApprovals.length && <p className="text-center text-slate-500">暂无待审批邮件</p>}
+              {!dashboard.pendingApprovals.length && (
+                <div className="text-center py-6 space-y-3">
+                  <p className="text-slate-500">审批队列已清空——已批准的操作正在会话中继续执行</p>
+                  <button className="btn-outline" onClick={() => go('/')}>
+                    返回指挥大脑查看执行进展
+                  </button>
+                </div>
+              )}
             </>
           ) : (
             <button className="btn-outline" onClick={refresh}>

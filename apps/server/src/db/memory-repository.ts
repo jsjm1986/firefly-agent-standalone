@@ -14,7 +14,7 @@ import { openWorkspace } from './registration.js';
 import { randomUUID } from 'node:crypto';
 import { AppError, notFound } from '@firefly/shared';
 import { addMemory, attachContactSources, contactsToCollect, domainKey, intakeRows, withOrigin } from './customer-intake.js';
-import { inheritedReview, normalizedFactText, sameFactSlot } from './profile-facts.js';
+import { duplicateOfDecided, inheritedReview, normalizedFactText, sameFactSlot } from './profile-facts.js';
 import type {
   PlatformTenantDetail,
   PlatformTenantSummary,
@@ -696,6 +696,8 @@ export class MemoryRepository implements Repository {
     const claims: Claim[] = input.claims.map((item) => {
       const reviewed = inheritedReview(prior, item);
       if (reviewed?.locked) seenLockedIds.add(reviewed.id);
+      // 变体判重：措辞/factKey 变体重抽既有已决事实时直接 SUPERSEDED 指回正本，不再消耗人工复核（审批漩涡根治）
+      const duplicate = reviewed ? undefined : duplicateOfDecided(prior, item);
       return {
         ...item,
         id: randomUUID(),
@@ -707,8 +709,8 @@ export class MemoryRepository implements Repository {
         sensitive: reviewed?.locked ? reviewed.sensitive : item.sensitive,
         ...(reviewed?.locked && reviewed.product ? { product: reviewed.product } : {}),
         locked: Boolean(reviewed?.locked),
-        status: reviewed?.status ?? 'PENDING',
-        ...(reviewed ? { inheritedFrom: reviewed.id } : {}),
+        status: duplicate ? 'SUPERSEDED' : (reviewed?.status ?? 'PENDING'),
+        ...(reviewed || duplicate ? { inheritedFrom: (reviewed ?? duplicate)!.id } : {}),
         createdAt: now(),
       };
     });
@@ -1680,7 +1682,7 @@ export class MemoryRepository implements Repository {
     if (draft?.tenantId !== principal.tenantId || draft.status !== expectedStatus) return null;
     if (
       draft.basisMessageId &&
-      (['REVIEWED', 'COPIED', 'SENDING'].includes(status) || (status === 'EXECUTED' && expectedStatus === 'COPIED')) &&
+      (['REVIEWED', 'COPIED', 'SENDING'].includes(status) || (status === 'EXECUTED' && ['COPIED', 'REVIEWED'].includes(expectedStatus))) &&
       this.latestMessageId(principal, draft.conversationId) !== draft.basisMessageId
     ) {
       this.replyDrafts.set(draft.id, { ...draft, status: 'SUPERSEDED', updatedAt: now() });

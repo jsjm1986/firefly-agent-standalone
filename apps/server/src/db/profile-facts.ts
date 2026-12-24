@@ -72,6 +72,43 @@ export function inheritedReview(prior: Claim[], claim: CreateClaimInput): Claim 
   return undefined;
 }
 
+const stripFactChars = (value: string): string => normalizedFactText(value).replace(/[\s\p{P}\p{S}]+/gu, '');
+
+const numericTokens = (value: string): string[] => (normalizedFactText(value).match(/\d+(?:\.\d+)?/g) ?? []).sort();
+
+/**
+ * 变体判重：重建画像版本时模型常以不同措辞与不同 factKey 重复抽取同一条已决事实
+ * （实证：「月产能 5 万件」↔「CNC 精密加工零件的月产能为 5 万件」↔ capability.monthly_output
+ * 与 monthly_capacity_pieces 三套键并存），文本键/槽位键/摘录一致性均无法命中，导致同一事实
+ * 反复回到待审队列、人工闸被变体自我吞噬（审批漩涡根因）。
+ *
+ * 判据刻意保守，宁可漏判（用户多见到一条重复草稿）不可误判（静默吞掉新信息）：
+ *  1. 数字 token 两侧完全一致——「5 万件」与「8 万件」绝不混淆；
+ *  2. 草稿去空白标点后的字符集须被既有已决事实完全覆盖——含有任何新字符即视为携带新信息放行；
+ *  3. 去装饰后长度不少于 5 字符——避免极短通用句被任意长文本吸收。
+ * 命中即返回正本（APPROVED/REJECTED 皆可），调用方以 SUPERSEDED 落库并指回正本：
+ * 不消耗人工复核，正本在 effectiveClaims 全历史扫描中继续生效，事实链不丢。
+ */
+export function duplicateOfDecided(prior: Claim[], claim: CreateClaimInput): Claim | undefined {
+  const draftChars = stripFactChars(claim.claimText);
+  if (draftChars.length < 5) return undefined;
+  const draftNumbers = numericTokens(claim.claimText);
+  const draftCharSet = new Set(draftChars);
+  return prior.find((item) => {
+    if (!['APPROVED', 'REJECTED'].includes(item.status)) return false;
+    const canonChars = stripFactChars(item.claimText);
+    if (canonChars.length < 5) return false;
+    const canonNumbers = numericTokens(item.claimText);
+    if (canonNumbers.length !== draftNumbers.length) return false;
+    if (!canonNumbers.every((n, i) => n === draftNumbers[i])) return false;
+    const canonCharSet = new Set(canonChars);
+    for (const ch of draftCharSet) {
+      if (!canonCharSet.has(ch)) return false;
+    }
+    return true;
+  });
+}
+
 /** 输入按画像版本从新到旧排序。草稿保留既有可用事实，确认后的同一事实可被更新或撤回。 */
 export function effectiveClaims(history: Claim[], today = new Date().toISOString().slice(0, 10)): Claim[] {
   const decided = new Set<string>();

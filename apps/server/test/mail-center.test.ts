@@ -9,6 +9,7 @@ import { auth, registerUser } from './helpers/app.js';
 import type { ImapFetchedMail, ImapTransport, SmtpSendRequest, SmtpTransport } from '../src/mail/smtp-imap.js';
 import type { UploadStorage } from '../src/routes/sources.js';
 import type { Principal } from '../src/db/types.js';
+import { saveCompanyBank } from '../src/lib/company-bank.js';
 
 type RegisteredUser = Awaited<ReturnType<typeof registerUser>>;
 const principalOf = (user: RegisteredUser): Principal => ({ ...user.principal, role: user.principal.role as Principal['role'] });
@@ -83,6 +84,12 @@ describe('邮件中心（Mail Center）系统性收发、翻译、AI 写作、PD
         legalName: '四川安玻外贸测试厂',
         displayName: 'Anbo Power Tech',
         industry: '输配电设备制造',
+      });
+      await saveCompanyBank(repository, pA, company.id, {
+        beneficiary: 'Sichuan Anbo Power Tech Co., Ltd.',
+        bankName: 'Bank of China Chengdu Branch',
+        swift: 'BKCHCNBJ',
+        account: '123456789012345',
       });
       const intake = await repository.createCustomerIntake(
         pA,
@@ -578,6 +585,12 @@ describe('邮件中心（Mail Center）系统性收发、翻译、AI 写作、PD
       const user = await registerUser(app, 'chain-boss@factory.test', 'ChainBoss2026!');
       const p = principalOf(user);
       const company = await repository.createCompany(p, { legalName: '附件链测试厂', displayName: 'Attach Chain' });
+      await saveCompanyBank(repository, p, company.id, {
+        beneficiary: 'Attach Chain Test Co.',
+        bankName: 'Bank of China Chengdu Branch',
+        swift: 'BKCHCNBJ',
+        account: '123456789012345',
+      });
       const intake = await repository.createCustomerIntake(
         p,
         company.id,

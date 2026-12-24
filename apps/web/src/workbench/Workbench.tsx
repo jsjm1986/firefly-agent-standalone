@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useRef, useCallback, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Cpu, Radar, Users, MessagesSquare, FileSpreadsheet, Building2, SlidersHorizontal, Menu, X, Share2 } from 'lucide-react';
+import { Cpu, Radar, Users, MessagesSquare, FileSpreadsheet, Building2, SlidersHorizontal, Menu, X, Share2, LogOut } from 'lucide-react';
 import type { AutopilotDashboard } from '@firefly/shared';
 import { AUTONOMY_LEVEL_ZH, resolveAutonomyLevel } from '@firefly/shared';
 import { apiRequest } from '../api/client';
@@ -35,7 +35,7 @@ const aliases: Record<string, string> = {
   integrations: '/hosting',
   'email-settings': '/hosting',
 };
-export function Workbench({ children }: { children: ReactNode }) {
+export function Workbench({ children, onLogout }: { children: ReactNode; onLogout?: () => void }) {
   const { companies, role, research } = useWorkspace();
   const { pathname, search } = useLocation();
   const params = new URLSearchParams(search);
@@ -205,18 +205,31 @@ export function Workbench({ children }: { children: ReactNode }) {
           </div>
         ))}
       </nav>
-      <button
-        className="p-3 border-t border-slate-200 bg-slate-50/70 hover:bg-[var(--accent-faint)]/60 flex items-center gap-2.5 text-left"
-        onClick={() => go('/knowledge')}
-      >
-        <span className="w-7 h-7 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] flex items-center justify-center text-xs font-bold shrink-0">
-          {company?.name.slice(0, 1) || '企'}
-        </span>
-        <span className="min-w-0 flex-1">
-          <span className="block text-[12.5px] font-semibold text-slate-900 truncate">{company?.name || '建立企业画像'}</span>
-          <span className="block text-[11px] text-slate-500 truncate num">{loadSessionUser()?.email}</span>
-        </span>
-      </button>
+      <div className="border-t border-slate-200 bg-slate-50/70 flex items-stretch">
+        <button
+          className="p-3 hover:bg-[var(--accent-faint)]/60 flex items-center gap-2.5 text-left flex-1 min-w-0"
+          onClick={() => go('/knowledge')}
+        >
+          <span className="w-7 h-7 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] flex items-center justify-center text-xs font-bold shrink-0">
+            {company?.name.slice(0, 1) || '企'}
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block text-[12.5px] font-semibold text-slate-900 truncate">{company?.name || '建立企业画像'}</span>
+            <span className="block text-[11px] text-slate-500 truncate num">{loadSessionUser()?.email}</span>
+          </span>
+        </button>
+        {onLogout ? (
+          <button
+            type="button"
+            aria-label="退出登录"
+            title="退出登录"
+            className="px-3 text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 flex items-center"
+            onClick={onLogout}
+          >
+            <LogOut className="w-4 h-4" />
+          </button>
+        ) : null}
+      </div>
     </>
   );
   return (

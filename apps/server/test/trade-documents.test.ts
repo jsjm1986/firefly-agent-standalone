@@ -58,7 +58,12 @@ describe('贸易单证确定性 API', () => {
     expect(list.statusCode).toBe(200);
     expect(list.json().items).toHaveLength(1);
     expect(list.json().items[0].id).toBe(created.json().document.id);
-    const pi = await app.inject({ method: 'POST', url, headers: auth(user.token), payload: { type: 'PI' } });
+    const pi = await app.inject({
+      method: 'POST',
+      url,
+      headers: auth(user.token),
+      payload: { type: 'PI', bank: 'Beneficiary: Test Co\nBank: Test Bank\nA/C No.: 123456' },
+    });
     const bundle = (ids: string[]) => app.inject({ method: 'POST', url: url + '/bundle', headers: auth(user.token), payload: { ids } });
     expect((await bundle([created.json().document.id, randomUUID()])).statusCode).toBe(404);
     const zipped = await bundle([created.json().document.id, pi.json().document.id]);
@@ -341,6 +346,66 @@ describe('贸易单证确定性 API', () => {
     });
     expect(matched.statusCode).toBe(200);
     expect(matched.json().document.shipmentRef).toBe('EXW-PICKUP-01');
+    await app.close();
+  });
+});
+
+describe('PI/INVOICE 收款账户门禁（F3）', () => {
+  it('无银行信息且无企业收款账户档案时硬拦截 PI 出具', async () => {
+    const { app, repository } = await createDeterministicTestApp();
+    const user = await registerUser(app);
+    const { company, quote } = await createQuoteFixture(app, repository, user);
+    const url = `/api/v1/companies/${company.id}/quotations/${quote.id}/documents`;
+
+    const pi = await app.inject({ method: 'POST', url, headers: auth(user.token), payload: { type: 'PI' } });
+    expect(pi.statusCode).toBe(422);
+    expect(pi.json().error.code).toBe('BANK_REQUIRED');
+    expect(pi.json().error.message).toContain('收款银行账户');
+    await app.close();
+  });
+
+  it('企业收款账户档案登记后自动注入——PI 正常出具且快照含完整账户', async () => {
+    const { app, repository } = await createDeterministicTestApp();
+    const user = await registerUser(app);
+    const { company, quote, principal } = await createQuoteFixture(app, repository, user);
+    const { saveCompanyBank } = await import('../src/lib/company-bank.js');
+    await saveCompanyBank(repository, principal, company.id, {
+      beneficiary: 'Ningbo Hengguang Precision Machinery Co., Ltd.',
+      bankName: 'Bank of China Ningbo Branch',
+      swift: 'BKCHCNBJ92A',
+      account: '376655889922',
+    });
+    const url = `/api/v1/companies/${company.id}/quotations/${quote.id}/documents`;
+
+    const pi = await app.inject({ method: 'POST', url, headers: auth(user.token), payload: { type: 'PI' } });
+    expect(pi.statusCode).toBe(200);
+    expect(pi.json().document.bank).toContain('Beneficiary: Ningbo Hengguang Precision Machinery Co., Ltd.');
+    expect(pi.json().document.bank).toContain('SWIFT/BIC: BKCHCNBJ92A');
+    expect(pi.json().document.bank).toContain('A/C No.: 376655889922');
+    await app.close();
+  });
+
+  it('入参显式银行信息优先于档案——临时账户场景不被覆盖', async () => {
+    const { app, repository } = await createDeterministicTestApp();
+    const user = await registerUser(app);
+    const { company, quote, principal } = await createQuoteFixture(app, repository, user);
+    const { saveCompanyBank } = await import('../src/lib/company-bank.js');
+    await saveCompanyBank(repository, principal, company.id, {
+      beneficiary: 'Main Account Co.',
+      bankName: 'Bank of China',
+      account: '111111',
+    });
+    const url = `/api/v1/companies/${company.id}/quotations/${quote.id}/documents`;
+
+    const pi = await app.inject({
+      method: 'POST',
+      url,
+      headers: auth(user.token),
+      payload: { type: 'PI', bank: 'Beneficiary: One-off Account\nBank: HSBC Hong Kong\nA/C No.: 999888' },
+    });
+    expect(pi.statusCode).toBe(200);
+    expect(pi.json().document.bank).toContain('One-off Account');
+    expect(pi.json().document.bank).not.toContain('Main Account Co.');
     await app.close();
   });
 });

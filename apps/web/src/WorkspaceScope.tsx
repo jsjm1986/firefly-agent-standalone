@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
-import { Link, useLocation } from 'react-router-dom';
+import { Link, Navigate, useLocation } from 'react-router-dom';
 import { apiRequest } from './api/client';
 
 type ResearchTask = { key: string; company: string; text: string; created: number };
@@ -55,6 +55,19 @@ export function WorkspaceScope({ children }: { children: ReactNode }) {
         {error && <button onClick={() => location.reload()}>重新加载</button>}
       </main>
     );
+  // company 参数失效自癒：URL 滞留他租户/已删除企业 id 时不得把用户困死在错误屏——
+  // 单企业用户直接改派其真实企业，多企业用户摘除失效参数交由企业选择器接管。
+  const stale = id && scope.companies.length > 0 && !scope.companies.some((company) => company.id === id);
+  if (stale) {
+    const next = new URLSearchParams(search);
+    if (scope.companies.length === 1) {
+      next.set('company', scope.companies[0]!.id);
+    } else {
+      next.delete('company');
+    }
+    next.delete('thread');
+    return <Navigate to={pathname + '?' + next} replace />;
+  }
   const unscoped = !id && scope.companies.length > 1 && !['/', '/settings', '/platform-admin'].includes(pathname);
   if (unscoped)
     return (

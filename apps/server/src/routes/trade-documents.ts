@@ -11,6 +11,7 @@ import { z } from 'zod';
 import { AppError } from '@firefly/shared';
 import { renderTradeDocumentPdf } from '@firefly/domain';
 import { withLiveSellerName } from '../lib/seller-name.js';
+import { getCompanyBank, renderBankText } from '../lib/company-bank.js';
 import type { QuoteVersion, Repository } from '../db/types.js';
 import { authenticate, requireRole } from '../auth/index.js';
 import { listTradeOrders, orderDocumentReferences } from './trade-orders.js';
@@ -72,6 +73,18 @@ export async function createTradeDocumentForQuote(
     throw new AppError(422, 'PACKING_REQUIRED', '请填写实际件数、唛头和正确的净重与毛重');
   }
   if (data.type === 'CONTRACT' && !data.terms) throw new AppError(422, 'TERMS_REQUIRED', '请填写双方已确认的合同条款依据');
+  // PI/INVOICE 是收款票据：银行信息缺省时先注入企业收款账户档案；
+  // 档案亦缺则硬拦截——缺收款账户的单证对客户是不可付款的废件，宁可不出单也不放行走账风险。
+  if (['PI', 'INVOICE'].includes(data.type) && !data.bank) {
+    const companyBank = await getCompanyBank(repository, principal, companyId);
+    if (companyBank) data.bank = renderBankText(companyBank);
+  }
+  if (['PI', 'INVOICE'].includes(data.type) && !data.bank)
+    throw new AppError(
+      422,
+      'BANK_REQUIRED',
+      '形式发票/商业发票是向客户收款的依据，必须填写完整收款银行账户信息（受益人名称、开户行、SWIFT/BIC、账号）。请直接吩咐「登记企业收款账户」补录后再生成本单。',
+    );
   const key = createHash('sha256')
     .update(JSON.stringify([quote.id, data]))
     .digest('hex');

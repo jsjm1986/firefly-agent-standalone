@@ -269,7 +269,9 @@ describe.skipIf(!reachable)('外贸自动化旅程与持久化写入', () => {
     const record = (revision: number, entry: Record<string, unknown>) =>
       app.inject({ url: orders + '/' + orderId, headers, method: 'PATCH', payload: { action: 'RECORD', revision, entry } });
     expect((await record(1, { type: 'SHIPMENT', reference: 'DELIVERY-001', occurredOn: '2024-01-02', final: true })).statusCode).toBe(200);
-    expect((await doc({ type: 'INVOICE', orderId, shipmentRef: 'DELIVERY-001' })).statusCode).toBe(200);
+    expect(
+      (await doc({ type: 'INVOICE', orderId, shipmentRef: 'DELIVERY-001', bank: 'Beneficiary: T\nBank: B\nA/C No.: 1' })).statusCode,
+    ).toBe(200);
     const paid = await record(2, { type: 'PAYMENT', amount: result.computedTotal, reference: 'BANK-002', occurredOn: '2024-01-05' });
     expect(paid.json().order).toMatchObject({ paid: true, shipped: true, due: ['REPURCHASE'] });
     expect((await bench()).orders[0]).toMatchObject({ customerId: customer.id, shipped: !service });
@@ -1510,7 +1512,12 @@ describe.skipIf(!reachable)('外贸自动化旅程与持久化写入', () => {
 
     const docUrl = `${companyBase}/quotations/${quote.id}/documents`;
     const invoice = (shipmentRef: string) =>
-      app.inject({ method: 'POST', url: docUrl, headers, payload: { type: 'INVOICE', orderId: order.id, shipmentRef } });
+      app.inject({
+        method: 'POST',
+        url: docUrl,
+        headers,
+        payload: { type: 'INVOICE', orderId: order.id, shipmentRef, bank: 'Beneficiary: T\nBank: B\nA/C No.: 1' },
+      });
     expect((await invoice('UNRECORDED')).statusCode).toBe(422);
     const document = await invoice('BL-001');
     expect(document.statusCode, document.body).toBe(200);
@@ -1583,7 +1590,7 @@ describe.skipIf(!reachable)('外贸自动化旅程与持久化写入', () => {
         method: 'POST',
         url: docUrl,
         headers,
-        payload: { type: 'INVOICE', orderId: split.id, shipmentRef: ref },
+        payload: { type: 'INVOICE', orderId: split.id, shipmentRef: ref, bank: 'Beneficiary: T\nBank: B\nA/C No.: 1' },
       });
       expect(invoice.json().document).toMatchObject({ shipmentTotal, items: [{ quantity, amount: shipmentTotal }] });
       const packing = await app.inject({

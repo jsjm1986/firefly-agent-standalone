@@ -382,6 +382,16 @@ export function OutreachDraftEditorBlock(props: {
               <button type="button" className="rg-btn rg-btn-primary" disabled={busy !== null} onClick={() => void act('mark-copied')}>
                 <CopyOutlined /> {busy === 'mark-copied' ? '正在核对…' : '复制正文到站外发送'}
               </button>
+              <button
+                type="button"
+                className="rg-btn"
+                disabled={!!busy}
+                onClick={() => {
+                  if (window.confirm('确认已在站外发送此稿？登记后会写入客户会话。')) void act('mark-executed');
+                }}
+              >
+                我已在站外发送
+              </button>
             </>
           ) : null}
         </div>

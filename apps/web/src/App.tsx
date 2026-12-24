@@ -178,7 +178,7 @@ export default function App({ onLogout }: { onLogout: () => void }) {
           <RoutedBoundary>
             <Suspense fallback={<RouteLoading />}>
               <WorkspaceScope>
-                <Workbench>
+                <Workbench onLogout={onLogout}>
                   <Routes>
                     {['discovery', 'crm', 'trade', 'knowledge', 'hosting'].map((path) => (
                       <Route key={path} path={path} element={<Desk />} />

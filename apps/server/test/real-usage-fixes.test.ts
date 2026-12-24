@@ -18,6 +18,7 @@ import { profileReadiness } from '../src/workflows/profile-readiness.js';
 import { buildTradeAssessmentReportHtml } from '../src/routes/trade-assessment-report.js';
 import { getPriceCatalog, savePriceCatalog } from '../src/workflows/autopilot.js';
 import { saveSmtpMailbox } from '../src/mail/smtp-imap.js';
+import { saveCompanyBank } from '../src/lib/company-bank.js';
 import { marketResearchScope } from '../src/workflows/market-selection.js';
 import { documentChecklistBlock } from '../src/tools/ui-blocks.js';
 import { loadEnv } from '../src/env.js';
@@ -614,6 +615,12 @@ describe('真实使用场景 6 项核心修复回归测试', () => {
       smtpUser: 'sales@taike.test',
       smtpPassword: 'secret-password',
       enabled: true,
+    });
+    await saveCompanyBank(repo, principal, company.id, {
+      beneficiary: 'Wuxi Taike Fluid Control Co., Ltd.',
+      bankName: 'Bank of China Wuxi Branch',
+      swift: 'BKCHCNBJ',
+      account: '5566778899',
     });
 
     const sentPayloads: Array<{ to: string; subject: string; attachments?: Array<{ filename: string; content: Buffer }> }> = [];

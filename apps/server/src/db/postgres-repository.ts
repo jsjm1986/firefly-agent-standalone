@@ -39,7 +39,7 @@ import { randomUUID } from 'node:crypto';
 import { AppError, conflict, notFound } from '@firefly/shared';
 import { Pool, type PoolClient, type QueryResultRow } from 'pg';
 import { addMemory, contactsToCollect, domainKey, intakeRows, withOrigin } from './customer-intake.js';
-import { inheritedReview, normalizedFactText, sameFactSlot } from './profile-facts.js';
+import { duplicateOfDecided, inheritedReview, normalizedFactText, sameFactSlot } from './profile-facts.js';
 import {
   iso,
   mapAudit,
@@ -1125,6 +1125,8 @@ export class PostgresRepository implements Repository {
       for (const claim of input.claims) {
         const review = inheritedReview(prior, claim);
         if (review?.locked) seenLockedIds.add(review.id);
+        // 变体判重：措辞/factKey 变体重抽既有已决事实时直接 SUPERSEDED 指回正本，不再消耗人工复核（审批漩涡根治）
+        const duplicate = review ? undefined : duplicateOfDecided(prior, claim);
         const claimResult = await client.query(
           `INSERT INTO claims (id,tenant_id,company_id,profile_version_id,source_id,category,claim_text,confidence,status,sensitive,locked,
             product,fact_key,evidence_excerpt,evidence_ordinal,expires_on,inherited_from)
@@ -1138,7 +1140,7 @@ export class PostgresRepository implements Repository {
             review?.locked ? review.category : claim.category,
             review?.locked ? review.claimText : claim.claimText,
             claim.confidence,
-            review?.status ?? 'DRAFT',
+            duplicate ? 'SUPERSEDED' : (review?.status ?? 'DRAFT'),
             review?.locked ? review.sensitive : claim.sensitive,
             Boolean(review?.locked),
             review?.locked ? (review.product ?? null) : (claim.product ?? null),
@@ -1146,7 +1148,7 @@ export class PostgresRepository implements Repository {
             review?.locked ? (review.evidenceExcerpt ?? claim.evidenceExcerpt ?? null) : (claim.evidenceExcerpt ?? null),
             claim.evidenceOrdinal ?? null,
             claim.expiresOn ?? null,
-            review?.id ?? null,
+            review?.id ?? duplicate?.id ?? null,
           ],
         );
         claims.push(mapClaim(claimResult.rows[0]!));
@@ -2663,7 +2665,7 @@ export class PostgresRepository implements Repository {
     patch: DraftTransitionPatch = {},
   ): Promise<ReplyDraft | null> {
     return this.tenantTx(principal.tenantId, async (c) => {
-      if (['REVIEWED', 'COPIED', 'SENDING'].includes(status) || (status === 'EXECUTED' && expected === 'COPIED')) {
+      if (['REVIEWED', 'COPIED', 'SENDING'].includes(status) || (status === 'EXECUTED' && ['COPIED', 'REVIEWED'].includes(expected))) {
         const locked = await c.query(
           `SELECT d.basis_message_id, d.conversation_id FROM conversation_reply_drafts d
            JOIN customer_conversations s ON s.tenant_id=d.tenant_id AND s.id=d.conversation_id
