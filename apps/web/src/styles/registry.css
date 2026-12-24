@@ -74,6 +74,10 @@
 .rg-btn:active:not(:disabled) {
   transform: translateY(1px);
 }
+.rg-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
 .rg-btn-primary {
   color: #ffffff;
   background: var(--accent);
