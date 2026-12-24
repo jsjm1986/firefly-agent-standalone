@@ -3041,7 +3041,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
     ),
     companyWriteTool(
       'trade_order_update',
-      '根据用户提供的出运、到账、复购凭据或承诺日期更新订单。请先查询真实订单版本，使用具体记录和证据，需人工确认。',
+      '调整订单期限日期（shipDueAt/paymentDueAt/repurchaseAt）或冲正退款。注意：收款到账登记请用专用工具 trade_order_record_payment，出运登记请用 trade_order_record_shipment——本工具的 RECORD 分支仅保留给冲正（REVERSAL）与复购登记，绝不许用 SCHEDULE 的 note 叙事代替款项入账。需人工确认。',
       companyInput.extend({ orderId: z.string().uuid() }).and(tradeOrderUpdate),
       async ({ companyId, companyName, orderId, ...input }, ctx) => {
         const order = await updateTradeOrder(
@@ -3052,6 +3052,106 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
           input,
         );
         return { output: order, summary: `已更新订单 ${order.orderRef}`, ui: [tradeOrderStatusBlock([order])!] };
+      },
+    ),
+    // 扁平收款/出运录入工具：判别联合 schema 的 RECORD 分支在实证中被模型持续绕开（选 SCHEDULE 叙事）——
+    // 工具即指令面，把高频正确动作做成无分支的平坦形状，revision 由工具自读自算，不给错误留路径。
+    companyWriteTool(
+      'trade_order_record_payment',
+      '登记订单收款到账（定金/尾款/全款）。金额、水单参考号、到账日期结构化入账，驱动收款核销与欠款计算——这是款项入账的唯一正确路径，绝不可用订单备注叙事代替。重复水单号自动幂等去重。',
+      companyInput.extend({
+        orderId: z.string().uuid().describe('订单 ID'),
+        reference: z.string().trim().min(1).max(120).describe('水单/到账参考号'),
+        occurredOn: z
+          .string()
+          .regex(/^\d{4}-\d{2}-\d{2}$/)
+          .describe('到账日期 YYYY-MM-DD'),
+        amount: z
+          .union([z.string(), z.number()])
+          .transform((v) => String(v).trim())
+          .describe('到账金额（订单币种）'),
+        reason: z.string().trim().max(500).optional().describe('款项说明，如「30% 定金」「尾款发货前付清」'),
+      }),
+      async (input, ctx) => {
+        const companyId = await companyIdOf(ctx, input);
+        const orders = await listTradeOrders(ctx.repository, ctx.principal, companyId);
+        const current = orders.find((order) => order.id === input.orderId);
+        if (!current) throw new AppError(404, 'TRADE_ORDER_NOT_FOUND', '未找到可访问的订单');
+        const order = await updateTradeOrder(
+          ctx.repository,
+          ctx.principal,
+          companyId,
+          input.orderId,
+          tradeOrderUpdate.parse({
+            revision: current.revision,
+            action: 'RECORD',
+            entry: {
+              type: 'PAYMENT',
+              reference: input.reference,
+              occurredOn: input.occurredOn,
+              amount: input.amount,
+              ...(input.reason ? { reason: input.reason } : {}),
+            },
+          }),
+        );
+        return {
+          output: order,
+          summary: `订单 ${order.orderRef} 收款入账 ${order.currency} ${input.amount}（${input.reference}）`,
+          ui: [tradeOrderStatusBlock([order])!],
+        };
+      },
+    ),
+    companyWriteTool(
+      'trade_order_record_shipment',
+      '登记订单出运（整批或分批）。发运日期、参考号、本批数量结构化入账，分批数量逐笔扣减——出运记录驱动履约进度与尾款催收锚点，绝不可用订单备注叙事代替。',
+      companyInput.extend({
+        orderId: z.string().uuid().describe('订单 ID'),
+        reference: z.string().trim().min(1).max(120).describe('出运参考号（提单/运单号，暂未出号可填内部批号）'),
+        occurredOn: z
+          .string()
+          .regex(/^\d{4}-\d{2}-\d{2}$/)
+          .describe('出运日期 YYYY-MM-DD'),
+        final: z.boolean().describe('是否为最后一批（true=订单货物发运完毕）'),
+        items: z
+          .array(
+            z.object({
+              id: z.string().min(1).describe('订单货物行 id，如 item-1'),
+              quantity: z
+                .union([z.string(), z.number()])
+                .transform((v) => String(v).trim())
+                .describe('本批该货行发运数量'),
+            }),
+          )
+          .min(1)
+          .describe('本批发运的货物行与数量'),
+      }),
+      async (input, ctx) => {
+        const companyId = await companyIdOf(ctx, input);
+        const orders = await listTradeOrders(ctx.repository, ctx.principal, companyId);
+        const current = orders.find((order) => order.id === input.orderId);
+        if (!current) throw new AppError(404, 'TRADE_ORDER_NOT_FOUND', '未找到可访问的订单');
+        const order = await updateTradeOrder(
+          ctx.repository,
+          ctx.principal,
+          companyId,
+          input.orderId,
+          tradeOrderUpdate.parse({
+            revision: current.revision,
+            action: 'RECORD',
+            entry: {
+              type: 'SHIPMENT',
+              reference: input.reference,
+              occurredOn: input.occurredOn,
+              final: input.final,
+              items: input.items,
+            },
+          }),
+        );
+        return {
+          output: order,
+          summary: `订单 ${order.orderRef} 出运登记（${input.reference}${input.final ? '，尾批' : '，分批'}）`,
+          ui: [tradeOrderStatusBlock([order])!],
+        };
       },
     ),
     readTool(
