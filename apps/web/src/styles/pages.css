@@ -3895,6 +3895,21 @@
 .inbox-verification {
   border-color: var(--accent-soft);
 }
+/* 「查看核验」点击后的眼球引导——核验卡多半本就在屏，无可见反馈用户即报死按钮（12-24 实证）。
+   双脉冲结束于常态，残留 class 无害；重播由 JS 先摘后挂重置。 */
+@keyframes inbox-verification-flash {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgb(37 99 235 / 0%);
+  }
+  30% {
+    box-shadow: 0 0 0 5px rgb(37 99 235 / 38%);
+  }
+}
+.inbox-verification.is-focus-flash {
+  animation: inbox-verification-flash 0.9s ease-in-out 2;
+  border-radius: 10px;
+}
 .inbox-verification-tasks {
   display: grid;
   gap: 10px;

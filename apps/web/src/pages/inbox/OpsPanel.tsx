@@ -9,7 +9,7 @@ import { useBench } from '../../workbench/state';
  */
 import { FileTextOutlined, MailOutlined, PauseCircleOutlined, PlayCircleOutlined } from '@ant-design/icons';
 import { Alert, App, Button, Checkbox, Input, Modal, Select } from 'antd';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { OutreachSequenceRecord } from '@firefly/shared';
 import { apiRequest } from '../../api/client';
@@ -475,6 +475,7 @@ export function OpsPanel({
   onEditCustomer,
   onSequenceChanged,
   verificationRevision,
+  verificationFocusNonce = 0,
   onVerificationReady,
 }: {
   companyId?: string;
@@ -492,6 +493,7 @@ export function OpsPanel({
   onEditCustomer: () => void;
   onSequenceChanged?: () => void;
   verificationRevision: number;
+  verificationFocusNonce?: number;
   onVerificationReady: () => void;
 }) {
   const { message } = App.useApp();
@@ -505,6 +507,24 @@ export function OpsPanel({
   useEffect(() => {
     setRailTab('overview');
   }, [customer.id]);
+
+  // 「查看核验」眼球引导：核验卡多半本就在屏（桌面右栏常开），无可见反馈即死按钮（12-24 用户实证）。
+  // nonce 递增即：切回速览页签 → 滚动到位 → 闪烁高亮。挂载时不触发（ref 初值同步），只响应点击。
+  const lastVerifyFocusNonce = useRef(verificationFocusNonce);
+  useEffect(() => {
+    if (verificationFocusNonce === lastVerifyFocusNonce.current) return;
+    lastVerifyFocusNonce.current = verificationFocusNonce;
+    setRailTab('overview');
+    const timer = window.setTimeout(() => {
+      const el = document.querySelector<HTMLElement>('.inbox-verification');
+      if (!el) return;
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      el.classList.remove('is-focus-flash');
+      void el.offsetWidth; // 重置动画——连击也能重播闪烁
+      el.classList.add('is-focus-flash');
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [verificationFocusNonce]);
 
   const handleToggleSequence = async (sequence: OutreachSequenceRecord) => {
     if (!companyId || !sequence || togglingSeq) return;

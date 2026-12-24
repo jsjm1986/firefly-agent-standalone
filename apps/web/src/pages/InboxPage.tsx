@@ -231,6 +231,9 @@ export function InboxPage() {
   const [waNumber, setWaNumber] = useState('');
   const bench = useBench();
   const [railVisible, setRailVisible] = useState(true);
+  // 「查看核验」聚焦信号——桌面端核验台多半已在屏，纯开栏无任何可见反馈（12-24 用户实证死按钮），
+  // 须借 nonce 驱动 OpsPanel 滚动到位+闪烁引眼球；递增值保证连击也重播。
+  const [verifyFocusNonce, setVerifyFocusNonce] = useState(0);
 
   const [echoByCustomer, setEchoByCustomer] = useState<Record<string, InboxMessage[]>>({});
 
@@ -777,6 +780,8 @@ export function InboxPage() {
       } else if (action.kind === 'verify') {
         setRailVisible(true);
         setMobilePane('ops');
+        // 与横幅「查看核验」同一聚焦链——桌面端核验台多半已在屏，无闪烁引导即形同无反应。
+        setVerifyFocusNonce((n) => n + 1);
       }
     },
     [bench, quotationUrlForSelected, selectedId],
@@ -1039,7 +1044,17 @@ export function InboxPage() {
               <div className="mc-reconcile-card is-blocked">
                 <span>{blocked}</span>
                 {selected.status === 'VERIFYING' && canWrite ? (
-                  <button type="button" className="rg-btn rg-btn-sm" onClick={() => setMobilePane('ops')}>
+                  <button
+                    type="button"
+                    className="rg-btn rg-btn-sm"
+                    onClick={() => {
+                      // 三件套缺一不可：栏收起要先展开、移动端切单栏、桌面端须闪烁引导——
+                      // 只切 mobilePane 在桌面端零可见变化（核验台本就在屏），用户即报「点击没有反应」。
+                      setRailVisible(true);
+                      setMobilePane('ops');
+                      setVerifyFocusNonce((n) => n + 1);
+                    }}
+                  >
                     查看核验
                   </button>
                 ) : null}
@@ -1290,6 +1305,7 @@ export function InboxPage() {
           onEditCustomer={() => setEditOpen(true)}
           onSequenceChanged={refreshAll}
           verificationRevision={verificationRevision}
+          verificationFocusNonce={verifyFocusNonce}
           onVerificationReady={() => {
             handleActionSaved('客户已通过核验，已为你备好第一封草稿');
             // 接力不断链：核验完成即展开拟稿区并 AI 预填首轮草稿——
