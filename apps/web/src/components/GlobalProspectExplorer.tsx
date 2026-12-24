@@ -421,6 +421,7 @@ export function GlobalProspectExplorer({
         prospects: ProspectPoolItem[];
         succeeded: number;
         failed: number;
+        failures?: Array<{ prospectId: string; reason: string }>;
         message?: string;
       }>(`/companies/${encodeURIComponent(companyId)}/discovery/frontier/prospects/batch`, {
         method: 'POST',
@@ -433,8 +434,22 @@ export function GlobalProspectExplorer({
       setFrontier(res.frontier);
       setProspects(res.prospects);
       setSelectedIds(new Set());
-      if (res.failed > 0 && res.succeeded === 0) {
-        message.warning(res.message || '批量处理失败');
+      if (res.failed > 0) {
+        // 部分或全部失败都必须升档呈现：哪几家、什么原因——绿色成功 toast 会让失败静默蒸发。
+        const names = (res.failures ?? []).map((f) => {
+          const item = res.prospects.find((x) => x.id === f.prospectId);
+          return `· ${item?.legalName ?? f.prospectId}：${f.reason}`;
+        });
+        modal.warning({
+          title:
+            res.succeeded > 0 ? `批量处理部分失败（成功 ${res.succeeded} 家，失败 ${res.failed} 家）` : `批量处理失败（${res.failed} 家）`,
+          content: (
+            <div>
+              {names.length ? names.map((line) => <div key={line}>{line}</div>) : <div>{res.message || '请逐家重试'}</div>}
+              <div style={{ marginTop: 8 }}>失败企业仍留在原状态，可修正后重新批量操作。</div>
+            </div>
+          ),
+        });
       } else {
         message.success(res.message || `批量处理成功 ${res.succeeded} 家`);
       }

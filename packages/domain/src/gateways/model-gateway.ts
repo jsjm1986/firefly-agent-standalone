@@ -164,6 +164,12 @@ export interface OutreachLocalizationInput {
 
 export interface ConversationReplyInput extends OutreachInput {
   messages: MessageRef[];
+  /**
+   * 运营人员指定的本次去信目的与业务事实（中文自由文本，如「催收尾款：订单 PI-2026-038 尾款 41510.40 美元已逾期」）。
+   * 存在时本次为主动去信而非被动回复——模型围绕 purpose 成稿，其中金额单号等事实逐字采用、不得新增数字；
+   * 缺失时按会话语境常规回复。该字段是 ad-hoc 履约去信（催款/发货通知/单证传递）落入结构化复核管道的唯一上下文通道。
+   */
+  purpose?: string;
 }
 
 export interface FollowUpInput {

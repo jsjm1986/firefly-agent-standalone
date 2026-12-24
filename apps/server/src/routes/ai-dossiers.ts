@@ -764,7 +764,7 @@ export async function registerAiDossierRoutes(app: FastifyInstance, deps: AiDoss
       return {
         ok: true,
         ...res,
-        message: `批量${actionLabel}完成：成功 ${res.succeeded} 家${res.failed ? `，失败 ${res.failed} 家` : ''}`,
+        message: `批量${actionLabel}完成：成功 ${res.succeeded} 家${res.failed ? `，失败 ${res.failed} 家（${res.failures[0]?.reason ?? '原因未知'}${res.failed > 1 ? ' 等' : ''}）` : ''}`,
       };
     },
   );

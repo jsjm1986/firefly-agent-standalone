@@ -1019,11 +1019,14 @@ export async function batchFrontierProspectAction(
 ): Promise<{
   succeeded: number;
   failed: number;
+  /** 逐项失败明细——批量操作的用户必须能回答「哪几家失败了、为什么」，否则部分失败等于静默丢失。 */
+  failures: Array<{ prospectId: string; reason: string }>;
   frontier: MarketDiscoveryFrontier;
   prospects: ProspectPoolItem[];
 }> {
   let succeeded = 0;
   let failed = 0;
+  const failures: Array<{ prospectId: string; reason: string }> = [];
   let lastFrontier: MarketDiscoveryFrontier | null = null;
   let lastProspects: ProspectPoolItem[] = [];
   for (const pid of [...new Set(prospectIds)].slice(0, 20)) {
@@ -1039,8 +1042,12 @@ export async function batchFrontierProspectAction(
       lastFrontier = res.frontier;
       lastProspects = res.prospects;
       succeeded += 1;
-    } catch {
+    } catch (error) {
       failed += 1;
+      failures.push({
+        prospectId: pid,
+        reason: error instanceof AppError ? error.message : error instanceof Error ? error.message : '未知错误',
+      });
     }
   }
   if (!lastFrontier) {
@@ -1049,7 +1056,7 @@ export async function batchFrontierProspectAction(
     lastFrontier = ctx.frontier;
     lastProspects = ctx.prospects;
   }
-  return { succeeded, failed, frontier: lastFrontier, prospects: lastProspects };
+  return { succeeded, failed, failures, frontier: lastFrontier, prospects: lastProspects };
 }
 
 /** 人工修订 AI 需求客户蓝图（可改写定位、需求逻辑、同行排除词或买方画像，并即时重建待探索切片）。 */

@@ -1057,6 +1057,7 @@ export class OpenAiModelGateway implements ModelGateway {
         '必须结合企业画像、已批准事实、客户画像和按时间排序的完整跨渠道会话，先分析再生成回复。',
         '采用最新原文和已确认客户记忆。直接回应客户刚问的事项；对方已给过的型号、数量、港口和评审时间不用再问。只提出推进眼前一步确实缺少的问题。若历史记录有冲突，引用具体差异请对方确认。',
         '渠道只是当前回复出口；Email、LinkedIn、Facebook、WhatsApp的历史都属于同一客户上下文。',
+        'input.purpose 是运营人员指定的本次去信目的与业务事实（中文）。存在时本次为履约主动去信（催款、发货通知、单证传递、变更沟通等）而非被动回复：围绕 purpose 成稿，不必等待客户提问；purpose 中的金额、单号、日期逐字采用、不得改写或新增数字，purpose 未提及的商业事实不得虚构。无 purpose 时按会话语境常规回复。',
         '先输出可编辑中文主稿，再输出目标语言稿；商业含义必须一致。不得虚构价格、交期、证书、技术参数或客户动态。销售方的明确事实及承诺须来自 approvedClaims，列出实际使用的 evidenceClaimIds；无可引用事实时，只澄清需求和安排核对。',
         '明确沟通摘要、仍缺信息和下一步建议；有回复不等于高意向。企业署名规则：目标语言稿中的企业名以 enterpriseProfile.companyIdentity.foreignTradeName 为准（外贸注册事实，逐字使用）；该字段缺失时保留中文注册名原文，严禁自行音译或编造译名。',
         '若 profile.aiExecutionDirectives 中包含单客 AI 作业档案、产品 AI 说明书、分国打法、企业长期经营记忆、人工批注或 strictRedlinesMustObey 红线，必须严格遵循且严禁违背任何一条红线或人工指令。',

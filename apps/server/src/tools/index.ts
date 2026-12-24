@@ -3545,7 +3545,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
 
     companyWriteTool(
       'reply_generate_draft',
-      '为已有往来的客户准备回复草稿，优先复用适用的待审草稿。可传 conversationId 或直接传 customerId 自动定位会话；用户要求改写时传 regenerate。',
+      '为已有往来的客户准备邮件草稿——回复来信或履约主动去信（催收尾款、发货通知、单证传递、变更沟通）皆用此工具落结构化待审草稿，严禁在聊天正文直接代写完整信件。主动去信必须传 purpose 写明去信目的与关键业务事实（金额、单号、日期逐字取自订单/收款记录，不得凭记忆编造）。优先复用适用的待审草稿；可传 conversationId 或直接传 customerId 自动定位会话；用户要求改写时传 regenerate。',
       companyInput.extend({
         conversationId: id.optional().describe('会话 ID；若未传则按 customerId 自动定位该客户会话'),
         customerId: id.optional().describe('客户 ID（当不知道 conversationId 时直接传 customerId 即可）'),
@@ -3553,6 +3553,15 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
         product: z.string().trim().min(1).max(200).optional(),
         targetLanguage: z.string().min(2).max(60).optional(),
         regenerate: z.boolean().optional(),
+        purpose: z
+          .string()
+          .trim()
+          .min(2)
+          .max(500)
+          .optional()
+          .describe(
+            '履约主动去信的目的与业务事实（中文），如「催收尾款：订单 SO-2026-011 尾款 41510.40 美元，PI 约定发货后 30 天付清，现已逾期」。回复来信时无需传。',
+          ),
       }),
       async ({ regenerate, customerId, conversationId, ...input }, ctx) => {
         const companyId = await companyIdOf(ctx, input);
@@ -6935,9 +6944,16 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
           uiBlock(
             'Notice',
             {
-              level: res.failed > 0 && res.succeeded === 0 ? 'warning' : 'success',
+              level: res.failed > 0 ? 'warning' : 'success',
               title: `候选池${actionLabel}完成`,
-              content: `成功处理 ${res.succeeded} 家${res.failed ? `，另有 ${res.failed} 家失败` : ''}。`,
+              content: `成功处理 ${res.succeeded} 家${
+                res.failed
+                  ? `，另有 ${res.failed} 家失败：${res.failures
+                      .slice(0, 3)
+                      .map((f) => f.reason)
+                      .join('；')}${res.failed > 3 ? ' 等' : ''}`
+                  : ''
+              }`,
             },
             '展示候选池操作结果回执',
           ),
@@ -6980,7 +6996,14 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
         }
         return {
           output: res,
-          summary: `候选池${actionLabel}完成：成功 ${res.succeeded} 家${res.failed ? `，失败 ${res.failed} 家` : ''}`,
+          summary: `候选池${actionLabel}完成：成功 ${res.succeeded} 家${
+            res.failed
+              ? `，失败 ${res.failed} 家（${res.failures
+                  .map((f) => f.reason)
+                  .slice(0, 3)
+                  .join('；')}${res.failed > 3 ? ' 等' : ''}）`
+              : ''
+          }`,
           ui: blocks,
         };
       },

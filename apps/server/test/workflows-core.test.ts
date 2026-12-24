@@ -1435,6 +1435,61 @@ describe('conversation_reply 工作流', () => {
     expect(run.error).toContain('请先生成企业画像，再生成回复草稿');
     expect(run.completedSteps).not.toContain('call-model');
   });
+
+  it('purpose 透传锁：履约去信意图逐字抵达模型网关输入', async () => {
+    // ad-hoc 履约去信（催款/发货通知）的结构化通道：purpose 是运营意图进入拟稿上下文的唯一载体，
+    // 若在传递链上丢失，模型只能凭会话语境即兴——回到「聊天文本代写」的旧断点。
+    const seeding = createWorkflowFixture();
+    const { company, conversation } = await seedCustomerJourney(seeding);
+    let captured: ConversationReplyInput | null = null;
+    class CaptureGateway extends FakeModelGateway {
+      override async generateConversationReply(input: ConversationReplyInput) {
+        captured = input;
+        return super.generateConversationReply(input);
+      }
+    }
+    const fixture = rebuildFixtureWithGateway(seeding, new CaptureGateway());
+    const purpose = '催收尾款：订单 SO-2026-011 尾款 41510.40 美元，PI 约定发货后 30 天付清，现已逾期';
+    const run = await runWorkflow(fixture, 'conversation_reply', { companyId: company.id, conversationId: conversation.id, purpose });
+    expect(run.status).toBe('completed');
+    expect(captured).not.toBeNull();
+    expect(captured!.purpose).toBe(purpose);
+  });
+
+  it('purpose 排斥复用锁：带去信目的必出新稿，无目的仍复用待审旧稿', async () => {
+    // 复用语义双闸：purpose 代表新意图——若复用旧稿，催款函会被昨日的一般回复顶包；
+    // 反之无目的重复调用必须复用，防止草稿堆积。两道闸任一失效都是复核队列事故。
+    const fixture = createWorkflowFixture();
+    const { company, conversation } = await seedCustomerJourney(fixture);
+
+    const first = await runWorkflow(fixture, 'conversation_reply', { companyId: company.id, conversationId: conversation.id });
+    expect(first.status).toBe('completed');
+    const firstDraftId = (first.output as { draft: { id: string } }).draft.id;
+
+    // 带去信目的：哪怕 reuseCurrent=true 也不得复用——意图已变。
+    const purposeful = await runWorkflow(fixture, 'conversation_reply', {
+      companyId: company.id,
+      conversationId: conversation.id,
+      reuseCurrent: true,
+      purpose: '发货通知：首批 1000 件已于今日装船，提单号 HLCU123456',
+    });
+    expect(purposeful.status).toBe('completed');
+    const purposefulOut = purposeful.output as { draft: { id: string }; reused: boolean };
+    expect(purposefulOut.draft.id).not.toBe(firstDraftId);
+    expect(purposefulOut.reused).toBe(false);
+
+    // 无目的重复调用：复用最新待审稿，不堆积重复草稿。
+    const reuse = await runWorkflow(fixture, 'conversation_reply', {
+      companyId: company.id,
+      conversationId: conversation.id,
+      reuseCurrent: true,
+    });
+    expect(reuse.status).toBe('completed');
+    expect((reuse.output as { reused: boolean }).reused).toBe(true);
+
+    const drafts = await fixture.repository.listReplyDrafts(fixture.principal, conversation.id);
+    expect(drafts.length).toBe(2);
+  });
 });
 
 describe('followup_refresh 工作流', () => {

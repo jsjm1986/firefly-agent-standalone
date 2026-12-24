@@ -2299,6 +2299,8 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
       channelId: z.string().uuid().optional(),
       targetLanguage: z.string().min(2).max(60).optional(),
       reuseCurrent: z.boolean().optional(),
+      // 履约主动去信的业务意图通道（催款/发货通知/单证传递）：运营意图与关键事实由此进入拟稿上下文。
+      purpose: z.string().trim().min(2).max(500).optional(),
     }),
     async run(ctx, input) {
       const p = actor(ctx.tenantId, input.userId);
@@ -2343,7 +2345,7 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
         const drafts = await repository.listReplyDrafts(p, conversation.id);
         const targetLanguage = input.targetLanguage ?? inferReplyLanguage(customer.countryCode);
         const existing =
-          input.reuseCurrent && !input.product
+          input.reuseCurrent && !input.product && !input.purpose
             ? await reusableReply(repository, p, drafts, messages.at(-1)!, channel.id, targetLanguage)
             : undefined;
         return { conversation, messages, customer, channels, channel, profile, company, approved, inbound, drafts, existing };
@@ -2368,6 +2370,7 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
           customer: loaded.customer,
           channel: loaded.channel,
           channels: loaded.channels,
+          purpose: input.purpose,
           profile: replyAiCtx
             ? attachAiDirectivesToProfile(businessProfile(loaded.profile, loaded.approved), replyAiCtx.directivesPayload)
             : businessProfile(loaded.profile, loaded.approved),
@@ -2398,7 +2401,7 @@ export function createWorkflowDefinitions(deps: WorkflowDeps): Array<WorkflowDef
         const draft = await repository.createReplyDraft(p, {
           id,
           basisMessageId: beforeLast,
-          reuseExisting: input.reuseCurrent && !input.product,
+          reuseExisting: input.reuseCurrent && !input.product && !input.purpose,
           companyId: input.companyId,
           conversationId: input.conversationId,
           customerId: loaded.customer.id,

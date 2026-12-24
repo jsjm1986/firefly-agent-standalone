@@ -21,6 +21,7 @@ import {
   enrichFrontierPoolProspect,
   promoteFrontierPoolProspect,
   mergeReplacementWithLatest,
+  batchFrontierProspectAction,
 } from '../src/workflows/discovery-frontier.js';
 
 const FRONTIER_KEY = 'DE::蜀战1.2m';
@@ -120,6 +121,31 @@ describe('批次 A-1：候选操作与旧勘探图谱解耦', () => {
     const after = await poolItems(repository, principal, company.id);
     expect(after[0]?.['status']).toBe('PROMOTED');
     expect(await frontierExists(repository, principal, company.id)).toBe(false);
+  });
+
+  it('批量操作失败明细锁：部分失败必须带逐项 prospectId 与原因，不得静默吞错', async () => {
+    // 故障原型：批量循环 catch{failed+=1} 吞掉全部失败上下文——用户只见「成功 N 家」绿色回执，
+    // 既不知道哪几家失败也不知原因，部分失败等于静默丢失（Groschopp 同族断点）。
+    const repository = new MemoryRepository();
+    const principal: Principal = { tenantId: randomUUID(), userId: randomUUID(), email: 'batch@t.example', role: 'OWNER' };
+    const company = await repository.createCompany(principal, { legalName: '批量明细测试企业' });
+    await seedInvestigationPool(repository, principal, company.id);
+
+    const deps = { repository, env: testEnv() };
+    const res = await batchFrontierProspectAction(
+      deps,
+      principal,
+      company.id,
+      FRONTIER_KEY,
+      ['DE-vogaecommercede-VOGA', 'prospect-not-exist'],
+      'dismiss',
+    );
+    expect(res.succeeded).toBe(1);
+    expect(res.failed).toBe(1);
+    expect(res.failures.length).toBe(1);
+    expect(res.failures[0]?.prospectId).toBe('prospect-not-exist');
+    expect(typeof res.failures[0]?.reason).toBe('string');
+    expect(res.failures[0]!.reason.length).toBeGreaterThan(0);
   });
 
   it('mergeReplacementWithLatest 直测：陈旧替换写不丢并发 merge 的联系方式与调查状态（非空虚）', () => {
