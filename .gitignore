@@ -8,3 +8,5 @@ logs/
 .local/
 data/uploads/
 coverage/
+tsconfig.tsbuildinfo
+*.tsbuildinfo
