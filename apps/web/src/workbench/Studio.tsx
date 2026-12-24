@@ -10,7 +10,7 @@ import { type Buyer, country, useBench, verified, type Snapshot } from './state'
 import { getMailCenterStatus, type MailCenterStatus } from '../api/mail-center';
 import { MailComposer } from '../pages/inbox/MailComposer';
 import { BuyerAiBriefPanel } from '../components/BuyerAiBriefPanel';
-import { InboxReplyDrafts } from '../pages/inbox/InboxEmail';
+import { InboxReplyDrafts, type ComposerDraftPayload } from '../pages/inbox/InboxEmail';
 import { postUiAction, registerChannel, updateCustomer } from '../api/inbox';
 import { apiRequest } from '../api/client';
 
@@ -117,6 +117,8 @@ export function Studio({ buyer, close, initialTab }: { buyer: Buyer; close: () =
   const [drafting, generating] = useState(false);
   const [revision, bump] = useState(0);
   const [tab, setTab] = useState(initialTab || '客户全景画像');
+  /** 草稿「载入编辑器」的种子——沟通记录页签载入时同时跳到邮件页签，跨页签接力不断链。 */
+  const [mailSeed, setMailSeed] = useState<{ nonce: number; draft: ComposerDraftPayload } | null>(null);
   const [mail, setMail] = useState<MailCenterStatus>();
   const [error, setError] = useState('');
   const source =
@@ -225,7 +227,9 @@ export function Studio({ buyer, close, initialTab }: { buyer: Buyer; close: () =
           ))}
         </div>
         <div className="p-5 space-y-4">
-          {c.restriction && (
+          {/* 邮件页签内 MailComposer 自带拦截横幅（贴着输入区，语义更近）——
+              抽屉级横幅在该页签重复呈报同一条原因，故仅非邮件页签呈报（12-24 实测双横幅并存）。 */}
+          {c.restriction && tab !== '邮件' && (
             <div role="alert" className="tag tag-red">
               暂停触达 · {c.restriction}
             </div>
@@ -443,47 +447,69 @@ export function Studio({ buyer, close, initialTab }: { buyer: Buyer; close: () =
             // 未入池候选无写信台（12-29 实证死链）：prospect 的 id 不是 customerId——
             // 「立即登记」曾跳向不存在的客户页；且绕过入池核验纪律写信违背防发错人铁律。
             // 如实呈报纪律路径并给入池扶手，而非一座死写信区。
-            !customer ? (
-              <div className="wb-studio-gate">
-                <h3 className="font-bold">先入池核验，再写信触达</h3>
-                <p className="wb-muted">
-                  该企业尚未存入客户池。萤火的外联纪律是：先入池 → 核验企业真实性与邮箱归属 → 再写信——
-                  核验未完成的触达既可能发错人，也会灼伤企业邮箱信誉。
-                </p>
-                {importAction('存入客户池并补全核验')}
-              </div>
-            ) : mail ? (
-              <MailComposer
-                companyId={id}
-                customer={{
-                  ...c,
-                  domain: c.domain || '',
-                  ownerUserId: '',
-                  nextAction: c.nextAction ?? '',
-                  nextActionAt: c.nextActionAt ?? '',
-                  tags: c.tags ?? [],
-                  contacts: c.contacts.map((p) => ({ fullName: p.fullName, jobTitle: p.jobTitle || '', id: '', email: p.email || '' })),
-                  memory: [],
-                  restriction: undefined,
-                }}
-                hasHistory={!!history?.lastMessageAt}
-                emailChannels={mail.emailChannels.filter((ch) => ch.customerId === c.id)}
-                mailbox={mail.mailbox}
-                quotes={mail.quotes}
-                attachableSources={mail.attachableSources}
-                scopedSettingsUrl={'/settings?tab=mail&company=' + id}
-                blocked={!eligible}
-                blockedReason={
-                  c.status === 'DISQUALIFIED' ? '已排除该客户，仅保留往来记录。' : c.restriction ? '暂停触达 · ' + c.restriction : undefined
-                }
-                isExercise={c.isExercise}
-                variant="drawer"
-                onRegisterEmail={() => go(next)}
-                onSentOrSaved={refresh}
-              />
-            ) : (
-              <p>{error || '正在读取邮箱…'}</p>
-            )
+            <>
+              {!customer ? (
+                <div className="wb-studio-gate">
+                  <h3 className="font-bold">先入池核验，再写信触达</h3>
+                  <p className="wb-muted">
+                    该企业尚未存入客户池。萤火的外联纪律是：先入池 → 核验企业真实性与邮箱归属 → 再写信——
+                    核验未完成的触达既可能发错人，也会灼伤企业邮箱信誉。
+                  </p>
+                  {importAction('存入客户池并补全核验')}
+                </div>
+              ) : mail ? (
+                <MailComposer
+                  companyId={id}
+                  customer={{
+                    ...c,
+                    domain: c.domain || '',
+                    ownerUserId: '',
+                    nextAction: c.nextAction ?? '',
+                    nextActionAt: c.nextActionAt ?? '',
+                    tags: c.tags ?? [],
+                    contacts: c.contacts.map((p) => ({ fullName: p.fullName, jobTitle: p.jobTitle || '', id: '', email: p.email || '' })),
+                    memory: [],
+                    restriction: undefined,
+                  }}
+                  hasHistory={!!history?.lastMessageAt}
+                  emailChannels={mail.emailChannels.filter((ch) => ch.customerId === c.id)}
+                  mailbox={mail.mailbox}
+                  quotes={mail.quotes}
+                  attachableSources={mail.attachableSources}
+                  scopedSettingsUrl={'/settings?tab=mail&company=' + id}
+                  blocked={!eligible}
+                  blockedReason={
+                    c.status === 'DISQUALIFIED'
+                      ? '已排除该客户，仅保留往来记录。'
+                      : c.restriction
+                        ? '暂停触达 · ' + c.restriction
+                        : undefined
+                  }
+                  isExercise={c.isExercise}
+                  variant="drawer"
+                  externalSeed={mailSeed}
+                  onRegisterEmail={() => go(next)}
+                  onSentOrSaved={() => {
+                    refresh();
+                    bump((n) => n + 1);
+                  }}
+                />
+              ) : (
+                <p>{error || '正在读取邮箱…'}</p>
+              )}
+              {customer ? (
+                // 抽屉内草稿露出——没有这一节，存草稿后抽屉里再无草稿痕迹，用户只能凭记忆去沟通中心找（12-24 实测蒸发实证）。
+                <InboxReplyDrafts
+                  channel="EMAIL"
+                  customerId={c.id}
+                  companyId={id}
+                  blocked={!!c.restriction || c.status === 'DISQUALIFIED'}
+                  revision={revision}
+                  onChanged={() => bump((n) => n + 1)}
+                  onLoadIntoComposer={(draft) => setMailSeed({ nonce: Date.now(), draft })}
+                />
+              ) : null}
+            </>
           ) : tab === '沟通记录' ? (
             <div className="panel p-5">
               <p>{history?.preview || '暂无沟通记录'}</p>
@@ -491,7 +517,22 @@ export function Studio({ buyer, close, initialTab }: { buyer: Buyer; close: () =
                 查看完整往来 / 导入截图
               </button>
             </div>
-          ) : (
+          ) : null}
+          {tab === '沟通记录' && customer ? (
+            // 待复核草稿也是沟通的一部分——在此露出，「载入编辑器修改」一跳接力到邮件页签（种子+跳签同发）。
+            <InboxReplyDrafts
+              customerId={c.id}
+              companyId={id}
+              blocked={!!c.restriction || c.status === 'DISQUALIFIED'}
+              revision={revision}
+              onChanged={() => bump((n) => n + 1)}
+              onLoadIntoComposer={(draft) => {
+                setMailSeed({ nonce: Date.now(), draft });
+                setTab('邮件');
+              }}
+            />
+          ) : null}
+          {tab === '沟通记录' || tab === '邮件' || tab === '客户全景画像' || !customer ? null : (
             <div className="wb-ui panel p-5 space-y-4">
               <h3 className="font-bold">{tab} · 个性化触达</h3>
               {channelList.length ? (

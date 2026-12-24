@@ -23,7 +23,7 @@ import { App, Button, Input, Modal, Select, Tag } from 'antd';
 import { FocusPicker } from './FocusPicker';
 import type { OutreachFocus } from '@firefly/shared';
 import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import type { InboxCustomer } from '../../api/inbox';
 import {
   toSelectLanguage,
@@ -102,6 +102,7 @@ export function MailComposer({
   onSentOrSaved,
 }: MailComposerProps) {
   const { message, modal } = App.useApp();
+  const navigate = useNavigate();
 
   const confirmedChannels = useMemo(
     () => emailChannels.filter((c) => ['VERIFIED', 'OPERATOR_CONFIRMED'].includes(c.verificationStatus)),
@@ -422,7 +423,32 @@ export function MailComposer({
         return;
       }
       if (saveDraftOnly) {
-        message.success(totalAttachments ? '已保存邮件正文草稿，发送前需重新选择附件。' : '已存为待复核草稿');
+        // 草稿落库≠用户找得到——toast 必须自带「前往查看」直达链（沟通中心对应客户会话），
+        // 否则 3 秒即逝后草稿在界面上再无痕迹，形同蒸发（12-24 实测实证的用户迷路点）。
+        // 纪律：antd 消息 portal 挂在 AntdApp 层、在 BrowserRouter 之外——toast 内禁用 <Link>
+        //（useInRouterContext 为假即抛错整树卸载白屏，12-24 实证复现）。须用作曲器自身闭包里的
+        // navigate（作曲器必在路由树内），href 仅作硬导航兜底。
+        const inboxUrl = '/inbox?customerId=' + customer.id;
+        message.open({
+          type: 'success',
+          // 15s——行动型 toast 须给足「读完文案+决策+点击」的时间，默认 3s 对用户是赛跑。
+          duration: 15,
+          content: (
+            <span>
+              {totalAttachments ? '已保存邮件正文草稿，发送前需重新选择附件。' : '已存为待复核草稿。'}
+              <a
+                href={inboxUrl}
+                style={{ marginLeft: 8, fontWeight: 600 }}
+                onClick={(e) => {
+                  e.preventDefault();
+                  navigate(inboxUrl);
+                }}
+              >
+                前往查看
+              </a>
+            </span>
+          ),
+        });
       } else {
         const attachNote = res.attachedFiles?.length ? `（已附 ${res.attachedFiles.length} 个 PDF）` : '';
         message.success(`邮件已发出至 ${res.toEmail || activeChannel.address}${attachNote}`);
