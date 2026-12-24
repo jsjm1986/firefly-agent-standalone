@@ -31,11 +31,13 @@ export function CustomerVerification({
   revision,
   onRegisterChannel,
   onReady,
+  onChannelsChanged,
 }: {
   customerId: string;
   revision: number;
   onRegisterChannel: () => void;
   onReady: () => void;
+  onChannelsChanged?: () => void;
 }) {
   const [data, setData] = useState<Verification>();
   const [refresh, setRefresh] = useState(0);
@@ -90,6 +92,9 @@ export function CustomerVerification({
       });
       setError('');
       setRefresh((value) => value + 1);
+      // 渠道归属确认改变的是客户级事实（可发信邮箱集合）——通知页级刷新，
+      // 否则拟稿区等下游仍持过期快照，出现「刚确认完却说无已确认邮箱」。
+      onChannelsChanged?.();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '无法确认渠道，请重试');
     } finally {

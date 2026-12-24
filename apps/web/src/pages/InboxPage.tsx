@@ -1316,6 +1316,7 @@ export function InboxPage() {
             }
             setMobilePane('thread');
           }}
+          onChannelsChanged={refreshAll}
         />
       </div>
     ) : null;

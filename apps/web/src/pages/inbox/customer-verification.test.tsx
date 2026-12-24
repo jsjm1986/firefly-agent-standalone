@@ -72,6 +72,31 @@ it('发现的未验证邮箱可见并带官网出处，一键确认走幂等升�
   expect(body.payload).toMatchObject({ customerId: 'cust-1', type: 'EMAIL', value: 'info@groschopp.de', confirmOwnership: true });
 });
 
+it('确认归属成功后触发 onChannelsChanged——页级数据须即时重取，防下游持过期快照', async () => {
+  request.mockImplementation((path: string) => {
+    if (String(path).includes('/verification')) return Promise.resolve(verificationPayload);
+    return Promise.resolve({});
+  });
+  const onChannelsChanged = vi.fn();
+  await act(async () => {
+    root.render(
+      <CustomerVerification
+        customerId="cust-1"
+        revision={0}
+        onRegisterChannel={() => undefined}
+        onReady={() => undefined}
+        onChannelsChanged={onChannelsChanged}
+      />,
+    );
+  });
+  const confirmButtons = [...el.querySelectorAll('button')].filter((b) => b.textContent === '确认归属');
+  expect(confirmButtons.length).toBeGreaterThan(0);
+  await act(async () => {
+    confirmButtons[0]!.click();
+  });
+  expect(onChannelsChanged).toHaveBeenCalledTimes(1);
+});
+
 it('零候选客户给出深研援手指引而非死端', async () => {
   request.mockImplementation((path: string) => {
     if (String(path).includes('/verification')) return Promise.resolve({ ...verificationPayload, unverifiedChannels: [] });
