@@ -7,7 +7,7 @@ import { digitalAssetInput } from '@firefly/shared';
 import { listDigitalAssets, saveDigitalAsset } from '../workflows/digital-assets.js';
 import { buyerStage, buyerStages, buyerNext } from '@firefly/shared';
 import { customerImportSchema, runCustomerImport } from '../workflows/customer-import.js';
-import { createTradeDocumentForQuote, tradeDocumentInputSchema } from '../routes/trade-documents.js';
+import { createTradeDocumentForQuote, prepareTradeDocumentData, tradeDocumentInputSchema } from '../routes/trade-documents.js';
 import { sendQuoteEmailInputSchema, sendQuoteEmailWithPdf } from '../routes/autopilot.js';
 import { licensedFor } from '../env.js';
 import { careRequest, careStatus, changeCare, prepareCare } from '../workflows/care-plan.js';
@@ -3270,22 +3270,82 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
       },
     ),
 
-    companyWriteTool(
-      'trade_document_create',
-      '基于已保存的正式不可变报价版本，在对话中直接生成规范外贸单证（形式发票 PI、正式报价单 QUOTATION、商业发票 INVOICE、装箱单 PACKING、销售合同 CONTRACT）并返回可下载 PDF 链接。',
-      companyInput
-        .extend({
-          quoteId: z.string().uuid().optional().describe('报价版本 ID；不填时默认取最新一版正式报价'),
-        })
-        .merge(tradeDocumentInputSchema),
-      async ({ companyId: rawCid, companyName, quoteId, ...docBody }, ctx) => {
-        const companyId = await companyIdOf(ctx, { companyId: rawCid, companyName });
-        const versions = await ctx.repository.listQuoteVersions(ctx.principal.tenantId, companyId);
-        const resolvedQuoteId = quoteId ?? versions[0]?.id;
-        if (!resolvedQuoteId) {
-          throw new AppError(409, 'QUOTE_REQUIRED', '当前还没有已保存的正式报价版本，请先生成并保存报价后再出单证');
-        }
-        const { document, quote } = await createTradeDocumentForQuote(ctx.repository, ctx.principal, companyId, resolvedQuoteId, docBody);
+    {
+      ...companyWriteTool(
+        'trade_document_create',
+        '基于已保存的正式不可变报价版本，在对话中直接生成规范外贸单证（形式发票 PI、正式报价单 QUOTATION、商业发票 INVOICE、装箱单 PACKING、销售合同 CONTRACT）并返回可下载 PDF 链接。',
+        companyInput
+          .extend({
+            quoteId: z.string().uuid().optional().describe('报价版本 ID；不填时默认取最新一版正式报价'),
+          })
+          .merge(tradeDocumentInputSchema),
+        async ({ companyId: rawCid, companyName, quoteId, ...docBody }, ctx) => {
+          const companyId = await companyIdOf(ctx, { companyId: rawCid, companyName });
+          const versions = await ctx.repository.listQuoteVersions(ctx.principal.tenantId, companyId);
+          const resolvedQuoteId = quoteId ?? versions[0]?.id;
+          if (!resolvedQuoteId) {
+            throw new AppError(409, 'QUOTE_REQUIRED', '当前还没有已保存的正式报价版本，请先生成并保存报价后再出单证');
+          }
+          const { document, quote } = await createTradeDocumentForQuote(ctx.repository, ctx.principal, companyId, resolvedQuoteId, docBody);
+          const typeZh: Record<string, string> = {
+            QUOTATION: '正式报价单',
+            PI: '形式发票 (PI)',
+            INVOICE: '商业发票 (CI)',
+            PACKING: '装箱单 (PL)',
+            CONTRACT: '销售合同',
+          };
+          const pdfUrl = `/api/v1/companies/${encodeURIComponent(companyId)}/quotations/${encodeURIComponent(quote.id)}/documents/${encodeURIComponent(document.id)}/pdf`;
+          const pageUrl = `/quotation/${encodeURIComponent(quote.id)}?company=${encodeURIComponent(companyId)}`;
+          const docType = String(document['type'] ?? docBody.type ?? '');
+          const label = typeZh[docType] ?? docType;
+          const orderRefStr = String(document['orderRef'] ?? '').trim();
+          const shipmentRefStr = String(document['shipmentRef'] ?? '').trim();
+          const packagesStr = String(document['packages'] ?? '').trim();
+          const grossKgStr = String(document['grossKg'] ?? '').trim();
+          const netKgStr = String(document['netKg'] ?? '').trim();
+          return {
+            output: { document, quoteId: quote.id, revision: quote.revision, pdfUrl, pageUrl },
+            summary: `已为报价 V${quote.revision} 生成${label}（编号 ${document.id.slice(0, 8)}），可直接下载 PDF`,
+            ui: [
+              uiBlock(
+                'KeyValueGrid',
+                {
+                  title: `${label}已生成`,
+                  items: [
+                    { label: '关联报价', value: `V${quote.revision}（${quote.id.slice(0, 8)}）` },
+                    { label: '单证类型', value: label },
+                    { label: '订单号 / 出运号', value: [orderRefStr, shipmentRefStr].filter(Boolean).join(' · ') || '—' },
+                    {
+                      label: '包装与毛净重',
+                      value:
+                        [packagesStr, grossKgStr ? `毛重 ${grossKgStr}kg` : '', netKgStr ? `净重 ${netKgStr}kg` : '']
+                          .filter(Boolean)
+                          .join(' / ') || '按报价条款',
+                    },
+                  ],
+                },
+                '展示刚生成的外贸单证关键要素',
+              ),
+              uiBlock(
+                'MarkdownText',
+                {
+                  content: `[下载 ${label} PDF 文件](${pdfUrl})　｜　[在报价与单证页查看全部详情](${pageUrl})`,
+                },
+                '提供单证 PDF 直接下载链接',
+              ),
+            ],
+          };
+        },
+      ),
+      // 单证校验拦截上浮——与报价预演同教义：PACKING 件数/唛头/毛净重、INVOICE 银行账户等
+      // 确定性校验若在批准后执行时才爆，每次纠错白烧一次审批往返（装箱单三连拒实证）。
+      // 准备段与执行共用同一 prepareTradeDocumentData——批准前呈现的就是执行时的校验结果。
+      prepareApproval: async (ctx, raw) => {
+        const companyId = await companyIdOf(ctx, raw);
+        const company = await ctx.repository.getCompany(ctx.principal, companyId);
+        if (!company) throw new AppError(404, 'COMPANY_NOT_FOUND', '当前工作区未找到该企业');
+        const { companyName: _companyName, ...args } = obj(raw);
+        const base = `操作企业为「${company.legalName}」`;
         const typeZh: Record<string, string> = {
           QUOTATION: '正式报价单',
           PI: '形式发票 (PI)',
@@ -3293,49 +3353,50 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
           PACKING: '装箱单 (PL)',
           CONTRACT: '销售合同',
         };
-        const pdfUrl = `/api/v1/companies/${encodeURIComponent(companyId)}/quotations/${encodeURIComponent(quote.id)}/documents/${encodeURIComponent(document.id)}/pdf`;
-        const pageUrl = `/quotation/${encodeURIComponent(quote.id)}?company=${encodeURIComponent(companyId)}`;
-        const docType = String(document['type'] ?? docBody.type ?? '');
+        const docType = String(obj(raw)['type'] ?? '');
         const label = typeZh[docType] ?? docType;
-        const orderRefStr = String(document['orderRef'] ?? '').trim();
-        const shipmentRefStr = String(document['shipmentRef'] ?? '').trim();
-        const packagesStr = String(document['packages'] ?? '').trim();
-        const grossKgStr = String(document['grossKg'] ?? '').trim();
-        const netKgStr = String(document['netKg'] ?? '').trim();
-        return {
-          output: { document, quoteId: quote.id, revision: quote.revision, pdfUrl, pageUrl },
-          summary: `已为报价 V${quote.revision} 生成${label}（编号 ${document.id.slice(0, 8)}），可直接下载 PDF`,
-          ui: [
-            uiBlock(
-              'KeyValueGrid',
-              {
-                title: `${label}已生成`,
-                items: [
-                  { label: '关联报价', value: `V${quote.revision}（${quote.id.slice(0, 8)}）` },
-                  { label: '单证类型', value: label },
-                  { label: '订单号 / 出运号', value: [orderRefStr, shipmentRefStr].filter(Boolean).join(' · ') || '—' },
-                  {
-                    label: '包装与毛净重',
-                    value:
-                      [packagesStr, grossKgStr ? `毛重 ${grossKgStr}kg` : '', netKgStr ? `净重 ${netKgStr}kg` : '']
-                        .filter(Boolean)
-                        .join(' / ') || '按报价条款',
-                  },
-                ],
-              },
-              '展示刚生成的外贸单证关键要素',
-            ),
-            uiBlock(
-              'MarkdownText',
-              {
-                content: `[下载 ${label} PDF 文件](${pdfUrl})　｜　[在报价与单证页查看全部详情](${pageUrl})`,
-              },
-              '提供单证 PDF 直接下载链接',
-            ),
-          ],
-        };
+        try {
+          const versions = await ctx.repository.listQuoteVersions(ctx.principal.tenantId, companyId);
+          const rawQuoteId = obj(raw)['quoteId'];
+          const resolvedQuoteId = typeof rawQuoteId === 'string' && rawQuoteId ? rawQuoteId : versions[0]?.id;
+          if (!resolvedQuoteId) {
+            return {
+              args: { ...args, companyId },
+              userSummary: `⚠️ 确定性拦截：当前还没有已保存的正式报价版本，批准后执行将被拒绝——请先生成并保存报价\n${base}`,
+              description: base,
+            };
+          }
+          const { companyId: _cid, companyName: _cn, quoteId: _q, ...docBody } = obj(raw);
+          const { data, quote } = await prepareTradeDocumentData(ctx.repository, ctx.principal, companyId, resolvedQuoteId, docBody);
+          const lines = [
+            `生成${label}（关联报价 V${quote.revision}）：`,
+            [data.orderRef ? `订单 ${data.orderRef}` : '', data.shipmentRef ? `出运 ${data.shipmentRef}` : '']
+              .filter(Boolean)
+              .join(' · ') || `类型 ${label}`,
+          ];
+          if (docType === 'PACKING')
+            lines.push(
+              `件数 ${data.packages ?? '—'} · 毛重 ${data.grossKg ?? '—'}kg · 净重 ${data.netKg ?? '—'}kg · 唛头 ${data.marks ?? '—'}`,
+            );
+          if (['PI', 'INVOICE'].includes(docType)) {
+            const injected = !obj(raw)['bank'] && data.bank;
+            lines.push(
+              data.bank
+                ? `收款账户：${injected ? '企业档案自动注入——' : ''}${String(data.bank).split('\n')[0]}${String(data.bank).split('\n')[3] ?? ''}`
+                : '收款账户：—',
+            );
+          }
+          return { args: { ...args, companyId }, userSummary: [...lines, base].join('\n'), description: base };
+        } catch (error) {
+          const message = error instanceof AppError ? error.message : error instanceof Error ? error.message : String(error);
+          return {
+            args: { ...args, companyId },
+            userSummary: `⚠️ 本提交存在确定性拦截，批准后执行将被拒绝，请修正后重新提交：\n· ${message}\n${base}`,
+            description: base,
+          };
+        }
       },
-    ),
+    },
     companyWriteTool(
       'send_reviewed_email',
       '使用已授权企业邮箱发送一份人工复核完成的邮件草稿。仅可传用户确认的草稿 ID，先展示对应草稿、渠道和正文。此动作会对外发送。',

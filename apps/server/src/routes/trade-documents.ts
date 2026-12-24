@@ -37,7 +37,9 @@ export const tradeDocumentInputSchema = z.object({
 });
 const documentBodySchema = tradeDocumentInputSchema;
 
-export async function createTradeDocumentForQuote(
+/** 单证准备段——解析、校验、订单引用归集与收款账户注入的纯化提取。
+ * 审批预演与正式执行共用同一准备逻辑：批准前呈现的就是执行时校验的结果（反漂移）。 */
+export async function prepareTradeDocumentData(
   repository: Repository,
   principal: Parameters<Repository['getCompany']>[0],
   companyId: string,
@@ -88,6 +90,17 @@ export async function createTradeDocumentForQuote(
   const key = createHash('sha256')
     .update(JSON.stringify([quote.id, data]))
     .digest('hex');
+  return { quote, data, key };
+}
+
+export async function createTradeDocumentForQuote(
+  repository: Repository,
+  principal: Parameters<Repository['getCompany']>[0],
+  companyId: string,
+  quoteId: string,
+  rawBody: unknown,
+) {
+  const { quote, data, key } = await prepareTradeDocumentData(repository, principal, companyId, quoteId, rawBody);
   const quoteInput = quote['input'] as { simulation?: unknown } | undefined;
   return repository.atomic(principal, 'document:' + key, async () => {
     const document = await repository.createTradeDocument(principal, companyId, {
