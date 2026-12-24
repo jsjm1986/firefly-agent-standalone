@@ -1,6 +1,19 @@
 import { useState, useEffect, useMemo, useRef, useCallback, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Cpu, Radar, Users, MessagesSquare, FileSpreadsheet, Building2, SlidersHorizontal, Menu, X, Share2, LogOut } from 'lucide-react';
+import {
+  Cpu,
+  Radar,
+  Users,
+  MessagesSquare,
+  FileSpreadsheet,
+  Building2,
+  SlidersHorizontal,
+  Menu,
+  X,
+  Share2,
+  LogOut,
+  BookOpen,
+} from 'lucide-react';
 import type { AutopilotDashboard } from '@firefly/shared';
 import { AUTONOMY_LEVEL_ZH, resolveAutonomyLevel } from '@firefly/shared';
 import { apiRequest } from '../api/client';
@@ -10,8 +23,9 @@ import { Context, candidates, buyerCount, type Snapshot, type Buyer } from './st
 import { activeTab, channelOf } from './channels';
 import { Studio } from './Studio';
 import { HealthBanner } from './HealthBanner';
-// FE-02 导航定版：一级 7 项固定——社媒运营升一级（BE-08 发布链已落地），
+// FE-02 导航定版：一级固定项——社媒运营升一级（BE-08 发布链已落地），
 // 托管与通道配置降二级，经顶部常驻托管状态标识到达（不出现在一级导航）。
+// /guide 使用说明为纯静态手册页，殿后第八项。
 const pages = [
   ['/', Cpu, 'AI 外贸大脑', '自然语言指挥中枢 · 统一编排找客、多维画像分析、全渠道话术与审批'],
   ['/discovery', Radar, '精准获客', '按目标市场、HS 编码品类、买方角色、高意向与规模信号及联系方式精准筛选海外买方'],
@@ -20,6 +34,7 @@ const pages = [
   ['/content', Share2, '社媒运营', 'Facebook / LinkedIn 主页内容拟稿 · 审核 · 排期发布 · 曝光互动与评论回流'],
   ['/trade', FileSpreadsheet, '报价与外贸单证', '在线智能制作报价单、形式发票 (PI)、商业发票 (CI)、装箱单与外贸合同 · 订单履约跟踪'],
   ['/knowledge', Building2, '企业画像', '企业核心资质与 HS 编码归类 · 交付能力与贸易红线 · 出海六力诊断与产品库'],
+  ['/guide', BookOpen, '使用说明', '大白话操作手册 · 开张准备 · 做一单生意的全过程 · 常见问题'],
 ] as const;
 // 二级页元信息（不进一级导航，但页头标题/副题仍需正确解析）。
 const hiddenPages: Record<string, readonly [typeof SlidersHorizontal, string, string]> = {
@@ -169,6 +184,7 @@ export function Workbench({ children, onLogout }: { children: ReactNode; onLogou
           [1, 3, '获客与客户池'],
           [3, 5, '沟通与社媒'],
           [5, 7, '单证 · 履约 · 企业资产'],
+          [7, 8, '帮助'],
         ].map(([a, b, title]) => (
           <div key={a}>
             {title && <div className="px-3 mb-1 text-[11px] font-semibold text-slate-400">{title}</div>}

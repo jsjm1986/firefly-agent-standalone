@@ -70,6 +70,7 @@ const ContentPage = lazyWithRecovery(() => import('./pages/ContentPage').then((m
 const TradeAssessmentPage = lazyWithRecovery(() =>
   import('./pages/TradeAssessmentPage').then((module) => ({ default: module.TradeAssessmentPage })),
 );
+const GuidePage = lazyWithRecovery(() => import('./pages/GuidePage'));
 
 class RouteErrorBoundary extends Component<{ resetKey: string; children: ReactNode }, { error: Error | null }> {
   state: { error: Error | null } = { error: null };
@@ -197,6 +198,7 @@ export default function App({ onLogout }: { onLogout: () => void }) {
                     <Route path="portfolio" element={<PortfolioPage />} />
                     <Route path="content" element={<ContentPage />} />
                     <Route path="assessment" element={<TradeAssessmentPage />} />
+                    <Route path="guide" element={<GuidePage />} />
                     <Route path="settings" element={<SettingsPage />} />
                     {/* /quotation 已并入 /trade 频道：构建器与版本详情统一在单证频道内打开。 */}
                     <Route path="quotation" element={<QuotationRedirect />} />
