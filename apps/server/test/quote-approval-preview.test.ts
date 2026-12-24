@@ -150,4 +150,97 @@ describe('quote_create_or_update 审批前价格预演（盲批根治）', () =>
     const prepared = await quote.prepareApproval!(ctx, quoteInput(customerId));
     expect(prepared?.args).toMatchObject({ companyId: company.id, customerId, marginPct: 18 });
   });
+
+  it('能力缺口警示：规格引用无核准事实的公差/粗糙度时预演卡亮黄牌', async () => {
+    const { ctx, customerId, repo, company } = await setupFixture();
+    // 建立画像版本但无任何已核准能力事实
+    const tools = createServerTools();
+    const quote = tools.find((t) => t.name === 'quote_create_or_update')!;
+    const input = {
+      ...quoteInput(customerId),
+      goods: [{ description: '精密轴（轴承位公差 ±0.02mm，Ra1.6）', quantity: 2000, unit: 'pcs', unitCost: 8.5 }],
+    };
+    const prepared = await quote.prepareApproval!(ctx, input);
+    const summary = prepared?.userSummary ?? '';
+    expect(summary).toContain('⚠️ 能力缺口');
+    expect(summary).toContain('±0.02mm');
+    expect(summary).toContain('Ra1.6');
+    expect(repo).toBeDefined();
+    expect(company).toBeDefined();
+  });
+
+  it('已核准能力事实覆盖的规格不亮黄牌', async () => {
+    const { ctx, customerId, repo, company } = await setupFixture();
+    // 写入含 ±0.02mm 能力的已核准事实
+    const created = await repo.createProfile(principal, {
+      companyId: company.id,
+      modelProvider: 'fake',
+      modelName: 'fake',
+      modelMode: 'simulated',
+      profile: {},
+      claims: [
+        {
+          category: 'capability',
+          claimText: '精密轴加工精度可达 ±0.02mm 公差，轴承位粗糙度 Ra1.6。',
+          confidence: 0.9,
+          sensitive: false,
+        },
+      ],
+    });
+    for (const claim of created.claims) await repo.decideClaim(principal, claim.id, 'APPROVED');
+    const tools = createServerTools();
+    const quote = tools.find((t) => t.name === 'quote_create_or_update')!;
+    const input = {
+      ...quoteInput(customerId),
+      goods: [{ description: '精密轴（轴承位公差 ±0.02mm，Ra1.6）', quantity: 2000, unit: 'pcs', unitCost: 8.5 }],
+    };
+    const prepared = await quote.prepareApproval!(ctx, input);
+    const summary = prepared?.userSummary ?? '';
+    expect(summary).not.toContain('⚠️ 能力缺口');
+  });
+});
+
+describe('trade_order_register 收款期限锚定警示（G1）', () => {
+  async function quoteFixture() {
+    const base = await setupFixture();
+    const tools = createServerTools();
+    const quote = tools.find((t) => t.name === 'quote_create_or_update')!;
+    const qRes = await quote.execute!(base.ctx as never, quoteInput(base.customerId) as never);
+    const version = (qRes.output as { version: { id: string } }).version;
+    return { ...base, tools, version };
+  }
+
+  it('未锚定收款期限的订单如实亮出警示', async () => {
+    const { ctx, tools, version } = await quoteFixture();
+    const register = tools.find((t) => t.name === 'trade_order_register')!;
+    const res = await register.execute!(
+      ctx as never,
+      {
+        quoteId: version.id,
+        orderRef: 'PO-ANCHOR-001',
+        confirmation: '客户邮件确认订单',
+        shipDueAt: '2027-01-23',
+        paymentDueAt: null,
+        repurchaseAt: null,
+      } as never,
+    );
+    expect(res.summary).toContain('收款期限未锚定');
+  });
+
+  it('已锚定收款期限的订单不带警示', async () => {
+    const { ctx, tools, version } = await quoteFixture();
+    const register = tools.find((t) => t.name === 'trade_order_register')!;
+    const res = await register.execute!(
+      ctx as never,
+      {
+        quoteId: version.id,
+        orderRef: 'PO-ANCHOR-002',
+        confirmation: '客户邮件确认订单',
+        shipDueAt: '2027-01-23',
+        paymentDueAt: '2026-12-25',
+        repurchaseAt: null,
+      } as never,
+    );
+    expect(res.summary).not.toContain('收款期限未锚定');
+  });
 });

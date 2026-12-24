@@ -149,6 +149,7 @@ import { getGlobalMarketPortfolio, listPortfolioCountryStats, updateGlobalMarket
 import { companyOption, companySelectionSchema as companyInput, resolveCompanyScope } from './company-scope.js';
 import { createRepositoryQuotationService, createWorkspaceQuote } from '../routes/quotations.js';
 import { companyBankSchema, renderBankText, saveCompanyBank } from '../lib/company-bank.js';
+import { findUnbackedCapabilities } from '../lib/capability-gap.js';
 import { emailPreviewSchema, type sendReviewedCompanyEmail } from '../routes/email-connections.js';
 import { createTradeOrder, listTradeOrders, tradeOrderInput, tradeOrderUpdate, updateTradeOrder } from '../routes/trade-orders.js';
 import { evaluateFullAutoReadiness } from '../workflows/autonomy-readiness.js';
@@ -3024,11 +3025,15 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
     ),
     companyWriteTool(
       'trade_order_register',
-      '根据正式不可变报价与用户确认的客户订单或合同依据登记成交。',
+      '根据正式不可变报价与用户确认的客户订单或合同依据登记成交。必须按付款条件锚定收款期限 paymentDueAt：含定金/预付条款时定金到账是排产前提，收款期限应为订单确认当日；尾款发货前付清类条款同样以先到期限为准——不锚定期限的订单不会进入收款待办跟踪，等同于放弃收款纪律。',
       companyInput.merge(tradeOrderInput),
       async ({ companyId, companyName, ...input }, ctx) => {
         const order = await createTradeOrder(ctx.repository, ctx.principal, await companyIdOf(ctx, { companyId, companyName }), input);
-        return { output: order, summary: `已登记订单 ${order.orderRef}`, ui: [tradeOrderStatusBlock([order])!] };
+        // 收款期限缺失不得静默：待办聚合不跟踪无锚订单，收款纪律即失效——如实上浮提示补锚
+        const anchorWarning = order.paymentDueAt
+          ? ''
+          : '；⚠️ 收款期限未锚定（paymentDueAt 空），本单不进入收款待办跟踪，请按付款条件用 trade_order_update 补锚';
+        return { output: order, summary: `已登记订单 ${order.orderRef}${anchorWarning}`, ui: [tradeOrderStatusBlock([order])!] };
       },
     ),
     companyWriteTool(
@@ -3673,7 +3678,34 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
           ]
             .filter(Boolean)
             .join(' · ');
-          userSummary = [`正式报价试算（服务端确定性引擎预演，批准后将按此精确生成不可变版本）：`, ...rows, totalLine, termsLine, base]
+          // 能力缺口警示：报价规格引用的公差/粗糙度/形位参数若无已核准能力事实支撑，黄牌上浮——
+          // 承诺级规格不能仅靠审批人自觉比对，缺口必须可见（显微镜实证：同心度/Ra 无核准事实即入报价）
+          let capabilityWarning = '';
+          try {
+            const profile = await ctx.repository.getLatestProfile(ctx.principal, companyId);
+            const scanText = [...(body.goods ?? []).map((g: { description: string }) => g.description), body.notes ?? ''].join('\n');
+            if (scanText.trim()) {
+              // 无画像=零核准事实——缺口更须亮牌而非跳过（实证案例正是能力事实全无核准记录）
+              const approved = profile
+                ? (await ctx.repository.listClaims(ctx.principal, profile.id))
+                    .filter((claim) => claim.status === 'APPROVED')
+                    .map((claim) => claim.claimText)
+                : [];
+              const gaps = findUnbackedCapabilities(scanText, approved);
+              if (gaps.length)
+                capabilityWarning = `⚠️ 能力缺口：规格引用 ${gaps.map((g) => g.label).join('、')}，但画像中无已核准的对应能力事实——请确认具备该能力再放行承诺`;
+            }
+          } catch {
+            // 能力扫描失败不阻断报价主链
+          }
+          userSummary = [
+            `正式报价试算（服务端确定性引擎预演，批准后将按此精确生成不可变版本）：`,
+            ...rows,
+            totalLine,
+            termsLine,
+            capabilityWarning,
+            base,
+          ]
             .filter(Boolean)
             .join('\n');
         } catch (error) {

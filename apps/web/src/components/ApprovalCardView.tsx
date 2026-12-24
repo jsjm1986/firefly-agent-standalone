@@ -42,6 +42,8 @@ const HIDDEN_ARG_KEYS = new Set([
   'runId',
   'frontierKey',
   'prospectId',
+  'profileVersionId',
+  'orderId',
 ]);
 
 const ARG_KEY_ZH: Record<string, string> = {
@@ -93,6 +95,34 @@ const ARG_KEY_ZH: Record<string, string> = {
   validUntil: '有效期至',
   attachPdf: '附带 PDF 单证',
   documentType: '附带单证',
+  goods: '货物明细',
+  packingIncluded: '含出口包装',
+  margin: '毛利',
+  payment: '付款条件',
+  notes: '备注',
+  validDays: '有效天数',
+  originCharges: '起运港费用',
+  insuranceRate: '保险费率 (%)',
+  insurancePremium: '保费',
+  destinationPort: '目的港/地',
+  serviceScope: '服务范围',
+  confirmation: '订单确认依据',
+  shipDueAt: '出运期限',
+  paymentDueAt: '收款期限',
+  repurchaseAt: '复购提醒',
+  reason: '理由',
+  decisions: '批量决议',
+  externalReference: '外部单号',
+  executionNote: '执行备注',
+  body: '正文内容',
+  localizedText: '外语正文',
+  chineseText: '中文原文',
+  regenerate: '重新生成',
+  customerName: '客户',
+  payload: '完整载荷',
+  description: '产品描述',
+  quantityUnit: '数量单位',
+  source: '依据来源',
 };
 
 const VALUE_ZH: Record<string, string> = {
@@ -135,13 +165,31 @@ function formatReadableArgs(args: unknown): Array<{ label: string; value: string
     } else if (typeof val === 'number') {
       formatted = String(val);
     } else if (Array.isArray(val)) {
-      formatted = val
-        .slice(0, 6)
-        .map((item) =>
-          typeof item === 'string' || typeof item === 'number' ? String(VALUE_ZH[String(item)] ?? item) : JSON.stringify(item),
-        )
-        .join('、')
-        .concat(val.length > 6 ? ` 等 ${val.length} 项` : '');
+      // 货物明细类对象数组按行业务可读化（描述×数量+单位成本）——不再 JSON 裸串
+      const isGoodsRows = val.every(
+        (item) =>
+          item && typeof item === 'object' && !Array.isArray(item) && typeof (item as Record<string, unknown>)['description'] === 'string',
+      );
+      if (isGoodsRows) {
+        formatted = (val as Array<Record<string, unknown>>)
+          .slice(0, 6)
+          .map((item) => {
+            const qty = item['quantity'] !== undefined ? ` ×${item['quantity']}` : '';
+            const unit = typeof item['unit'] === 'string' ? String(item['unit']) : '';
+            const cost = item['unitCost'] !== undefined ? `（成本 ${item['unitCost']}）` : '';
+            return `${item['description']}${qty}${unit}${cost}`;
+          })
+          .join('；')
+          .concat(val.length > 6 ? ` 等 ${val.length} 行` : '');
+      } else {
+        formatted = val
+          .slice(0, 6)
+          .map((item) =>
+            typeof item === 'string' || typeof item === 'number' ? String(VALUE_ZH[String(item)] ?? item) : JSON.stringify(item),
+          )
+          .join('、')
+          .concat(val.length > 6 ? ` 等 ${val.length} 项` : '');
+      }
     } else {
       const json = JSON.stringify(val);
       formatted = json.length > 160 ? `${json.slice(0, 160)}…` : json;
