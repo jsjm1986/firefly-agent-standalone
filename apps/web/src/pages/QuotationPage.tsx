@@ -103,6 +103,7 @@ function BuilderView({
   const [edited, setEdited] = useState(false);
 
   const calcForRef = useRef<QuoteInput | null>(null);
+  const calcPanelRef = useRef<HTMLDivElement | null>(null);
   const calcSeqRef = useRef(0);
   const idempotencyKeyRef = useRef<string>(crypto.randomUUID());
   const initKeyRef = useRef('');
@@ -389,6 +390,10 @@ function BuilderView({
         calcForRef.current = quote;
       }
       setSaveError(cause instanceof Error ? cause.message : '保存失败，请稍后重试');
+      // 保存被拦时问题清单已注入试算面板——用户在长表单里看不到等于没有,自动把它带进视口。
+      if (cause instanceof ApiError && Array.isArray(cause.details)) {
+        window.setTimeout(() => calcPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
+      }
     } finally {
       setSaving(false);
     }
@@ -543,17 +548,19 @@ function BuilderView({
             seller={workspace.companyName}
             buyer={customers.find((c) => c.id === quote.customerId)?.legalName ?? ''}
           />
-          <CalculatePanel
-            calculation={calculation}
-            calculating={calculating}
-            calcError={calcError}
-            dirty={calcDirty}
-            canWrite={canWrite}
-            saving={saving}
-            saveError={saveError}
-            onCalculate={() => void runCalculate(quote)}
-            onSave={() => void save()}
-          />
+          <div ref={calcPanelRef}>
+            <CalculatePanel
+              calculation={calculation}
+              calculating={calculating}
+              calcError={calcError}
+              dirty={calcDirty}
+              canWrite={canWrite}
+              saving={saving}
+              saveError={saveError}
+              onCalculate={() => void runCalculate(quote)}
+              onSave={() => void save()}
+            />
+          </div>
         </div>
       </div>
 

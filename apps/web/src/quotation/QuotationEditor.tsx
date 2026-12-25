@@ -313,7 +313,11 @@ export function QuotationEditor({
                     onChange={(next) => updateGoods(index, 'currency', next)}
                   />
                 </Field>
-                <Field label="成本依据" required>
+                <Field
+                  label="成本依据"
+                  required
+                  hint="写清成本出处（采购单、核价记录等）——这是防亏本的底线：有依据的报价将来亏了他查得到源头，没依据的低价系统宁可不发。"
+                >
                   <Input
                     value={row.source}
                     placeholder="采购单 / 核价记录等"
