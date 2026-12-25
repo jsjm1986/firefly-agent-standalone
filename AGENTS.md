@@ -14,6 +14,8 @@ npm test               # vitest 串行全量；PostgreSQL 集成测试共享持�
 npm run format:check   # 排版一致性
 ```
 
+全量测试如遇失败，必须先 `npm test 2>&1 | tee /tmp/test-full.log` 保全量输出再排查——曾有一例偶发失败（2026-12-25，未复现/未定位）因只存 tail 而丢失证据。时序敏感测试集中在 source-intake/threads/automation-journey，flaky 优先查它们。
+
 前端注册表冒烟测试已并入 `npm test`；也可单独运行：
 
 ```sh
