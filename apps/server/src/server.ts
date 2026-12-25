@@ -19,6 +19,7 @@ import helmet from '@fastify/helmet';
 import jwt from '@fastify/jwt';
 import multipart from '@fastify/multipart';
 import rateLimit from '@fastify/rate-limit';
+import fastifyCompress from '@fastify/compress';
 import fastifyStatic from '@fastify/static';
 import { Pool } from 'pg';
 import { ZodError } from 'zod';
@@ -1103,6 +1104,9 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
   // 速率限制（安全终审 Wave 1）：global:false——逐路由配置，SSE 长连接与常规浏览不受影响。
   // 限流面：登录/注册/邀请接受（爆破与批量注册）+ 对话消息（AI 成本放大）。
   await app.register(rateLimit, { global: false });
+  // gzip/br 全局压缩：570KB 入口与 1.1MB antd chunk 裸传的首屏代价在工厂办公弱网被放大数倍。
+  // SSE 走 reply.raw 直写不经过 onSend 钩子，结构上不受压缩影响。
+  await app.register(fastifyCompress, { encodings: ['br', 'gzip'] });
 
   app.get('/health', async () => ({ ok: true, service: 'firefly-server' }));
   // 详细健康视图属部署侦察信息（供应商拓扑/降级状态/上下文调参）——
@@ -1282,6 +1286,11 @@ export async function buildServer(options: BuildServerOptions): Promise<BuiltSer
       setHeaders: (reply, filePath) => {
         if (filePath.endsWith('index.html')) {
           reply.header('Cache-Control', 'no-cache');
+          return;
+        }
+        // vite 产物文件名带内容哈希，内容变则文件名变——可安全长缓存，回头客免重验证往返。
+        if (/[/\\]assets[/\\]/.test(filePath)) {
+          reply.header('Cache-Control', 'public, max-age=31536000, immutable');
         }
       },
     });
