@@ -5,7 +5,7 @@
  * 3. UnifiedMailTab — 通用企业邮箱 SMTP/IMAP（阿里/腾讯/网易/Gmail/Outlook）+ Zoho 企业邮箱；
  * 4. NotificationsAndDataTab — 企业微信/飞书/钉钉/ntfy/邮件推送 + 真实可用数据源。
  */
-import { App } from 'antd';
+import { App, Modal } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
@@ -29,7 +29,7 @@ import { AssessmentLinkageNote } from '../components/AssessmentLinkageNote';
 /* ---------- 1. 托管策略与自治边界 ---------- */
 
 export function AutopilotPolicyTab({ companyId, isAdmin }: { companyId: string; isAdmin: boolean }) {
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
   const [policy, setPolicy] = useState<AutopilotPolicy | null>(null);
   const [readiness, setReadiness] = useState<FullAutoReadiness | null>(null);
   const [loadError, setLoadError] = useState('');
@@ -67,15 +67,8 @@ export function AutopilotPolicyTab({ companyId, isAdmin }: { companyId: string; 
     setPolicy({ ...policy, autonomyLevel: nextLevel });
   };
 
-  const save = async (event: React.FormEvent) => {
-    event.preventDefault();
+  const performSave = async (authorizeFullAuto: boolean) => {
     if (!policy || busy) return;
-    if (policy.enabled && resolveAutonomyLevel(policy) === 'L3_FULL_AUTO' && readiness && !readiness.eligibleForFullAuto) {
-      message.warning(readiness.headline);
-      return;
-    }
-    const authorizeFullAuto = resolveAutonomyLevel(policy) === 'L3_FULL_AUTO' && !policy.fullAutoAuthorizedAt;
-    if (authorizeFullAuto && !window.confirm('授权全自动后，启用巡检时常规开发信与跟进可免批发送。确认授权？')) return;
     setBusy(true);
     try {
       const res = await apiRequest<{ policy: AutopilotPolicy }>(`/companies/${encodeURIComponent(companyId)}/autopilot/policy`, {
@@ -93,6 +86,27 @@ export function AutopilotPolicyTab({ companyId, isAdmin }: { companyId: string; 
     } finally {
       setBusy(false);
     }
+  };
+
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!policy || busy) return;
+    if (policy.enabled && resolveAutonomyLevel(policy) === 'L3_FULL_AUTO' && readiness && !readiness.eligibleForFullAuto) {
+      message.warning(readiness.headline);
+      return;
+    }
+    const authorizeFullAuto = resolveAutonomyLevel(policy) === 'L3_FULL_AUTO' && !policy.fullAutoAuthorizedAt;
+    if (authorizeFullAuto) {
+      modal.confirm({
+        title: '授权全自动',
+        content: '授权后，启用巡检时常规开发信与跟进可不经批示自动发出（询盘/报价/VIP 红线仍拦截）。确认授权并保存？',
+        okText: '授权并保存',
+        cancelText: '再想想',
+        onOk: () => void performSave(true),
+      });
+      return;
+    }
+    void performSave(false);
   };
 
   if (loadError && !policy) {
@@ -141,17 +155,21 @@ export function AutopilotPolicyTab({ companyId, isAdmin }: { companyId: string; 
           </label>
         </div>
 
-        <div className="hs-mode-cards" role="radiogroup" aria-label="自治分级选择（L0 仅建议 / L1 草稿待审 / L2 白名单自动 / L3 全自动）">
+        <div
+          className="hs-mode-cards"
+          role="radiogroup"
+          aria-label="自治程度选择（只提建议 L0 / 我批了才发 L1 / 信任国家自动发 L2 / 全自动 L3）"
+        >
           {[
             {
               level: 'L0_ADVISORY' as AutonomyLevel,
-              title: 'L0 仅建议',
+              title: '只提建议',
               tag: '最保守',
               desc: '收信并分析已有线索，不自动入池、拟稿或补发。旧待发邮件需重新确认。',
             },
             {
               level: 'L1_DRAFT_REVIEW' as AutonomyLevel,
-              title: 'L1 草稿待审',
+              title: '我批了才发',
               tag: '默认推荐',
               desc:
                 readiness?.modeComparison.semiAutoSummary ??
@@ -159,13 +177,13 @@ export function AutopilotPolicyTab({ companyId, isAdmin }: { companyId: string; 
             },
             {
               level: 'L2_WHITELIST_AUTO' as AutonomyLevel,
-              title: 'L2 白名单自动',
+              title: '信任国家自动发',
               tag: '进阶',
-              desc: '命中下方国家白名单的常规开发信与跟进自动发出，越出白名单的动作一律转人工批示。白名单为空时等同 L1——安全的默认。',
+              desc: '命中下方信任国家名单的常规开发信与跟进自动发出，越出名单的动作一律转人工批示。名单为空时等同「我批了才发」——安全的默认。',
             },
             {
               level: 'L3_FULL_AUTO' as AutonomyLevel,
-              title: 'L3 全自动',
+              title: '全自动',
               tag: readiness?.eligibleForFullAuto ? `已就绪 ${readiness.score}%` : `待解锁 · ${readiness?.score ?? 0}%`,
               desc:
                 readiness?.modeComparison.fullAutoSummary ??
@@ -195,7 +213,7 @@ export function AutopilotPolicyTab({ companyId, isAdmin }: { companyId: string; 
 
         {currentLevel === 'L2_WHITELIST_AUTO' ? (
           <div className="hs-field">
-            <label htmlFor="hs-whitelist">L2 国家白名单（ISO 两字母码，逗号分隔——名单内常规动作自动执行）</label>
+            <label htmlFor="hs-whitelist">信任国家名单（两位国家代码，逗号分隔——名单内常规动作自动执行）</label>
             <input
               id="hs-whitelist"
               type="text"
@@ -497,7 +515,7 @@ export function AutopilotPolicyTab({ companyId, isAdmin }: { companyId: string; 
         <div className="hs-block-head">
           <div>
             <h2>发信风控与域名信誉护栏</h2>
-            <p>控制每日外发节奏、新邮箱 14 天渐进预热（5→15→30→满额）及滚动 50 封退信双层熔断（3% 预警 / 5% 停发），防止进入海外垃圾箱。</p>
+            <p>控制每日外发节奏，保护企业邮箱信誉：新邮箱前两周逐步加量、退信偏多时自动预警或暂停发信，防止进入海外垃圾箱。</p>
           </div>
         </div>
         <div className="hs-form-grid">
@@ -513,7 +531,7 @@ export function AutopilotPolicyTab({ companyId, isAdmin }: { companyId: string; 
             />
           </label>
           <label className="hs-field">
-            <span>硬退信熔断阈值（%）</span>
+            <span>退信率达到多少自动停发（%）</span>
             <input
               type="number"
               min={2}
@@ -558,7 +576,7 @@ export function AutopilotPolicyTab({ companyId, isAdmin }: { companyId: string; 
               disabled={!isAdmin || busy}
               onChange={(e) => setPolicy({ ...policy, warmupEnabled: e.target.checked })}
             />
-            <span>启用新邮箱 4 周渐进预热（第 1 周 10 封/天 → 第 2 周 25 → 第 3 周 50 → 满额）</span>
+            <span>启用新邮箱渐进预热（第 1–4 天每天最多 5 封 → 第 5–9 天 15 封 → 第 10–13 天 30 封 → 第 14 天起满额）</span>
           </label>
           <label className="hs-check-row">
             <input
@@ -587,7 +605,7 @@ export function AutopilotPolicyTab({ companyId, isAdmin }: { companyId: string; 
 
 /** 全租户急停区（BE-06）：操作员可触发急停（安全优先），解除须管理员。急停期间全部外发硬阻断。 */
 function EmergencyStopZone({ isAdmin }: { isAdmin: boolean }) {
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
   const [engaged, setEngaged] = useState<{ engagedAt: string; reason: string | null } | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -599,9 +617,11 @@ function EmergencyStopZone({ isAdmin }: { isAdmin: boolean }) {
       .finally(() => setLoaded(true));
   }, []);
 
+  const [engageOpen, setEngageOpen] = useState(false);
+  const [engageReason, setEngageReason] = useState('');
+
   const engage = async () => {
-    const reason = window.prompt('确认全租户急停？全部在途任务将取消、一切外发立即阻断。可填写原因（选填）：');
-    if (reason === null) return;
+    const reason = engageReason;
     setBusy(true);
     try {
       const res = await apiRequest<{ engaged: boolean; stop: { engagedAt: string; reason: string | null }; receipt: { note: string } }>(
@@ -612,6 +632,8 @@ function EmergencyStopZone({ isAdmin }: { isAdmin: boolean }) {
         },
       );
       setEngaged(res.stop);
+      setEngageOpen(false);
+      setEngageReason('');
       message.warning(res.receipt.note);
     } catch (err) {
       message.error(err instanceof Error ? err.message : '急停触发失败');
@@ -621,17 +643,26 @@ function EmergencyStopZone({ isAdmin }: { isAdmin: boolean }) {
   };
 
   const lift = async () => {
-    if (!window.confirm('确认解除全租户急停？巡检与外发将恢复。')) return;
     setBusy(true);
     try {
       await apiRequest('/emergency-stop', { method: 'DELETE' });
       setEngaged(null);
-      message.success('急停已解除');
+      message.success('急停已解除，巡检与外发已恢复。');
     } catch (err) {
       message.error(err instanceof Error ? err.message : '解除失败');
     } finally {
       setBusy(false);
     }
+  };
+
+  const confirmLift = () => {
+    modal.confirm({
+      title: '解除全租户急停',
+      content: '解除后巡检恢复、已暂停的外发按策略重新放行。确认解除？',
+      okText: '确认解除',
+      cancelText: '再想想',
+      onOk: () => void lift(),
+    });
   };
 
   if (!loaded) return null;
@@ -644,7 +675,7 @@ function EmergencyStopZone({ isAdmin }: { isAdmin: boolean }) {
             ——全部外发已阻断，巡检不再启动新动作。
           </span>
           {isAdmin ? (
-            <button type="button" className="rg-btn rg-btn-sm" disabled={busy} onClick={() => void lift()}>
+            <button type="button" className="rg-btn rg-btn-sm" disabled={busy} onClick={confirmLift}>
               {busy ? '处理中…' : '解除急停'}
             </button>
           ) : (
@@ -654,11 +685,38 @@ function EmergencyStopZone({ isAdmin }: { isAdmin: boolean }) {
       ) : (
         <div className="hs-estop-row">
           <span className="hs-estop-desc">全租户急停：在途任务全部取消并出具回执，一切外发（含已批草稿）立即阻断，解除须管理员。</span>
-          <button type="button" className="rg-btn rg-btn-sm hs-estop-btn" disabled={busy} onClick={() => void engage()}>
+          <button type="button" className="rg-btn rg-btn-sm hs-estop-btn" disabled={busy} onClick={() => setEngageOpen(true)}>
             {busy ? '处理中…' : '全租户急停'}
           </button>
         </div>
       )}
+      <Modal
+        open={engageOpen}
+        title="确认全租户急停"
+        okText="确认急停"
+        cancelText="取消"
+        okButtonProps={{ danger: true, loading: busy }}
+        onOk={() => void engage()}
+        onCancel={() => {
+          if (!busy) setEngageOpen(false);
+        }}
+      >
+        <p>急停生效期间：</p>
+        <ul style={{ paddingLeft: 18, margin: '4px 0 10px' }}>
+          <li>全部在途任务立即取消并出具回执</li>
+          <li>一切外发（含已批准待发的草稿）立即阻断</li>
+          <li>解除须管理员操作</li>
+        </ul>
+        <p style={{ marginBottom: 6 }}>急停原因（选填，将记录在回执中）：</p>
+        <textarea
+          aria-label="急停原因（选填）"
+          rows={2}
+          style={{ width: '100%', padding: 8, fontSize: 13, border: '1px solid var(--line)', borderRadius: 2 }}
+          placeholder="例：发现报价口径有误，先全部停下核查"
+          value={engageReason}
+          onChange={(e) => setEngageReason(e.target.value)}
+        />
+      </Modal>
     </section>
   );
 }

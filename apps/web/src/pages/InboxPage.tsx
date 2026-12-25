@@ -649,9 +649,21 @@ export function InboxPage() {
     setComposerExpanded(false);
     setComposerSeed(null);
     setQuickIntent('');
+    setResumeDraft(null);
   }, [selected?.id]);
 
   // 每次切换客户时只探测本客户的待审草稿，离开后忽略未完成的请求。
+  // 草稿续写不再强制全屏接管（12-26 实证：点开带草稿的客户即被作曲台劫持视线，
+  // 想读往来/做别的事都得先手动收起——Nielsen 用户控制权原则赤字）。
+  // 改为底部 slim 续写条：可一键续写，可忽略，不挡路。
+  const [resumeDraft, setResumeDraft] = useState<{
+    customerId: string;
+    id: string;
+    kind: 'outreach' | 'reply';
+    subject: string;
+    localizedText: string;
+    chineseText: string;
+  } | null>(null);
   useEffect(() => {
     if (!selected?.id || !canWrite) return;
     const customerId = selected.id;
@@ -670,17 +682,13 @@ export function InboxPage() {
         if (cancelled || startedEditing.current) return;
         const draft = (payload.items ?? []).find((d) => ['DRAFT', 'REVIEWED', 'COPIED'].includes(d.status) && d.localizedText?.trim());
         if (!draft) return;
-        setComposerExpanded(true);
-        setComposerSeed({
+        setResumeDraft({
           customerId,
-          nonce: Date.now(),
-          draft: {
-            id: draft.id,
-            kind: draft.kind,
-            subject: draft.subject || '',
-            localizedText: draft.localizedText,
-            chineseText: draft.chineseText,
-          },
+          id: draft.id,
+          kind: draft.kind,
+          subject: draft.subject || '',
+          localizedText: draft.localizedText,
+          chineseText: draft.chineseText,
         });
       })
       .catch(() => undefined);
@@ -954,7 +962,7 @@ export function InboxPage() {
             <div className="mc-thread-customer">
               <div className="mc-thread-customer-title">
                 <h2>{customerDisplayName(selected)}</h2>
-                {selectedIsExercise ? <span className="mc-demo-mark">演练示例</span> : null}
+                {selectedIsExercise ? <span className="mc-demo-mark">演示示例</span> : null}
                 {selectedPrimaryEmail ? (
                   <span className="mc-head-email" title={selectedPrimaryEmail}>
                     {selectedPrimaryEmail}
@@ -1044,19 +1052,84 @@ export function InboxPage() {
               <div className="mc-reconcile-card is-blocked">
                 <span>{blocked}</span>
                 {selected.status === 'VERIFYING' && canWrite ? (
-                  <button
-                    type="button"
-                    className="rg-btn rg-btn-sm"
-                    onClick={() => {
-                      // 三件套缺一不可：栏收起要先展开、移动端切单栏、桌面端须闪烁引导——
-                      // 只切 mobilePane 在桌面端零可见变化（核验台本就在屏），用户即报「点击没有反应」。
-                      setRailVisible(true);
-                      setMobilePane('ops');
-                      setVerifyFocusNonce((n) => n + 1);
-                    }}
-                  >
-                    查看核验
-                  </button>
+                  <div className="mc-gate-steps" aria-label="解锁写信的步骤">
+                    <p className="mc-gate-steps-mnemonic">先验人、再磨刀、后写信——按顺序解锁，完成后写信区自动开放。</p>
+                    <ol className="mc-gate-steps-list">
+                      <li className="is-pending">
+                        <span className="mc-gate-no" aria-hidden="true">
+                          1
+                        </span>
+                        <span className="mc-gate-label">核对企业和联系渠道</span>
+                        <span className="mc-gate-state">待办</span>
+                        <button
+                          type="button"
+                          className="rg-btn rg-btn-sm"
+                          onClick={() => {
+                            // 三件套缺一不可：栏收起要先展开、移动端切单栏、桌面端须闪烁引导——
+                            // 只切 mobilePane 在桌面端零可见变化（核验台本就在屏），用户即报「点击没有反应」。
+                            setRailVisible(true);
+                            setMobilePane('ops');
+                            setVerifyFocusNonce((n) => n + 1);
+                          }}
+                        >
+                          去核验
+                        </button>
+                      </li>
+                      {(() => {
+                        const emailConfirmed = selectedEmailChannels.some((c) =>
+                          ['VERIFIED', 'OPERATOR_CONFIRMED'].includes(c.verificationStatus),
+                        );
+                        return (
+                          <li className={emailConfirmed ? 'is-done' : 'is-pending'}>
+                            <span className="mc-gate-no" aria-hidden="true">
+                              2
+                            </span>
+                            <span className="mc-gate-label">确认一个联系邮箱</span>
+                            <span className="mc-gate-state">{emailConfirmed ? '已完成' : '待办'}</span>
+                            {emailConfirmed ? (
+                              <span className="mc-gate-tick" aria-hidden="true">
+                                ✓
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                className="rg-btn rg-btn-sm"
+                                onClick={() => {
+                                  setRailVisible(true);
+                                  setMobilePane('ops');
+                                  setVerifyFocusNonce((n) => n + 1);
+                                }}
+                              >
+                                去确认
+                              </button>
+                            )}
+                          </li>
+                        );
+                      })()}
+                      {(() => {
+                        const mailboxBound = Boolean(mailStatus?.mailbox?.connected);
+                        return (
+                          <li className={mailboxBound ? 'is-done' : 'is-optional'}>
+                            <span className="mc-gate-no" aria-hidden="true">
+                              3
+                            </span>
+                            <span className="mc-gate-label">绑定企业邮箱</span>
+                            <span className="mc-gate-state">{mailboxBound ? '已完成' : '可跳过'}</span>
+                            {mailboxBound ? (
+                              <span className="mc-gate-tick" aria-hidden="true">
+                                ✓
+                              </span>
+                            ) : (
+                              <Link className="rg-btn rg-btn-sm" to={scopedSettingsUrl}>
+                                去绑定
+                              </Link>
+                            )}
+                          </li>
+                        );
+                      })()}
+                    </ol>
+                    <p className="mc-gate-steps-note">邮箱未绑也能先用「复制全文」到自己邮箱发；绑定后即可一键直发。</p>
+                  </div>
                 ) : null}
               </div>
             ) : null}
@@ -1220,6 +1293,34 @@ export function InboxPage() {
                   />
                 </div>
               </div>
+              {!composerExpanded && resumeDraft && resumeDraft.customerId === selected.id ? (
+                <div className="mc-resume-strip" role="status">
+                  <span className="mc-resume-text">有一份未完成的草稿{resumeDraft.subject ? `：${resumeDraft.subject}` : ''}</span>
+                  <button
+                    type="button"
+                    className="rg-btn rg-btn-sm rg-btn-primary"
+                    onClick={() => {
+                      setComposerSeed({
+                        customerId: selected.id,
+                        nonce: Date.now(),
+                        draft: {
+                          id: resumeDraft.id,
+                          kind: resumeDraft.kind,
+                          subject: resumeDraft.subject,
+                          localizedText: resumeDraft.localizedText,
+                          chineseText: resumeDraft.chineseText,
+                        },
+                      });
+                      setComposerExpanded(true);
+                    }}
+                  >
+                    继续编辑
+                  </button>
+                  <button type="button" className="mc-resume-dismiss" aria-label="忽略此草稿提示" onClick={() => setResumeDraft(null)}>
+                    ×
+                  </button>
+                </div>
+              ) : null}
               {!composerExpanded && (
                 <div className="mc-quick-reply">
                   <Input
@@ -1238,7 +1339,9 @@ export function InboxPage() {
                       }
                     }}
                     placeholder={
-                      blocked ? '当前客户受限，暂不可写信' : `直接输入中文给 ${customerDisplayName(selected)} 回信，按 ⌘+Enter 一键转外语…`
+                      blocked
+                        ? '当前客户受限，暂不可写信'
+                        : `直接输入中文给 ${customerDisplayName(selected)} 回信，按 Ctrl+Enter（Mac 按 ⌘+Enter）一键转外语…`
                     }
                   />
                   <div className="mc-quick-actions">

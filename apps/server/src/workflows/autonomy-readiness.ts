@@ -352,7 +352,7 @@ export async function evaluateFullAutoReadiness(repo: Repository, principal: Pri
     eligibleForFullAuto && priceCatalogReady && conflicts.length === 0 ? 'L3_FULL_AUTO' : 'L1_DRAFT_REVIEW';
 
   const headline = !eligibleForFullAuto
-    ? `当前建议先用「L1 草稿待审」：还差 ${missingHard.length} 项核心条件（${missingHard.map((m) => m.label).join('、')}）齐备后即可解锁 L3 全自动。`
+    ? `当前建议先用「我批了才发（L1）」：还差 ${missingHard.length} 项核心条件（${missingHard.map((m) => m.label).join('、')}）齐备后即可解锁全自动（L3）。`
     : conflicts.length > 0
       ? `核心资料已齐备，可开启「L3 全自动」；建议顺手定调下方 ${conflicts.length} 条口径提示，让自动拟稿更精准。`
       : !priceCatalogReady

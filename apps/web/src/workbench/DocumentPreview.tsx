@@ -38,7 +38,7 @@ export function DocumentPreview({
           </h2>
         </div>
         <div className="text-right text-[11.5px] num">
-          <b>草稿预览 · DRAFT</b>
+          <b>草稿预览</b>
           <div>DATE: {q.date || '—'}</div>
         </div>
       </div>

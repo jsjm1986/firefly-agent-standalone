@@ -369,7 +369,7 @@ export function VersionDetail({
           <div className="quote-head-meta">
             <span className="rg-tag">{input.term}</span>
             <span className="rg-tag rg-tag-soft">{input.currency}</span>
-            {exercise ? <span className="rg-tag quote-sim-tag">演练 · 不可外发或登记实际订单</span> : null}
+            {exercise ? <span className="rg-tag quote-sim-tag">演示 · 不可外发或登记实际订单</span> : null}
             <span>保存于 {formatFullTime(version.createdAt)}</span>
             {meta ? (
               <span>
@@ -626,7 +626,7 @@ export function VersionDetail({
                       {formatFullTime(doc.createdAt)}
                       {doc.shipmentRef && ' · ' + doc.shipmentRef}
                       {doc.shipmentTotal && ' · ' + input.currency + ' ' + doc.shipmentTotal}
-                      {exercise || doc.simulation ? ' · 演练' : ''} · {doc.id.slice(0, 8)}
+                      {exercise || doc.simulation ? ' · 演示' : ''} · {doc.id.slice(0, 8)}
                     </small>
                   </div>
                   <span className="quote-doc-actions">

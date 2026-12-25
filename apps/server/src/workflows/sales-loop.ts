@@ -78,6 +78,7 @@ export function salesUnlocks(ctx: SalesContext, customers: Customer[], now = new
       candidates: number;
       names: string[];
       candidateNames: string[];
+      firstCustomerId?: string;
     }
   >();
   for (const { entity, customer } of entities) {
@@ -104,6 +105,7 @@ export function salesUnlocks(ctx: SalesContext, customers: Customer[], now = new
     if (customer) {
       g.customers++;
       g.names.push(entity.legalName);
+      if (!g.firstCustomerId) g.firstCustomerId = entity.id;
     } else {
       g.candidates++;
       g.candidateNames.push(entity.legalName);
@@ -128,11 +130,11 @@ export function salesUnlocks(ctx: SalesContext, customers: Customer[], now = new
         ? eligibleProducts.length
           ? [
               `确认目标市场 ${g.country}：在${eligibleProducts.map((x) => '「' + x + '」').join('（或')}${eligibleProducts.length > 1 ? '）' : ''}的市场研究中确认`,
-              '/market',
+              '/market?country=' + encodeURIComponent(g.country ?? ''),
             ]
-          : [`确认目标市场 ${g.country}（${product}）`, '/market']
+          : [`确认目标市场 ${g.country}（${product}）`, '/market?country=' + encodeURIComponent(g.country ?? '')]
         : g.block === 'MARKET_RESEARCH_OUTDATED'
-          ? [`先更新「${product}」在 ${g.country} 的市场研究`, '/market']
+          ? [`先更新「${product}」在 ${g.country} 的市场研究`, '/market?country=' + encodeURIComponent(g.country ?? '')]
           : g.block === 'MARKET_BLOCKED'
             ? [`恢复已暂停或排除的国家 ${g.country}`, '/portfolio']
             : g.block === 'PROFILE_NOT_READY'
@@ -140,11 +142,20 @@ export function salesUnlocks(ctx: SalesContext, customers: Customer[], now = new
               : g.block === 'SELLER_EVIDENCE_GAP'
                 ? [`补齐 ${product} 的产品与用途依据` + suffix, '/library?tab=profile']
                 : g.block === 'CUSTOMER_VERIFYING'
-                  ? ['完成客户核验（核对身份与联系方式），核验后证据即可生效', '/crm']
+                  ? [
+                      '完成客户核验（核对身份与联系方式），核验后证据即可生效',
+                      g.firstCustomerId ? '/inbox?customerId=' + encodeURIComponent(g.firstCustomerId) : '/crm',
+                    ]
                   : g.block === 'PRODUCT_UNCLEAR'
-                    ? ['为客户指定本次开发的产品', '/crm']
+                    ? [
+                        '为客户指定本次开发的产品',
+                        g.firstCustomerId ? '/inbox?customerId=' + encodeURIComponent(g.firstCustomerId) : '/crm',
+                      ]
                     : g.block === 'OPPORTUNITY_ON_HOLD'
-                      ? ['核对客户约定后恢复暂停的商机', '/crm']
+                      ? [
+                          '核对客户约定后恢复暂停的商机',
+                          g.firstCustomerId ? '/inbox?customerId=' + encodeURIComponent(g.firstCustomerId) : '/crm',
+                        ]
                       : g.block === 'IDENTITY_CONFLICT'
                         ? ['核对买方主体与官网', '/discovery?tab=procurement']
                         : g.block === 'DEMAND_CONFLICT'

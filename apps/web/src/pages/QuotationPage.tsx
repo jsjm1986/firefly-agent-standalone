@@ -320,7 +320,7 @@ function BuilderView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [quote, edited, runCalculate]);
 
-  /* ---- 载入演练算例 ---- */
+  /* ---- 载入演示算例 ---- */
   const loadExample = async (): Promise<void> => {
     if (!quote?.customerId) return;
     setExampleBusy(true);
@@ -331,7 +331,7 @@ function BuilderView({
       );
       applyQuote(structuredClone(payload.template));
     } catch (cause) {
-      setSaveError(cause instanceof Error ? cause.message : '演练算例载入失败');
+      setSaveError(cause instanceof Error ? cause.message : '演示算例载入失败');
     } finally {
       setExampleBusy(false);
     }
@@ -427,7 +427,7 @@ function BuilderView({
           {latestVersion ? (
             <span>
               最新 V{latestVersion.revision} · {latestVersion.customer?.name || '未命名客户'}
-              {exerciseVersion(latestVersion) ? '（演练）' : ''} · {latestVersion.term} {latestVersion.currency}{' '}
+              {exerciseVersion(latestVersion) ? '（演示）' : ''} · {latestVersion.term} {latestVersion.currency}{' '}
               {latestVersion.total ?? '—'}（{formatFullTime(latestVersion.createdAt)}）
             </span>
           ) : (
@@ -455,11 +455,11 @@ function BuilderView({
       <div className="quote-builder-bar">
         <div className="quote-builder-bar-info">
           {opportunityId ? <span className="rg-tag">关联商机</span> : null}
-          {quote.simulation ? <span className="rg-tag quote-sim-tag">演练数据</span> : null}
+          {quote.simulation ? <span className="rg-tag quote-sim-tag">演示数据</span> : null}
           {selectedCustomer ? (
             <span className="quote-customer-hint">
               当前客户：{selectedCustomer.legalName}
-              {selectedCustomer.exercise ? '（演练客户）' : ''}
+              {selectedCustomer.exercise ? '（演示客户）' : ''}
             </span>
           ) : (
             <span className="quote-customer-hint quote-customer-none">请先选择报价客户，核对后再填写数量和价格</span>
@@ -500,7 +500,7 @@ function BuilderView({
           ) : null}
           {selectedCustomer?.exercise ? (
             <Button size="small" loading={exampleBusy} onClick={() => void loadExample()}>
-              载入演练算例
+              载入演示算例
             </Button>
           ) : null}
           <Button
@@ -579,7 +579,7 @@ function BuilderView({
                   <p>{item.customer?.name || '未命名客户'}</p>
                   <small>
                     {item.term} · {formatFullTime(item.createdAt)}
-                    {exerciseVersion(item) ? ' · 演练' : ''}
+                    {exerciseVersion(item) ? ' · 演示' : ''}
                   </small>
                 </div>
                 <b className="quote-version-total">
@@ -668,7 +668,7 @@ export function QuotationPage() {
     <PageShell
       page={id ? { page: 'quotation', versionId: id } : undefined}
       wide
-      title={id ? '报价、订单与单证' : orderView ? '订单履约' : catalogView ? '基础价目表' : '报价构建器'}
+      title={id ? '报价、订单与单证' : orderView ? '订单履约' : catalogView ? '基础价目表' : '报价与外贸单证'}
       subtitle={
         id
           ? '单证使用这份报价的商品和金额，支持直接导出正式 PDF。要改价，请复制并保存为新版本。'
@@ -693,7 +693,7 @@ export function QuotationPage() {
           ) : null}
           {id || orderView || catalogView ? (
             <Button size="small" onClick={() => navigate(quotationUrl(activeCompanyId))}>
-              返回报价构建器
+              返回报价与外贸单证
             </Button>
           ) : null}
         </div>

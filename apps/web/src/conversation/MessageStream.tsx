@@ -534,7 +534,7 @@ function ErrorCard({ item, onRetry }: { item: Extract<StreamItem, { kind: 'error
       <div className="stream-error-note-foot">
         <small>
           {controlledStop
-            ? '任务规模超出单轮步数预算，不是故障。可让它从关键一步继续，或把任务拆小。'
+            ? '事情比较大，一轮做不完，不是故障。可以让它从关键一步继续，或把任务拆小。'
             : onRetry
               ? '可重试这次请求，或在下方换个说法继续。'
               : '请结合后续消息确认处理进度。'}

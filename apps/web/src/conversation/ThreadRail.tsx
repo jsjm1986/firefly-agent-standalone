@@ -39,7 +39,7 @@ const PAGE_KEY_LABELS: Record<string, string> = {
   market: '全球市场',
   portfolio: '客户总表',
   inbox: '邮件中心',
-  quotation: '报价与订单',
+  quotation: '报价与外贸单证',
   library: '企业资料库',
 };
 
@@ -331,7 +331,7 @@ export function ThreadRail({
           <Link to={scoped('/inbox')} className="rail-nav-link" title="邮件中心" onClick={onCloseMobile}>
             <MailOutlined /> 邮件中心
           </Link>
-          <Link to={scoped('/quotation')} className="rail-nav-link" title="报价与订单" onClick={onCloseMobile}>
+          <Link to={scoped('/quotation')} className="rail-nav-link" title="报价与外贸单证" onClick={onCloseMobile}>
             <FileTextOutlined /> 报价与订单
           </Link>
         </nav>

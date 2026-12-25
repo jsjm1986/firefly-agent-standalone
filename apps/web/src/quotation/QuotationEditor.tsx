@@ -5,7 +5,7 @@
  *
  * 前端不做任何金额计算；术语相关显隐仅决定表单呈现，权威校验在服务端。
  */
-import { Checkbox, Input, Select } from 'antd';
+import { App, Checkbox, Input, Select } from 'antd';
 import { apiRequest } from '../api/client';
 import { useState, type ReactNode } from 'react';
 import {
@@ -82,6 +82,7 @@ export function QuotationEditor({
   /** 最近一次服务端试算的物流行（用于标注费用行归属与金额）；可为空。 */
   calculationLines?: QuoteCalcLine[];
 }) {
+  const { modal } = App.useApp();
   const termMeta = TERM_META[q.term];
   const insuranceRequired = Boolean(termMeta?.insurance);
   const service = q.term === 'SERVICE';
@@ -176,7 +177,7 @@ export function QuotationEditor({
       <section className="quote-form-section">
         <h3>1. {service ? '核对服务交付与报价日期' : '选择贸易术语与交货地点'}</h3>
         {q.simulation ? (
-          <p className="quote-sim-banner">演练数据 · 输入的成本与运费为验证算例，保存与导出均标记为演示，不构成实际报价。</p>
+          <p className="quote-sim-banner">演示数据 · 输入的成本与运费为验证算例，保存与导出均标记为演示，不构成实际报价。</p>
         ) : null}
         <div className="qf-grid">
           <Field label="报价客户" required wide hint={customerLocked ? '随关联商机确定；为其他客户报价可新建空白报价。' : undefined}>
@@ -188,7 +189,7 @@ export function QuotationEditor({
               value={q.customerId || undefined}
               options={customers.map((customer) => ({
                 value: customer.id,
-                label: `${customer.legalName}${customer.countryCode ? ` · ${customer.countryCode}` : ''}${customer.exercise ? '（演练）' : ''}`,
+                label: `${customer.legalName}${customer.countryCode ? ` · ${customer.countryCode}` : ''}${customer.exercise ? '（演示）' : ''}`,
               }))}
               onChange={(next) => update({ customerId: next })}
             />
@@ -230,13 +231,22 @@ export function QuotationEditor({
               value={q.currency}
               options={meta.currencies.map((currency) => ({ value: currency }))}
               onChange={(next) => {
-                if (
-                  next !== q.currency &&
-                  (!Object.keys(q.fx).length || window.confirm('切换报价币种需要重新核对汇率，是否清空当前汇率并切换？'))
-                ) {
+                if (next === q.currency) return;
+                const apply = () => {
                   setSnapshot(undefined);
                   update({ currency: next, fx: {} });
+                };
+                if (!Object.keys(q.fx).length) {
+                  apply();
+                  return;
                 }
+                modal.confirm({
+                  title: '切换报价币种',
+                  content: '切换后已录入的汇率将被清空，需要重新核对。确认切换？',
+                  okText: '清空并切换',
+                  cancelText: '取消',
+                  onOk: apply,
+                });
               }}
             />
           </Field>

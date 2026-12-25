@@ -6150,7 +6150,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
       approval: 'always',
       execute: async (ctx, rawInput) => {
         if (!['OWNER', 'ADMIN', 'OPERATOR'].includes(ctx.principal.role)) {
-          throw new AppError(403, 'FORBIDDEN', '仅企业负责人、管理员或运营人员可修订企业画像契约');
+          throw new AppError(403, 'FORBIDDEN', '仅企业负责人、管理员或运营人员可修订企业画像');
         }
         const { companyId: rawCid, companyName: rawName, ...patch } = rawInput as Record<string, unknown>;
         const companyId = await companyIdOf(ctx, { companyId: rawCid, companyName: rawName });

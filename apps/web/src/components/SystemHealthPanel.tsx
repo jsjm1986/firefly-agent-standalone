@@ -3,7 +3,7 @@
  * 全部异常来自服务端真实状态聚合（急停/死信/邮箱/社媒/数据源实测/网关余额），
  * 前端不做任何本地推断。
  */
-import { App, Tag } from 'antd';
+import { App, Modal, Tag } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
 import { CheckCircleOutlined, ReloadOutlined, WarningOutlined } from '@ant-design/icons';
 import { apiRequest } from '../api/client';
@@ -38,6 +38,8 @@ export function SystemHealthPanel({ companyId }: { companyId: string }) {
   const [data, setData] = useState<HealthData | null>(null);
   const [loading, setLoading] = useState(true);
   const [dismissing, setDismissing] = useState<string | null>(null);
+  const [dismissTarget, setDismissTarget] = useState<Deadletter | null>(null);
+  const [dismissNote, setDismissNote] = useState('');
 
   const reload = useCallback(async () => {
     if (!companyId) return;
@@ -79,10 +81,9 @@ export function SystemHealthPanel({ companyId }: { companyId: string }) {
     void reload();
   }, [reload]);
 
-  // 死信人工处置：备注留痕（审计要求），默认备注覆盖常见历史遗留场景。
-  const dismissDeadletter = async (dl: Deadletter) => {
-    const note = window.prompt('处置备注（必填，审计留痕）：', '历史遗留死信，数据已清理，无需行动');
-    if (!note?.trim()) return;
+  // 死信人工处置：备注留痕（审计要求）——单证式确认卡收集，默认备注覆盖常见历史遗留场景。
+  const dismissDeadletter = async (dl: Deadletter, note: string) => {
+    if (!note.trim()) return;
     setDismissing(dl.runId);
     try {
       await apiRequest(`/companies/${encodeURIComponent(companyId)}/system-health/deadletter/dismiss`, {
@@ -90,6 +91,7 @@ export function SystemHealthPanel({ companyId }: { companyId: string }) {
         body: { runId: dl.runId, note: note.trim() },
       });
       message.success('已处置并不再警示，运行记录保留可查');
+      setDismissTarget(null);
       await reload();
     } catch {
       message.error('处置失败，请重试');
@@ -152,7 +154,10 @@ export function SystemHealthPanel({ companyId }: { companyId: string }) {
                               type="button"
                               className="rg-btn rg-btn-sm"
                               disabled={dismissing === dl.runId}
-                              onClick={() => void dismissDeadletter(dl)}
+                              onClick={() => {
+                                setDismissNote('历史遗留死信，数据已清理，无需行动');
+                                setDismissTarget(dl);
+                              }}
                             >
                               {dismissing === dl.runId ? '处置中…' : '忽略此死信'}
                             </button>
@@ -168,6 +173,32 @@ export function SystemHealthPanel({ companyId }: { companyId: string }) {
           </ul>
         </>
       ) : null}
+      <Modal
+        open={Boolean(dismissTarget)}
+        title="忽略此死信"
+        okText="确认处置"
+        cancelText="取消"
+        confirmLoading={Boolean(dismissing)}
+        onCancel={() => {
+          if (!dismissing) setDismissTarget(null);
+        }}
+        onOk={() => {
+          if (!dismissNote.trim()) {
+            message.warning('处置备注必填——审计留痕需要。');
+            return;
+          }
+          if (dismissTarget) void dismissDeadletter(dismissTarget, dismissNote);
+        }}
+      >
+        <p style={{ marginTop: 0 }}>处置后不再警示，运行记录保留可查。备注将写入审计留痕（必填）：</p>
+        <textarea
+          aria-label="处置备注（必填）"
+          rows={2}
+          style={{ width: '100%', padding: 8, fontSize: 13, border: '1px solid var(--line)', borderRadius: 2 }}
+          value={dismissNote}
+          onChange={(e) => setDismissNote(e.target.value)}
+        />
+      </Modal>
     </div>
   );
 }

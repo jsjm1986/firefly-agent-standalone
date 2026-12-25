@@ -269,6 +269,9 @@ export function MarketPage() {
   const [expanded, setExpanded] = useState('');
   const [compareList, setCompareList] = useState<string[]>([]);
   const [compareOpen, setCompareOpen] = useState(false);
+  /** 指挥大脑「卡住的环节」深链（/market?country=XX）：一次性预勾选目标国并聚焦，
+   *  用户落地点确认键即可，不再需要在 25 行对比表里自己找国家。用户手动取消后不重复强加。 */
+  const deepLinkConsumedRef = useRef(false);
   const [exporting, setExporting] = useState(false);
   const generation = useRef(0);
 
@@ -392,6 +395,21 @@ export function MarketPage() {
   const scopeLabel = report ? scopeNameZh({ regions: report.scope.regions, countries: report.scope.countries }) : '';
   const profileMismatch = Boolean(report && base?.profileId && report.profileVersionId && report.profileVersionId !== base.profileId);
   const hasNumbers = rows.some((row) => row.amount !== null);
+  useEffect(() => {
+    if (deepLinkConsumedRef.current || !rows.length) return;
+    const target = params.get('country');
+    if (!target) {
+      deepLinkConsumedRef.current = true;
+      return;
+    }
+    deepLinkConsumedRef.current = true;
+    const hit = rows.find((row) => row.countryCode === target || row.countryNameZh === target);
+    if (!hit) return;
+    setCompareList((current) => (current.includes(hit.countryCode) ? current : [...current, hit.countryCode].slice(-3)));
+    setExplorerFocus((prev) => ({ ...prev, countryCode: hit.countryCode }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rows, params]);
+
   const comparedRows = compareList
     .map((code) => rows.find((row) => row.countryCode === code))
     .filter((row): row is MarketCountryRow => Boolean(row));

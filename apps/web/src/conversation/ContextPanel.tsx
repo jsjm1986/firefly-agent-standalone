@@ -367,7 +367,7 @@ export function ContextPanel({
                 <Link to={link('/market', { report: m.reportId })}>{[m.product, m.country].filter(Boolean).join(' · ')}</Link>
                 <p>
                   {[
-                    m.mode === 'simulated' ? '演练' : '',
+                    m.mode === 'simulated' ? '演示' : '',
                     sharedMarketReason ? (m.selected ? '已选定' : '') : m.reason || (m.selected ? '已选定' : '待选择'),
                     m.date.slice(0, 10),
                   ]

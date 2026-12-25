@@ -179,12 +179,12 @@ function DevelopmentBrief({ companyId, refreshKey, canWrite }: { companyId: stri
                 家暂不联系
               </>
             )}
-            {examples > 0 && (real.length ? '，另有 ' : '') + examples + ' 家演练客户'}
+            {examples > 0 && (real.length ? '，另有 ' : '') + examples + ' 家演示客户'}
           </summary>
           <div className="daily-row">
             <div>按上次沟通、计划日期和联系要求排序。营销邮件只准备草稿。</div>
             {ask(
-              '查看客户经营清单，根据已有往来、客户角色和计划日期给我本周的建议。标明已有草稿、演练客户和不宜联系的客户，不发信。',
+              '查看客户经营清单，根据已有往来、客户角色和计划日期给我本周的建议。标明已有草稿、演示客户和不宜联系的客户，不发信。',
               '整理本周清单',
             )}
           </div>
@@ -193,7 +193,7 @@ function DevelopmentBrief({ companyId, refreshKey, canWrite }: { companyId: stri
               <div>
                 <strong>
                   {a.name}
-                  {a.example && '（演练）'}
+                  {a.example && '（演示）'}
                 </strong>{' '}
                 · {a.why}
                 <p>

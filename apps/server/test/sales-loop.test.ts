@@ -36,7 +36,7 @@ describe('销售闭环解锁清单', () => {
     const traces = [vnTrace([candidate('C1'), candidate('C2')]), vnTrace([candidate('C3')], true)];
     const unlocks = salesUnlocks({ facts, targets: [], traces }, []);
     const market = unlocks.find((u) => u.block === 'MARKET_NOT_CONFIRMED');
-    expect(market).toMatchObject({ count: 3, customers: 0, candidates: 3, country: 'VN', product, link: '/market' });
+    expect(market).toMatchObject({ count: 3, customers: 0, candidates: 3, country: 'VN', product, link: '/market?country=VN' });
     expect(market?.action).toContain('确认目标市场 VN');
     expect(market?.sample).toHaveLength(3);
     expect(unlocks.find((u) => u.block === 'EVIDENCE_STALE')).toMatchObject({ count: 1, customers: 0, candidates: 1 });
@@ -51,7 +51,7 @@ describe('销售闭环解锁清单', () => {
     const outdated = salesUnlocks({ facts, targets: [], traces, eligible: [{ product, country: 'GB', reportId: 'R' }] }, []).find(
       (u) => u.block === 'MARKET_RESEARCH_OUTDATED',
     );
-    expect(outdated).toMatchObject({ count: 1, country: 'VN', product: '钢化玻璃绝缘子', link: '/market' });
+    expect(outdated).toMatchObject({ count: 1, country: 'VN', product: '钢化玻璃绝缘子', link: '/market?country=VN' });
     expect(outdated?.action).toBe('先更新「钢化玻璃绝缘子」在 VN 的市场研究');
   });
   it('客户资料缺开发依据时给出动作并推荐已核准系列', () => {

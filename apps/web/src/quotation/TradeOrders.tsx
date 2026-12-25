@@ -186,6 +186,8 @@ export function TradeOrdersPanel({
     }
   };
 
+  const [tzOpen, setTzOpen] = useState(false);
+  const [tzDraft, setTzDraft] = useState('');
   const shown = items.filter((order) => (!quoteId || quoteId === order.quoteId) && (!dueOnly || order.due.length > 0));
   return (
     <section className="quote-section" aria-label="订单履约">
@@ -193,21 +195,53 @@ export function TradeOrdersPanel({
       <Space wrap>
         业务日期 {today} · {timeZone}
         {['OWNER', 'ADMIN'].includes(role) && (
-          <Button
-            size="small"
-            onClick={() => {
-              const zone = window.prompt(
-                '企业业务时区，例如 Asia/Shanghai 或 America/New_York。调整后会影响到期提醒和复盘日期。',
-                timeZone,
-              );
-              if (zone && zone !== timeZone)
-                void apiRequest(base + '/time-zone', { method: 'PUT', body: { timeZone: zone.trim() } })
-                  .then(load)
+          <>
+            <Button
+              size="small"
+              onClick={() => {
+                setTzDraft(timeZone);
+                setTzOpen(true);
+              }}
+            >
+              设置时区
+            </Button>
+            <Modal
+              open={tzOpen}
+              title="设置企业业务时区"
+              okText="保存时区"
+              cancelText="取消"
+              onCancel={() => setTzOpen(false)}
+              onOk={() => {
+                const zone = tzDraft.trim();
+                if (!zone || zone === timeZone) {
+                  setTzOpen(false);
+                  return;
+                }
+                void apiRequest(base + '/time-zone', { method: 'PUT', body: { timeZone: zone } })
+                  .then(() => {
+                    setTzOpen(false);
+                    return load();
+                  })
                   .catch((e) => Modal.error({ title: '调整失败', content: e.message }));
-            }}
-          >
-            设置时区
-          </Button>
+              }}
+            >
+              <p style={{ marginTop: 0 }}>调整后会影响到期提醒和复盘日期。填写 IANA 时区名：</p>
+              <AutoComplete
+                style={{ width: '100%' }}
+                value={tzDraft}
+                onChange={setTzDraft}
+                options={[
+                  'Asia/Shanghai',
+                  'Asia/Singapore',
+                  'Asia/Hong_Kong',
+                  'Europe/Berlin',
+                  'America/New_York',
+                  'America/Los_Angeles',
+                ].map((v) => ({ value: v }))}
+                placeholder="例如 Asia/Shanghai 或 America/New_York"
+              />
+            </Modal>
+          </>
         )}
       </Space>
       <Space wrap>
@@ -225,7 +259,7 @@ export function TradeOrdersPanel({
           <p>暂无订单</p>
         ) : (
           <p>
-            暂无订单。订单在正式报价版本页登记——到<Link to={quotationUrl(companyId)}>智能制单</Link>
+            暂无订单。订单在正式报价版本页登记——到<Link to={quotationUrl(companyId)}>报价制单</Link>
             打开一份版本，用「登记已确认订单」录入真实订单编号与双方确认依据。
           </p>
         )

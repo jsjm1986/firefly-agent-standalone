@@ -2791,7 +2791,7 @@ async function runAutopilotCycleInner(
   }
   if (l0Suppressed > 0) {
     summary.notes.push(
-      `L0 仅建议模式：本轮巡检分析中识别出 ${l0Suppressed} 项可执行建议，已按级别约束不落草稿与审批项。如需 AI 产出草稿供批示，请将自治级别调整为 L1 草稿待审。`,
+      `只提建议（L0）模式：本轮巡检分析中识别出 ${l0Suppressed} 项可执行建议，已按级别约束不落草稿与审批项。如需 AI 产出草稿供批示，请将自治程度调整为「我批了才发（L1）」。`,
     );
   }
 

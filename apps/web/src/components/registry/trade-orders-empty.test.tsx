@@ -59,7 +59,7 @@ describe('订单履约空态', () => {
   it('独立页空态给出智能制单引导路径而非死胡同', async () => {
     const text = await render({});
     expect(text).toContain('订单在正式报价版本页登记');
-    expect(text).toContain('智能制单');
+    expect(text).toContain('报价制单');
     const link = host!.querySelector('a');
     expect(link?.getAttribute('href')).toContain('/quotation');
     expect(link?.getAttribute('href')).toContain('company=c');
@@ -68,7 +68,7 @@ describe('订单履约空态', () => {
   it('版本作用域空态保持裸事实——登记按钮就在上方', async () => {
     const text = await render({ quoteId: 'q1' });
     expect(text).toContain('暂无订单');
-    expect(text).not.toContain('智能制单');
+    expect(text).not.toContain('报价制单');
   });
 
   it('仅看到期无逾期是健康态文案', async () => {

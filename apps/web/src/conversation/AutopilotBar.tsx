@@ -65,22 +65,7 @@ export function AutopilotBar({
   const highConflicts = conflicts.filter((c) => c.severity === 'HIGH');
 
   const currentLevel = resolveAutonomyLevel(data.policy);
-  const switchMode = async (nextLevel: AutonomyLevel) => {
-    if (busy || currentLevel === nextLevel) return;
-    if (nextLevel === 'L3_FULL_AUTO' && readiness && !readiness.eligibleForFullAuto) {
-      setActiveOverlay('readiness');
-      message.warning(readiness.headline);
-      return;
-    }
-    // L3 全自动须显式授权（文档纪律：默认禁用，启用须租户管理员单独授权并留审计）。
-    let authorizeFullAuto = false;
-    if (nextLevel === 'L3_FULL_AUTO' && !data.policy.fullAutoAuthorizedAt) {
-      const confirmed = window.confirm(
-        '启用 L3 全自动须单独授权：常规开发信与跟进将不经批示自动发出（询盘/报价/VIP 红线仍拦截）。确认授权并开启？',
-      );
-      if (!confirmed) return;
-      authorizeFullAuto = true;
-    }
+  const performSwitch = async (nextLevel: AutonomyLevel, authorizeFullAuto: boolean) => {
     setBusy('mode');
     try {
       const res = await apiRequest<{
@@ -100,6 +85,38 @@ export function AutopilotBar({
     } finally {
       setBusy(null);
     }
+  };
+
+  const switchMode = (nextLevel: AutonomyLevel) => {
+    if (busy || currentLevel === nextLevel) return;
+    if (nextLevel === 'L3_FULL_AUTO' && readiness && !readiness.eligibleForFullAuto) {
+      setActiveOverlay('readiness');
+      message.warning(readiness.headline);
+      return;
+    }
+    // L3 全自动须显式授权（文档纪律：默认禁用，启用须租户管理员单独授权并留审计）——
+    // 授权后果须逐条摆清，原生 confirm 的单行文本承载不了这个分量。
+    if (nextLevel === 'L3_FULL_AUTO' && !data.policy.fullAutoAuthorizedAt) {
+      modal.confirm({
+        title: '授权并开启全自动',
+        content: (
+          <div>
+            <p>开启后：</p>
+            <ul style={{ paddingLeft: 18, margin: '4px 0 8px' }}>
+              <li>常规开发信与跟进将不经批示自动发出</li>
+              <li>高意向询盘、正式报价、VIP 客户仍由您逐笔拍板</li>
+              <li>授权会记录操作人与时间，可随时降回「我批了才发」</li>
+            </ul>
+            <p style={{ margin: 0 }}>确认授权并开启全自动？</p>
+          </div>
+        ),
+        okText: '授权并开启',
+        cancelText: '再想想',
+        onOk: () => performSwitch(nextLevel, true),
+      });
+      return;
+    }
+    void performSwitch(nextLevel, false);
   };
 
   const runOnce = async () => {
@@ -238,13 +255,13 @@ export function AutopilotBar({
             <span className={dotClass} aria-hidden="true" />
             {statusText}
           </span>
-          <div className="ap-mode-seg" role="group" aria-label="自治分级切换（L0 仅建议 / L1 草稿待审 / L2 白名单自动 / L3 全自动）">
+          <div className="ap-mode-seg" role="group" aria-label="自治程度切换（只提建议 / 我批了才发 / 信任的国家自动发 / 全自动）">
             {(
               [
-                ['L0_ADVISORY', 'L0 仅建议', 'L0：巡检照跑分析，不产出草稿与审批项，只在主对话汇报建议'],
-                ['L1_DRAFT_REVIEW', 'L1 待审', 'L1：AI 自动找客、收信、拟稿，由你在批示包一键确认发出（默认）'],
-                ['L2_WHITELIST_AUTO', 'L2 白名单', 'L2：白名单国家内的常规动作自动执行，越界一律转人工批示'],
-                ['L3_FULL_AUTO', 'L3 全自动', 'L3：资料齐备后自动发出常规开发信与跟进，询盘/报价与 VIP 仍由你拍板（须单独授权）'],
+                ['L0_ADVISORY', '只提建议', 'L0：巡检照跑分析，不产出草稿与审批项，只在主对话汇报建议'],
+                ['L1_DRAFT_REVIEW', '我批了才发', 'L1：AI 自动找客、收信、拟稿，由你在批示包一键确认发出（默认）'],
+                ['L2_WHITELIST_AUTO', '信任国家自动发', 'L2：信任国家（白名单）内的常规动作自动执行，越界一律转人工批示'],
+                ['L3_FULL_AUTO', '全自动', 'L3：资料齐备后自动发出常规开发信与跟进，询盘/报价与 VIP 仍由你拍板（须单独授权）'],
               ] as Array<[AutonomyLevel, string, string]>
             ).map(([level, label, hint]) => (
               <button
@@ -337,7 +354,7 @@ export function AutopilotBar({
             <button
               type="button"
               className="rg-btn rg-btn-sm rg-btn-primary"
-              onClick={() => onPrompt('帮我开启自动托管，采用 L1 草稿待审', true)}
+              onClick={() => onPrompt('帮我开启自动托管，我批了才发', true)}
             >
               对话开启托管
             </button>

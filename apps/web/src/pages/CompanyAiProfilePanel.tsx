@@ -250,7 +250,7 @@ export function CompanyAiProfilePanel({ companyId, canWrite }: { companyId: stri
         {showPrompt && contract.aiPromptPreview ? (
           <div className="aid-prompt-box">
             <div className="aid-prompt-head">
-              <span>所见即 AI 所读（企业画像契约喂模原文）</span>
+              <span>所见即 AI 所读（画像确认单原文，逐字提供给 AI 使用）</span>
               <button
                 type="button"
                 className="rg-btn rg-btn-sm"

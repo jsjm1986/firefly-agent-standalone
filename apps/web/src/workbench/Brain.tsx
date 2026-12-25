@@ -37,7 +37,7 @@ export function Pulse({ pilot }: { pilot?: AutopilotDashboard | null }) {
       '/crm?tab=approvals',
     ],
     [
-      '私海客户池转化',
+      '客户池转化',
       data ? data.customers.filter((c) => c.status !== 'DISQUALIFIED' && !c.isExercise).length + ' 家' : '—',
       data ? data.opportunities.filter((o) => o.status === 'ACTIVE').length + ' 笔商机跟进中' : '',
       MessageCircle,
@@ -76,7 +76,7 @@ export function LoopGaps() {
   return (
     <details className="wb-gaps panel p-3 shrink-0">
       <summary className="text-[12.5px] font-medium text-slate-900 cursor-pointer">
-        {'闭环卡点 ' + loop.unlocks.length + ' 项'}
+        {'卡住的环节 ' + loop.unlocks.length + ' 项'}
         {top ? ' · 最大：' + top.action + '（影响 ' + top.count + ' 家）' : ''}
         {sent > 0 ? ' · 近180天首联 ' + sent + ' 封，回复 ' + replied : ''}
       </summary>
@@ -205,7 +205,7 @@ export function Monitor({ pilot, controls }: { pilot: AutopilotDashboard | null;
               '/hosting',
             ],
             [
-              '外贸能力护栏',
+              '企业事实与业务边界',
               pilot?.autonomyReadiness ? '就绪 ' + pilot.autonomyReadiness.score + '%' : '待核实',
               pilot?.circuitReason || '核对企业事实、交付和报价边界',
               '/knowledge',

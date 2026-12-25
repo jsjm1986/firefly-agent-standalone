@@ -67,7 +67,7 @@ const CUSTOMER_STATUS_TONE: Record<string, string> = {
 const SOURCE_OPTIONS = [
   { value: 'OWN', label: '自有录入' },
   { value: 'DISCOVERY', label: '获客入库' },
-  { value: 'EXERCISE', label: '演练数据' },
+  { value: 'EXERCISE', label: '演示数据' },
 ];
 
 const STATUS_OPTIONS = [

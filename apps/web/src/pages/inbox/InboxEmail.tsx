@@ -1,4 +1,5 @@
 import { postUiAction } from '../../api/inbox';
+import { channelZh } from './inbox-common';
 import { App, Button, Space, Input } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
 import { apiRequest, getToken } from '../../api/client';
@@ -183,8 +184,9 @@ export type ComposerDraftPayload = {
   quoteAttachment?: { quoteVersionId: string; documentType?: 'QUOTATION' | 'PI' } | null;
 };
 
-/** 鉴权拉取附件字节转 blob 新页签打开——浏览器的 PDF 阅读器自带另存，一站解决预览与取件。 */
-async function openAttachmentInTab(url: string): Promise<void> {
+/** 鉴权拉取附件字节转 blob 新页签打开——浏览器的 PDF 阅读器自带另存，一站解决预览与取件。
+ *  失败路径由调用方吐司呈报（原声 alert 与单证室视觉语言断裂，已退役）。 */
+async function openAttachmentInTab(url: string, onError?: (text: string) => void): Promise<void> {
   try {
     const token = getToken();
     const res = await fetch(url, { headers: token ? { authorization: `Bearer ${token}` } : {} });
@@ -194,8 +196,7 @@ async function openAttachmentInTab(url: string): Promise<void> {
     window.open(href, '_blank', 'noopener');
     setTimeout(() => URL.revokeObjectURL(href), 60_000);
   } catch {
-    // 失败静默降级不可取——但此处无 message 句柄，alert 是最后的诚实路径。
-    window.alert('附件打开失败，请稍后重试或载入编辑器处理。');
+    onError?.('附件打开失败，请稍后重试或载入编辑器处理。');
   }
 }
 
@@ -325,7 +326,7 @@ export function InboxReplyDrafts({
             >
               {draft.origin === 'AUTO' ? '托管自动' : draft.origin === 'MANUAL' ? '人工修订' : 'AI 拟稿'}
             </span>
-            {draft.channelType} · {draft.subject || (draft.kind === 'outreach' ? '首次联系' : '回复草稿')} ·{' '}
+            {channelZh(draft.channelType)} · {draft.subject || (draft.kind === 'outreach' ? '首次联系' : '回复草稿')} ·{' '}
             {draft.status === 'REVIEWED'
               ? '已复核'
               : draft.status === 'SENDING'
@@ -378,6 +379,7 @@ export function InboxReplyDrafts({
                       `/api/v1/companies/${encodeURIComponent(companyId)}/quotations/${encodeURIComponent(
                         draft.quoteAttachment.quoteVersionId,
                       )}/documents/preview?type=${draft.attachmentDisplay!.quote!.documentType}`,
+                      (text) => message.error(text),
                     )
                   }
                 >
@@ -397,6 +399,7 @@ export function InboxReplyDrafts({
                     companyId &&
                     void openAttachmentInTab(
                       `/api/v1/companies/${encodeURIComponent(companyId)}/sources/${encodeURIComponent(src.id)}/original`,
+                      (text) => message.error(text),
                     )
                   }
                 >

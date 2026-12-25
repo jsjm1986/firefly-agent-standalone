@@ -228,7 +228,7 @@ export function OutreachDraftEditorBlock(props: {
   emailKind?: 'outreach' | 'reply';
 }) {
   const { send } = useUiAction();
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
   const { role } = useWorkspace();
   const canWrite = !['VIEWER', 'REVIEWER'].includes(role);
   const status = props.status ?? 'DRAFT';
@@ -367,7 +367,13 @@ export function OutreachDraftEditorBlock(props: {
               className="rg-btn rg-btn-primary"
               disabled={!!busy}
               onClick={() => {
-                if (window.confirm('确认已在站外发送此稿？登记后会写入客户会话。')) void act('mark-executed');
+                modal.confirm({
+                  title: '登记站外发送',
+                  content: '确认已在站外发送此稿？登记后会写入客户会话，作为后续跟进的依据。',
+                  okText: '确认已发送',
+                  cancelText: '取消',
+                  onOk: () => void act('mark-executed'),
+                });
               }}
             >
               我已在站外发送
@@ -387,7 +393,13 @@ export function OutreachDraftEditorBlock(props: {
                 className="rg-btn"
                 disabled={!!busy}
                 onClick={() => {
-                  if (window.confirm('确认已在站外发送此稿？登记后会写入客户会话。')) void act('mark-executed');
+                  modal.confirm({
+                    title: '登记站外发送',
+                    content: '确认已在站外发送此稿？登记后会写入客户会话，作为后续跟进的依据。',
+                    okText: '确认已发送',
+                    cancelText: '取消',
+                    onOk: () => void act('mark-executed'),
+                  });
                 }}
               >
                 我已在站外发送

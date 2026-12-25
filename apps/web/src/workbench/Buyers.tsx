@@ -17,7 +17,7 @@ import { Procurement } from './Procurement';
 import { CustomerImport } from './CustomerImport';
 
 // FE-06：筛选 chips 引用共享五段枚举（首项为全部入口），与导入词表/阶段推导同源。
-const stages = ['全部私海', ...CUSTOMER_STAGES];
+const stages = ['全部', ...CUSTOMER_STAGES];
 /** 渠道类型直链触达台对应页签——原型神韵：点渠道胶囊即达该渠道拟稿台。 */
 const studioTabFor: Record<string, string> = { EMAIL: '邮件', WHATSAPP: 'WhatsApp', LINKEDIN: 'LinkedIn', FACEBOOK: 'Facebook' };
 const channelNames: Record<string, string> = {
@@ -65,10 +65,10 @@ export function Buyers({ crm }: { crm: boolean }) {
         '/companies/' + id + '/discovery/frontier/prospects/' + encodeURIComponent(c.id) + '/enrich',
         { method: 'POST', body: { frontierKey: c.frontierKey } },
       );
-      message.success(res.message || '深抓完成');
+      message.success(res.message || '联系方式补全完成');
       refresh();
     } catch (err) {
-      message.warning('深抓失败：' + (err instanceof Error ? err.message : '网络或服务异常'));
+      message.warning('补全联系方式失败：' + (err instanceof Error ? err.message : '网络或服务异常'));
     } finally {
       setEnrichingId(null);
     }
@@ -200,8 +200,8 @@ export function Buyers({ crm }: { crm: boolean }) {
       content:
         list.map((v) => [v.legalName, v.product].filter(Boolean).join(' · ')).join('、') +
         (list.length > 1
-          ? `。入池时系统将逐家深抓官网补全联系方式（${list.length} 家约需 ${Math.ceil((list.length * 35) / 60)} 分钟），后台执行、完成时播报——你可以继续其他操作`
-          : '。入池时系统将深抓该企业官网补全联系方式，约需半分钟'),
+          ? `。入池时系统将逐家访问官网补全联系方式（${list.length} 家约需 ${Math.ceil((list.length * 35) / 60)} 分钟），后台执行、完成时播报——你可以继续其他操作`
+          : '。入池时系统将访问该企业官网补全联系方式，约需半分钟'),
       okText: '确认入池',
       cancelText: '取消',
       onOk: () => {
@@ -481,7 +481,7 @@ export function Buyers({ crm }: { crm: boolean }) {
                         </button>
                         <div className="wb-muted">
                           {country(c.countryCode)} · {c.source || c.buyerType || c.domain}
-                          {c.isExercise || c.modelMode === 'fake' || c.modelMode === 'simulated' ? ' · 演练' : ''}
+                          {c.isExercise || c.modelMode === 'fake' || c.modelMode === 'simulated' ? ' · 演示' : ''}
                         </div>
                         <div className="text-[12px] mt-1 line-clamp-2">
                           {c.sourceCount ? '合并 ' + c.sourceCount + ' 条来源 · ' : ''}
@@ -585,17 +585,20 @@ export function Buyers({ crm }: { crm: boolean }) {
                             (crm ? (
                               '待补充'
                             ) : c.enrichedAt ? (
-                              <span className="text-[12px] text-slate-400" title={'已于 ' + c.enrichedAt.slice(0, 10) + ' 完成官网深抓'}>
+                              <span
+                                className="text-[12px] text-slate-400"
+                                title={'已于 ' + c.enrichedAt.slice(0, 10) + ' 完成官网联系方式补全'}
+                              >
                                 已深查·官网未公开
                               </span>
                             ) : c.frontierKey ? (
                               <button
                                 className="ch-pill ch-pending ch-enrich-btn"
                                 disabled={enrichingId === c.id}
-                                title="一键深抓该企业官网，自动提取公开邮箱/电话/联系页"
+                                title="一键访问该企业官网，自动提取公开邮箱/电话/联系页"
                                 onClick={() => void enrichOne(c)}
                               >
-                                {enrichingId === c.id ? '深抓中…' : '补全联系方式'}
+                                {enrichingId === c.id ? '补全中…' : '补全联系方式'}
                               </button>
                             ) : (
                               '待补充'

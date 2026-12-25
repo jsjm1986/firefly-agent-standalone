@@ -616,7 +616,7 @@ export function OpsPanel({
                 </button>
               ))}
             </div>
-            <p className="mc-touch-hint">按渠道打开千人千面话术触达台——切入角度可选，AI 拟稿后人工复核发出。</p>
+            <p className="mc-touch-hint">选一个渠道给这家客户写信——可从不同切入角度拟稿，AI 拟稿后由您复核再发出。</p>
           </section>
 
           {companyId ? <PersonaQuickCard companyId={companyId} customerId={customer.id} onOpenAiTab={() => setRailTab('ai')} /> : null}

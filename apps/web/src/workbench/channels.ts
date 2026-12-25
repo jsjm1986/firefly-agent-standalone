@@ -35,7 +35,7 @@ export const channels: Channel[] = [
     key: '/crm',
     members: ['/crm', '/portfolio'],
     tabs: [
-      t('/crm', '私海客户池', '/crm', undefined, true),
+      t('/crm', '客户池', '/crm', undefined, true),
       t('/crm?tab=approvals', '触达审批', '/crm', ['tab', 'approvals']),
       t('/portfolio', '经营看板', '/portfolio'),
     ],
@@ -44,7 +44,7 @@ export const channels: Channel[] = [
     key: '/trade',
     members: ['/trade'],
     tabs: [
-      t('/trade', '智能制单', '/trade', undefined, true),
+      t('/trade', '报价制单', '/trade', undefined, true),
       t('/trade?view=orders', '订单与收款', '/trade', ['view', 'orders']),
       t('/trade?view=catalog', '基础价目表', '/trade', ['view', 'catalog']),
     ],
@@ -54,7 +54,7 @@ export const channels: Channel[] = [
     members: ['/knowledge', '/library', '/assessment'],
     tabs: [
       t('/knowledge', '全景画像', '/knowledge', undefined, true),
-      t('/library?tab=profile', '画像契约', '/library', ['tab', 'profile']),
+      t('/library?tab=profile', '画像确认', '/library', ['tab', 'profile']),
       t('/library?tab=specs', '产品说明书', '/library', ['tab', 'specs'], true),
       t('/library?tab=sources', '原始资料库', '/library', ['tab', 'sources']),
       t('/library?tab=memory', '经营记忆', '/library', ['tab', 'memory']),

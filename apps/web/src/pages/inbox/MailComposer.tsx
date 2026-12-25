@@ -397,7 +397,9 @@ export function MailComposer({
       return;
     }
     if (!saveDraftOnly && totalAttachments && mailbox?.provider === 'ZOHO') {
-      message.error('Zoho 通道目前不能携带附件，邮件未发出。请移除附件或改用 SMTP。');
+      message.error(
+        '您当前绑定的邮箱服务暂不支持带附件发送，邮件未发出。可以去掉附件直接发，或到「邮箱设置」改绑通用企业邮箱（可联系实施顾问协助）。',
+      );
       return;
     }
     setSending(true);
@@ -713,7 +715,7 @@ export function MailComposer({
                   options={orderedQuotes.map((q) => ({
                     value: q.id,
                     disabled: q.simulation,
-                    label: `报价 V${q.revision} · ${q.term} ${q.currency} ${q.computedTotal}${q.simulation ? '（演练·不可外发）' : ''}`,
+                    label: `报价 V${q.revision} · ${q.term} ${q.currency} ${q.computedTotal}${q.simulation ? '（演示·不可外发）' : ''}`,
                   }))}
                 />
                 {selectedQuoteId ? (
@@ -735,7 +737,7 @@ export function MailComposer({
                 ) : null}
               </div>
             ) : (
-              <span className="mc-attach-empty">暂无已保存正式报价单，可在「报价与订单」页生成后一键附带。</span>
+              <span className="mc-attach-empty">暂无已保存正式报价单，可到「报价与外贸单证」页生成后一键附带。</span>
             )}
           </div>
         </div>
@@ -881,7 +883,7 @@ export function MailComposer({
         <div className="mc-composer-foot-left">
           {isExercise ? (
             <span className="mc-foot-warn">
-              当前为内置演练示例客户（虚拟邮箱），支持体验 AI 写作、回译、复制全文与存草稿，不会触发真实外发。
+              当前为内置演示客户（虚拟邮箱），支持体验 AI 写作、回译、复制全文与存草稿，不会触发真实外发。
             </span>
           ) : simulation ? (
             <span className="mc-foot-hint">模拟外发，不会联系客户。需要留存请存为草稿。</span>
@@ -892,7 +894,8 @@ export function MailComposer({
             </span>
           ) : mailbox.circuitOpen ? (
             <span className="mc-foot-warn is-alert">
-              发信通道已熔断（{mailbox.circuitReason || '退信率偏高'}），请先在<Link to={scopedSettingsUrl}>邮箱设置</Link>处理。
+              发信已自动暂停：{mailbox.circuitReason || '近期退信偏多，继续发会伤害企业邮箱信誉'}。请到
+              <Link to={scopedSettingsUrl}>邮箱设置</Link>查看原因并恢复。
             </span>
           ) : (
             <span className="mc-foot-hint">经 {sender} 发出 · 发送前会二次确认收件人与附件</span>

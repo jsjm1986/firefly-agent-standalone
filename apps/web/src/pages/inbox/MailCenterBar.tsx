@@ -90,7 +90,7 @@ export function MailCenterBar({
               <span className="mc-strip-muted">{mailbox.provider === 'ZOHO' ? 'Zoho' : 'SMTP/IMAP'}</span>
               {mailbox.circuitOpen ? (
                 <span className="mc-strip-alert">
-                  <AlertOutlined /> 已熔断：{mailbox.circuitReason || '退信率偏高'}
+                  <AlertOutlined /> 已自动停发：{mailbox.circuitReason || '退信率偏高'}
                 </span>
               ) : null}
             </>

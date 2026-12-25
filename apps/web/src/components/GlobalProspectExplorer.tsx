@@ -924,7 +924,7 @@ export function GlobalProspectExplorer({
       {frontier ? (
         <div className="pe-metrics">
           <div className="pe-metric-cell">
-            <span className="pe-metric-label">切片勘探覆盖率</span>
+            <span className="pe-metric-label">已找过的方向占比</span>
             <div className="pe-metric-value-row">
               <span className="pe-metric-value pe-metric-accent">
                 {exploredSliceCount}/{totalSliceCount}
@@ -1090,9 +1090,9 @@ export function GlobalProspectExplorer({
         <div className="pe-frontier-section">
           <div className="pe-section-bar">
             <div className="pe-section-title-group">
-              <h3 className="pe-section-title">三维勘探切片地图（点击切片查看详情，再点确认按钮挖掘）</h3>
+              <h3 className="pe-section-title">找买家方向地图（点一个方向看详情，确认后开始挖掘）</h3>
               <button type="button" className="pe-dim-tab" onClick={() => setMatrixOpen((v) => !v)}>
-                {matrixOpen ? '收起切片地图' : `展开切片地图 (${frontier.slices.length})`}
+                {matrixOpen ? '收起方向地图' : `展开方向地图 (${frontier.slices.length})`}
               </button>
             </div>
             {matrixOpen ? (

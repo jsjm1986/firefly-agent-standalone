@@ -444,12 +444,12 @@ export async function registerAutopilotRoutes(app: FastifyInstance, context: Aut
     const dashboard = await getAutopilotDashboard(repo, request.user, companyId);
     const message =
       targetLevel === 'L3_FULL_AUTO'
-        ? '已切换为「L3 全自动」：常规开发信与跟进将按买家工作时段自动发出；高意向询盘、正式报价与 VIP 客户仍保留人工拍板。'
+        ? '已切换为「全自动（L3）」：常规开发信与跟进将按买家工作时段自动发出；高意向询盘、正式报价与 VIP 客户仍保留人工拍板。'
         : targetLevel === 'L2_WHITELIST_AUTO'
-          ? '已切换为「L2 白名单自动」：白名单国家内的常规动作自动执行，越界一律转人工批示。'
+          ? '已切换为「信任国家自动发（L2）」：信任国家名单内的常规动作自动执行，越界一律转人工批示。'
           : targetLevel === 'L0_ADVISORY'
-            ? '已切换为「L0 仅建议」：托管照常巡检分析但不产出草稿与审批项，只在主对话汇报建议。'
-            : '已切换为「L1 草稿待审」：AI 后台自动找买家、收信分诊并拟好草稿，汇总到今日批示包等你一键确认后发出。';
+            ? '已切换为「只提建议（L0）」：托管照常巡检分析但不产出草稿与审批项，只在主对话汇报建议。'
+            : '已切换为「我批了才发（L1）」：AI 后台自动找买家、收信分诊并拟好草稿，汇总到今日批示包等你一键确认后发出。';
     return {
       ok: true,
       policy,
