@@ -218,7 +218,7 @@ export function CompanyMemoryTab({ companyId, canWrite }: { companyId: string; c
                 className="rg-btn rg-btn-sm"
                 onClick={() => {
                   void navigator.clipboard.writeText(snapshot.promptInfo?.text ?? '');
-                  message.success('已复制 AI 经营记忆喂模原文');
+                  message.success('已复制 AI 经营记忆原文');
                 }}
               >
                 复制全文

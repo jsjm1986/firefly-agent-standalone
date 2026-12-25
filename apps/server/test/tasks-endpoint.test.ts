@@ -36,7 +36,7 @@ describe('GET /api/v1/tasks 中央任务清单', () => {
     const task = body.tasks.find((t: { runId: string }) => t.runId === runId);
     expect(task).toBeTruthy();
     expect(task.workflow).toBe('frontier_explore_round');
-    expect(task.label).toBe('公开渠道勘探');
+    expect(task.label).toBe('公开渠道买家探索');
     expect(['completed', 'failed', 'running', 'queued']).toContain(task.status);
     expect(typeof task.active).toBe('boolean');
     expect(typeof task.cancellable).toBe('boolean');

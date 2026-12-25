@@ -2882,7 +2882,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
                   sliceCount: 2,
                   companyId,
                 },
-                `已启动「${input.countryCode.toUpperCase()}」全球勘探：后台持久化执行、进度可见、可随时取消，完成后如实汇报`,
+                `已启动「${input.countryCode.toUpperCase()}」全球买家探索：后台持久化执行、进度可见、可随时取消，完成后如实汇报`,
               );
             }
           }
@@ -4599,7 +4599,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
               emptyNotice(
                 portfolioActive.length > 0 || globalPortfolio?.rolloutMode === 'GLOBAL_AUTO' ? '全球目标市场已配置' : '暂无目标市场',
                 portfolioActive.length > 0 || globalPortfolio?.rolloutMode === 'GLOBAL_AUTO'
-                  ? `全球目标市场组合已生效${portfolioActive.length ? `（当前主攻：${portfolioActive.map((e) => e.countryNameZh).join('、')}）` : '（全球自动滚动拓展）'}，可直接启动 AI 非重复勘探找买家。`
+                  ? `全球目标市场组合已生效${portfolioActive.length ? `（当前主攻：${portfolioActive.map((e) => e.countryNameZh).join('、')}）` : '（全球自动滚动拓展）'}，可直接启动 AI 探索找买家（自动避开已查过的方向）。`
                   : reference
                     ? '指定研究版本下还没有圈定目标市场。'
                     : '可在「全球市场」页自由选国，或在对话中直接告诉我你想开发的国家。',
@@ -6738,10 +6738,10 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
                 badge: diffLabel[m.entryDifficulty] ?? m.entryDifficulty,
                 recommended: idx === 0,
                 summary: m.whyThisMarket,
-                actionLabel: `立即勘探${m.countryNameZh}买方`,
+                actionLabel: `立即探索${m.countryNameZh}买方`,
                 payload: {
                   choiceKey: `explore_${m.countryCode}`,
-                  choiceLabel: `优先按 ${m.countryNameZh}（${m.countryCode}）启动 AI 潜在需求客户勘探（产品：${rec.productName}）`,
+                  choiceLabel: `优先按 ${m.countryNameZh}（${m.countryCode}）启动 AI 潜在需求客户探索（产品：${rec.productName}）`,
                   countryCode: m.countryCode,
                   productName: rec.productName,
                 },
@@ -6807,7 +6807,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
       approval: 'never',
       execute: async (ctx, rawInput) => {
         if (!['OWNER', 'ADMIN', 'OPERATOR'].includes(ctx.principal.role)) {
-          throw new AppError(403, 'FORBIDDEN', '仅企业负责人、管理员或运营人员可执行全球勘探');
+          throw new AppError(403, 'FORBIDDEN', '仅企业负责人、管理员或运营人员可执行全球买家探索');
         }
         const parsed = rawInput as {
           companyId?: string;
@@ -7158,7 +7158,7 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
                     progress:
                       st && st.totalRounds > 0
                         ? `已探 ${st.totalRounds} 轮 · 候选 ${st.totalUniqueProspects} 家 · 入台 ${st.promotedCount} 家`
-                        : '尚未开始勘探',
+                        : '尚未开始探索',
                     source: sourceLabel[e.source] ?? e.source,
                   };
                 }),

@@ -414,7 +414,7 @@ export function MarketAiPlaybookPanel({
       {showPrompt && active.aiPromptPreview ? (
         <div className="aid-prompt-box">
           <div className="aid-prompt-head">
-            <span>所见即 AI 所读（{active.countryName} 分国打法喂模原文）</span>
+            <span>所见即 AI 所读（{active.countryName} 分国打法的完整原文）</span>
             <button
               type="button"
               className="rg-btn rg-btn-sm"

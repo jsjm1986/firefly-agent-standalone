@@ -862,7 +862,7 @@ export async function pickNextCountryForAutopilotExplore(
       countryCode: leastExplored.countryCode,
       countryNameZh: leastExplored.countryNameZh,
       autoExpanded: false,
-      reason: `继续深挖目标市场 ${leastExplored.countryNameZh} 的下一轮增量切片`,
+      reason: `继续深挖目标市场 ${leastExplored.countryNameZh} 的下一轮增量方向`,
     };
   }
 

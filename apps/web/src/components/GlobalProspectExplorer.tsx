@@ -34,7 +34,7 @@ type PoolStatusFilter = 'ACTIVE' | ProspectPoolStatus;
 type PoolSortKey = 'composite' | 'round' | 'match' | 'authority';
 
 const DIM_FILTER_TABS: Array<{ key: DimFilter; label: string }> = [
-  { key: 'ALL', label: '全部切片' },
+  { key: 'ALL', label: '全部方向' },
   { key: 'ARCHETYPE', label: '买方层级' },
   { key: 'GEOGRAPHY', label: '地域工业带' },
   { key: 'APPLICATION', label: '应用场景' },
@@ -369,12 +369,12 @@ export function GlobalProspectExplorer({
         setProspects(completed.prospects);
         setStatusFilter('ACTIVE');
         const fresh = completed.prospects.filter((p) => p.status !== 'DISMISSED' && p.status !== 'PROMOTED').length;
-        message.success(`本轮勘探完成：候选池已更新（待处理候选 ${fresh} 家，结果已在主对话如实汇报）`);
+        message.success(`本轮探索完成：候选池已更新（待处理候选 ${fresh} 家，结果已在主对话如实汇报）`);
       } else {
-        message.info('勘探仍在进行中或已按要求停止：完成后将在主对话如实汇报，候选池会自动更新');
+        message.info('探索仍在进行中或已按要求停止：完成后将在主对话如实汇报，候选池会自动更新');
       }
     } catch (cause) {
-      message.error(cause instanceof Error ? cause.message : '勘探启动失败');
+      message.error(cause instanceof Error ? cause.message : '探索启动失败');
     } finally {
       setExploringKey(null);
     }
@@ -570,14 +570,14 @@ export function GlobalProspectExplorer({
     modal.confirm({
       title:
         frontier && frontier.totalRounds > 0
-          ? `确认在「${countryLabel}」探索下一批新切片？`
-          : `确认启动「${countryLabel}」第 1 轮 AI 勘探？`,
+          ? `确认在「${countryLabel}」探索下一批新方向？`
+          : `确认启动「${countryLabel}」第 1 轮 AI 探索？`,
       content: [
         `目标：${countryLabel} · 产品「${prodLabel}」。`,
-        nextSlices.length ? `本次将挖掘切片：${nextSlices.join(' + ')}。` : '将按避重库自动推进下一轮新切片挖掘。',
+        nextSlices.length ? `本次将挖掘方向：${nextSlices.join(' + ')}。` : '系统会自动避开已查过的方向，推进下一轮新挖掘。',
         '系统会执行联网搜索、自动避开已见域名，并调用 AI 批量甄别并拦截同行竞争对手。',
       ].join(''),
-      okText: '确认开始勘探',
+      okText: '确认开始探索',
       cancelText: '取消',
       onOk: () => handleExplore({ sliceCount: 2 }),
     });
@@ -741,12 +741,12 @@ export function GlobalProspectExplorer({
   const totalSkippedDupes = frontier ? frontier.recentRounds.reduce((sum, r) => sum + r.duplicateSkippedCount, 0) : 0;
 
   return (
-    <section className="pe-shell" aria-label="全球三维非重复勘探与潜在客户池">
+    <section className="pe-shell" aria-label="全球买家探索与潜在客户池">
       {/* 顶部控制条 */}
       <header className="pe-header">
         <div className="pe-header-left">
           <div className="pe-title-row">
-            <h2>AI 需求推演与全球非重复勘探</h2>
+            <h2>AI 需求推演与全球买家探索</h2>
             {frontier ? (
               <>
                 <span className="pe-tag pe-tag-t1">
@@ -833,7 +833,7 @@ export function GlobalProspectExplorer({
               type="button"
               className="rg-btn rg-btn-sm"
               disabled={addingToPortfolio}
-              title="将当前勘探国家纳入你的全球目标市场清单，自动托管也会跟进该国"
+              title="将当前探索的国家纳入你的全球目标市场清单，自动托管也会跟进该国"
               onClick={async () => {
                 setAddingToPortfolio(true);
                 try {
@@ -863,10 +863,10 @@ export function GlobalProspectExplorer({
                 onClick={confirmExploreNext}
               >
                 {exploringKey === 'next'
-                  ? '正在 AI 勘探与研判…'
+                  ? '正在 AI 探索与研判…'
                   : frontier && frontier.totalRounds > 0
-                    ? '探索下一批新切片'
-                    : '开始第 1 轮 AI 勘探'}
+                    ? '探索下一批新方向'
+                    : '开始第 1 轮 AI 探索'}
               </button>
               <button
                 type="button"
@@ -1096,7 +1096,7 @@ export function GlobalProspectExplorer({
               </button>
             </div>
             {matrixOpen ? (
-              <div className="pe-dim-tabs" role="tablist" aria-label="按勘探维度筛选切片">
+              <div className="pe-dim-tabs" role="tablist" aria-label="按维度筛选探索方向">
                 {DIM_FILTER_TABS.map((tab) => {
                   const count =
                     tab.key === 'ALL'
@@ -1168,14 +1168,14 @@ export function GlobalProspectExplorer({
                 if (!picked) return null;
                 const pickedBusy = exploringKey === `slice:${picked.id}`;
                 return (
-                  <div className="pe-slice-confirm-bar" role="region" aria-label="已选切片操作确认">
+                  <div className="pe-slice-confirm-bar" role="region" aria-label="已选方向的操作确认">
                     <div className="pe-slice-confirm-info">
                       <div className="pe-slice-confirm-head">
                         <span className="pe-tag pe-tag-t1">{FRONTIER_SLICE_DIMENSION_LABELS[picked.dimension] ?? picked.dimension}</span>
                         <strong>{picked.label}</strong>
                         <span className="pe-metric-sub">
                           {picked.status === 'PENDING'
-                            ? '待勘探'
+                            ? '待探索'
                             : `已在第 ${picked.roundExplored ?? 1} 轮找到 ${picked.newProspectsFound} 家候选`}
                         </span>
                       </div>
@@ -1194,7 +1194,7 @@ export function GlobalProspectExplorer({
                           disabled={Boolean(exploringKey)}
                           onClick={() => void handleExplore({ sliceId: picked.id, sliceCount: 1 })}
                         >
-                          {pickedBusy ? '正在定向挖掘…' : picked.status === 'PENDING' ? '确认定向挖掘该切片' : '确认再挖一轮该切片'}
+                          {pickedBusy ? '正在定向挖掘…' : picked.status === 'PENDING' ? '确认定向挖掘该方向' : '确认再挖一轮该方向'}
                         </button>
                       ) : null}
                       <button type="button" className="pe-dim-tab" onClick={() => setSelectedSliceId(null)}>
@@ -1209,7 +1209,7 @@ export function GlobalProspectExplorer({
 
           {frontier.recentRounds.length > 0 ? (
             <div className="pe-rounds-bar">
-              <span>近期勘探留痕：</span>
+              <span>近期探索留痕：</span>
               {frontier.recentRounds.slice(0, 5).map((r) => (
                 <span key={r.round} className="pe-round-chip">
                   <strong>R{r.round}</strong>
@@ -1257,11 +1257,11 @@ export function GlobalProspectExplorer({
             {frontier && frontier.slices.some((s) => s.newProspectsFound > 0) ? (
               <select
                 className="pe-scope-select"
-                aria-label="按来源切片过滤"
+                aria-label="按来源方向过滤"
                 value={sliceFilter}
                 onChange={(e) => setSliceFilter(e.target.value)}
               >
-                <option value="ALL">全部来源切片</option>
+                <option value="ALL">全部来源方向</option>
                 {frontier.slices
                   .filter((s) => s.newProspectsFound > 0)
                   .map((s) => (
@@ -1342,7 +1342,7 @@ export function GlobalProspectExplorer({
 
         {loading ? (
           <div className="pe-empty">
-            <h4>正在加载该国三维勘探图谱与候选池…</h4>
+            <h4>正在加载该国的探索进展与候选池…</h4>
           </div>
         ) : loadError ? (
           <div className="pe-empty">
@@ -1357,8 +1357,8 @@ export function GlobalProspectExplorer({
             <h4>{prospects.length === 0 ? `${frontier?.countryNameZh ?? countryCode} 候选池尚未开挖` : '当前筛选条件下暂无匹配企业'}</h4>
             <p>
               {prospects.length === 0
-                ? '点击下方按钮自动启动第 1 轮非重复勘探，系统会并行扫描买方层级与地域工业带，并把带官网和可收信邮局的真实企业沉淀进此台账。'
-                : '可切换上方状态标签、清空搜索词，或点击「探索下一批新切片」继续挖掘全新买方。'}
+                ? '点击下方按钮自动启动第 1 轮探索，系统会并行扫描买方层级与地域工业带，自动避开已查过的方向，并把带官网和可收信邮箱的真实企业沉淀进此台账。'
+                : '可切换上方状态标签、清空搜索词，或点击「探索下一批新方向」继续挖掘全新买方。'}
             </p>
             {prospects.length === 0 && canWrite ? (
               <button
@@ -1367,7 +1367,7 @@ export function GlobalProspectExplorer({
                 disabled={Boolean(exploringKey)}
                 onClick={confirmExploreNext}
               >
-                {exploringKey ? '正在勘探…' : '开始第 1 轮全球三维勘探'}
+                {exploringKey ? '正在探索…' : '开始第 1 轮全球买家探索'}
               </button>
             ) : null}
           </div>
@@ -1401,7 +1401,7 @@ export function GlobalProspectExplorer({
                     </th>
                   ) : null}
                   <th>潜在客户与官方入口</th>
-                  <th>发现路径（来源切片）</th>
+                  <th>发现路径（来源方向）</th>
                   <th>权威与可触达信号</th>
                   <th className="pe-num">匹配 / 权威</th>
                   <th className="pe-ops">单客动作</th>

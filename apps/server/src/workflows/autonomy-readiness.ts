@@ -304,9 +304,9 @@ export async function evaluateFullAutoReadiness(repo: Repository, principal: Pri
       summary: mailOk
         ? zoho?.status === 'CONNECTED'
           ? '已接通 Zoho 企业邮箱，状态健康'
-          : `已接通企业邮箱（${smtp?.senderEmail}），未触发熔断`
+          : `已接通企业邮箱（${smtp?.senderEmail}），未触发自动停发`
         : smtp?.circuitOpen
-          ? `发信邮箱已触发退信熔断（${smtp.circuitReason ?? '请核查'}）`
+          ? `发信邮箱已触发自动停发（${smtp.circuitReason ?? '请核查'}）`
           : '请绑定邮箱并通过连接测试，修改配置后需重新测试',
       fixRoute: `/settings?tab=mail&company=${encodeURIComponent(companyId)}`,
       fixLabel: '配置企业邮箱',
@@ -354,10 +354,10 @@ export async function evaluateFullAutoReadiness(repo: Repository, principal: Pri
   const headline = !eligibleForFullAuto
     ? `当前建议先用「我批了才发（L1）」：还差 ${missingHard.length} 项核心条件（${missingHard.map((m) => m.label).join('、')}）齐备后即可解锁全自动（L3）。`
     : conflicts.length > 0
-      ? `核心资料已齐备，可开启「L3 全自动」；建议顺手定调下方 ${conflicts.length} 条口径提示，让自动拟稿更精准。`
+      ? `核心资料已齐备，可开启「全自动（L3）」；建议顺手定调下方 ${conflicts.length} 条口径提示，让自动拟稿更精准。`
       : !priceCatalogReady
-        ? '核心资料已齐备，可一键开启「L3 全自动」（建议顺手录入出厂底价表，以便收到询盘时自动算价）。'
-        : '全部资料、AI 作业说明书、分国打法与发信邮箱均已齐备，可一键切换「L3 全自动」。';
+        ? '核心资料已齐备，可一键开启「全自动（L3）」（建议顺手录入出厂底价表，以便收到询盘时自动算价）。'
+        : '全部资料、AI 作业说明书、分国打法与发信邮箱均已齐备，可一键切换「全自动（L3）」。';
 
   return {
     score,
@@ -371,7 +371,7 @@ export async function evaluateFullAutoReadiness(repo: Repository, principal: Pri
       alwaysHumanGuardrails: [
         '高意向正式询盘与对外报价（RFQ）永远保留人工拍板，不自动报出底价',
         '单客 AI 档案标为「VIP 强制人工批示」或「仅人工跟进」的客户永远不自动直发',
-        '退信超阈值自动熔断保护、出口管制/合规红线自动降级人工批示',
+        '退信超阈值自动停发保护、出口管制/合规红线自动降级人工批示',
       ],
     },
     checks,

@@ -382,8 +382,8 @@ const AUDIT_ACTION_ZH: Record<string, string> = {
   PROFILE_QUICK_CONFIRMED: '一键确认企业资料',
   TRADE_CAPABILITY_ASSESSED: '生成外贸能力评估',
   QUOTATION_SENT_BY_EMAIL: '发送正式报价单',
-  MAIL_CIRCUIT_TRIPPED: '触发发信熔断保护',
-  MAIL_CIRCUIT_RESET: '重置发信熔断',
+  MAIL_CIRCUIT_TRIPPED: '触发发信自动停发保护',
+  MAIL_CIRCUIT_RESET: '重置发信停发保护',
   AUTOPILOT_POLICY_UPDATED: '更新托管策略',
   AUTOPILOT_MODE_CHANGED: '切换托管模式',
 };

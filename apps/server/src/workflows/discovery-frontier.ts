@@ -704,7 +704,7 @@ export async function enrichFrontierPoolProspect(
   prospectId: string,
 ): Promise<{ prospect: ProspectPoolItem; frontier: MarketDiscoveryFrontier; prospects: ProspectPoolItem[] }> {
   const ctx = await loadFrontierContext(deps.repository, p, companyId, frontierKey);
-  if (!ctx) throw new AppError(404, 'FRONTIER_NOT_FOUND', '未找到对应的国家勘探图谱');
+  if (!ctx) throw new AppError(404, 'FRONTIER_NOT_FOUND', '未找到该国的探索档案');
   const { frontier, prospects } = ctx;
   if ((await marketBlocks(deps.repository, p, companyId)).has(frontier.countryCode))
     throw new AppError(409, 'MARKET_BLOCKED', '该国家已暂停或排除，请核对市场设置');
@@ -744,7 +744,7 @@ export async function promoteFrontierPoolProspect(
   prospects: ProspectPoolItem[];
 }> {
   const ctx = await loadFrontierContext(deps.repository, p, companyId, frontierKey);
-  if (!ctx) throw new AppError(404, 'FRONTIER_NOT_FOUND', '未找到对应的国家勘探图谱');
+  if (!ctx) throw new AppError(404, 'FRONTIER_NOT_FOUND', '未找到该国的探索档案');
   const { frontier, prospects } = ctx;
   if ((await marketBlocks(deps.repository, p, companyId)).has(frontier.countryCode))
     throw new AppError(409, 'MARKET_BLOCKED', '该国家已暂停或排除，请核对市场设置');
@@ -802,7 +802,7 @@ export async function promoteFrontierPoolProspect(
           jobId: batch?.batchId ?? `frontier:${frontierKey}:r${target.discoveryRound}`,
           batchLabel:
             batch?.batchLabel ??
-            `「${frontier.countryNameZh || frontier.countryCode}」${target.discoveryRound >= 1 ? `第 ${target.discoveryRound} 轮` : '专题'}勘探`,
+            `「${frontier.countryNameZh || frontier.countryCode}」${target.discoveryRound >= 1 ? `第 ${target.discoveryRound} 轮` : '专题'}探索`,
           leadId: target.id,
           product: frontier.productName,
           sourceUrl: target.sourceUrl,
@@ -966,7 +966,7 @@ export async function dismissFrontierPoolProspect(
   prospectId: string,
 ): Promise<{ prospect: ProspectPoolItem; frontier: MarketDiscoveryFrontier; prospects: ProspectPoolItem[] }> {
   const ctx = await loadFrontierContext(repo, p, companyId, frontierKey);
-  if (!ctx) throw new AppError(404, 'FRONTIER_NOT_FOUND', '未找到对应的国家勘探图谱');
+  if (!ctx) throw new AppError(404, 'FRONTIER_NOT_FOUND', '未找到该国的探索档案');
   const { frontier, prospects } = ctx;
 
   const idx = prospects.findIndex((item) => item.id === prospectId);
@@ -1006,7 +1006,7 @@ export async function restoreFrontierPoolProspect(
   prospectId: string,
 ): Promise<{ prospect: ProspectPoolItem; frontier: MarketDiscoveryFrontier; prospects: ProspectPoolItem[] }> {
   const ctx = await loadFrontierContext(repo, p, companyId, frontierKey);
-  if (!ctx) throw new AppError(404, 'FRONTIER_NOT_FOUND', '未找到对应的国家勘探图谱');
+  if (!ctx) throw new AppError(404, 'FRONTIER_NOT_FOUND', '未找到该国的探索档案');
   const { frontier, prospects } = ctx;
 
   const idx = prospects.findIndex((item) => item.id === prospectId);
@@ -1076,7 +1076,7 @@ export async function batchFrontierProspectAction(
   }
   if (!lastFrontier) {
     const ctx = await loadFrontierContext(deps.repository, p, companyId, frontierKey);
-    if (!ctx) throw new AppError(404, 'FRONTIER_NOT_FOUND', '未找到对应的国家勘探图谱');
+    if (!ctx) throw new AppError(404, 'FRONTIER_NOT_FOUND', '未找到该国的探索档案');
     lastFrontier = ctx.frontier;
     lastProspects = ctx.prospects;
   }
@@ -1102,7 +1102,7 @@ export async function updateFrontierBlueprint(
     loadProspectPool(repo, p, companyId, frontierKey),
   ]);
   const frontierRec = frontierRows.find((r) => r.recordKey === frontierKey);
-  if (!frontierRec) throw new AppError(404, 'FRONTIER_NOT_FOUND', '未找到对应的国家勘探图谱');
+  if (!frontierRec) throw new AppError(404, 'FRONTIER_NOT_FOUND', '未找到该国的探索档案');
   const frontier = frontierRec.data as unknown as MarketDiscoveryFrontier;
 
   let nextFrontier: MarketDiscoveryFrontier;
@@ -1218,16 +1218,16 @@ export function defineFrontierExploreWorkflow(deps: DiscoveryFrontierDeps): Work
         // 部分搜索切片降级如实呈报——全灭已在轮级抛硬失败走死信，此处只会有部分降级
         const roundFailures = result.roundLog.searchFailures ?? [];
         const searchFailureNote = roundFailures.length
-          ? ` 注意：本轮 ${roundFailures.length} 条搜索切片因检索故障未完成（${roundFailures[0]!.slice(0, 120)}），已探索部分结果不受影响，但市场覆盖不完整。`
+          ? ` 注意：本轮 ${roundFailures.length} 条搜索方向因检索故障未完成（${roundFailures[0]!.slice(0, 120)}），已探索部分结果不受影响，但市场覆盖不完整。`
           : '';
         // 如实汇报与落库在同一 durable 步骤：取消只能停在步骤边界，汇报绝不被抑制。
         if (deps.announce) {
           await announceToMainThread(deps.announce, principal, input.companyId, {
             dedupeKey: `frontier-explore:${ctx.runId}`,
             category: 'workflow',
-            title: result.aborted ? '勘探已按要求停止' : `「${countryLabel}」勘探完成`,
+            title: result.aborted ? '探索已按要求停止' : `「${countryLabel}」探索完成`,
             summary: result.aborted
-              ? `本轮「${countryLabel}」勘探在写入前已停止：已研判的 ${result.newProspects.length} 家候选按要求全部丢弃，候选池未发生任何变化。`
+              ? `本轮「${countryLabel}」探索在写入前已停止：已研判的 ${result.newProspects.length} 家候选按要求全部丢弃，候选池未发生任何变化。`
               : !result.newProspects.length
                 ? `「${countryLabel}」第 ${result.roundLog.round} 轮没有新增候选买家。已有线索仍可在买方线索页核对。本次结果不能说明当地没有采购需求。${searchFailureNote}${profileNote}`
                 : `「${countryLabel}」第 ${result.roundLog.round} 轮新增 ${result.newProspects.length} 家候选买家${result.filteredOut.length > 0 ? `，另排除 ${result.filteredOut.length} 家不匹配企业` : ''}。请先核对企业主体与采购依据，再决定是否存入客户池。${searchFailureNote}${profileNote}`,

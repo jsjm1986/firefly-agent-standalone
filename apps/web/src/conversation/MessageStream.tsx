@@ -96,7 +96,7 @@ function groupIntoTurns(items: StreamItem[]): ConversationTurn[] {
 const ANNOUNCE_LABELS: Record<AnnounceItem['category'], string> = {
   rfq: '新询盘提醒',
   approval_batch: '待拍板批示',
-  circuit_breaker: '托管熔断预警',
+  circuit_breaker: '托管停发预警',
   workflow: '后台任务完成',
   memory: '记忆沉淀',
   digest: '托管日报',

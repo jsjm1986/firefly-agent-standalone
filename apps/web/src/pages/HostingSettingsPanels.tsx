@@ -1484,7 +1484,7 @@ export function UnifiedMailTab({ companyId, isAdmin }: { companyId: string; isAd
         body: {},
       });
       setView(res.mailbox);
-      message.success('发信健康熔断已重置，可继续安全外发');
+      message.success('发信保护已重置，可继续安全外发');
     } catch (err) {
       message.error(err instanceof Error ? err.message : '重置失败');
     } finally {
@@ -1532,10 +1532,10 @@ export function UnifiedMailTab({ companyId, isAdmin }: { companyId: string; isAd
         ) : null}
         {view?.circuitOpen ? (
           <div className="hs-alert-circuit">
-            <span>{view.circuitReason || '发信健康熔断已触发，系统已暂停外发。'}</span>
+            <span>{view.circuitReason || '发信保护已触发，系统已自动暂停外发。'}</span>
             {isAdmin ? (
               <button type="button" className="rg-btn rg-btn-sm" disabled={busy !== null} onClick={() => void resetCircuit()}>
-                核查完毕并重置熔断
+                核查完毕并恢复发信
               </button>
             ) : null}
           </div>
@@ -1804,7 +1804,7 @@ export function UnifiedMailTab({ companyId, isAdmin }: { companyId: string; isAd
                     </td>
                     <td>
                       {item.circuitOpen ? (
-                        <span className="ap-tag ap-tag-redline">已熔断</span>
+                        <span className="ap-tag ap-tag-redline">已停发</span>
                       ) : item.enabled ? (
                         <span className="ap-tag">轮询中</span>
                       ) : (
@@ -2076,7 +2076,7 @@ export function NotificationsAndDataTab({ companyId, isAdmin }: { companyId: str
         <div className="hs-block-head">
           <div>
             <h2>手机与群机器人主动推送</h2>
-            <p>托管期间收到高意向询盘、发信熔断告警或每日战报时主动推送到老板和业务员手机。</p>
+            <p>托管期间收到高意向询盘、自动停发告警或每日战报时主动推送到老板和业务员手机。</p>
           </div>
           <Link className="rg-btn rg-btn-sm" to={`/integrations?company=${encodeURIComponent(companyId)}`}>
             查看已接入数据源状态
@@ -2156,7 +2156,7 @@ export function NotificationsAndDataTab({ companyId, isAdmin }: { companyId: str
                 disabled={!isAdmin || busy !== null}
                 onChange={(e) => setConfig({ ...config, notifyOnCircuitBreak: e.target.checked })}
               />
-              <span>退信率异常触发发信熔断时立即告警</span>
+              <span>退信率异常触发自动停发时立即告警</span>
             </label>
             <label className="hs-check-row">
               <input

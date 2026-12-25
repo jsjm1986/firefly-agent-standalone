@@ -43,8 +43,8 @@ export const FRONTIER_SLICE_STATUSES = ['PENDING', 'EXPLORED', 'EXHAUSTED'] as c
 export type FrontierSliceStatus = (typeof FRONTIER_SLICE_STATUSES)[number];
 
 export const FRONTIER_SLICE_STATUS_LABELS: Record<FrontierSliceStatus, string> = {
-  PENDING: '待勘探',
-  EXPLORED: '已勘探',
+  PENDING: '待探索',
+  EXPLORED: '已探索',
   EXHAUSTED: '已挖透',
 };
 
