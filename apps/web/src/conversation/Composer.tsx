@@ -87,6 +87,7 @@ export function Composer({
   threadId,
   runStatus,
   disabled,
+  disabledHint,
   showSuggestions,
   suggestions,
   pendingApproval,
@@ -99,6 +100,8 @@ export function Composer({
   threadId: string;
   runStatus: AgentRunStatus | null;
   disabled: boolean;
+  /** 禁用原因人话提示（如只读权限）——禁用时替代默认占位符，免用户对着灰框猜。 */
+  disabledHint?: string;
   showSuggestions: boolean;
   suggestions?: ComposerSuggestion[];
   pendingApproval?: PendingApprovalBanner | undefined;
@@ -257,13 +260,15 @@ export function Composer({
           rows={1}
           disabled={disabled}
           placeholder={
-            runStatus === 'waiting_approval'
-              ? '可直接点上方「批准执行 / 跳过并继续」，或回复「同意」「跳过」'
-              : runStatus === 'waiting_tool'
-                ? '后台任务执行中（完成后自动推进下一步），可随时插话或点「取消」改做其他事…'
-                : running
-                  ? '助手执行中，可随时插话补充或调整要求…'
-                  : '直接吩咐外贸任务，如：帮我找德国买家并开启托管…'
+            disabled && disabledHint
+              ? disabledHint
+              : runStatus === 'waiting_approval'
+                ? '可直接点上方「批准执行 / 跳过并继续」，或回复「同意」「跳过」'
+                : runStatus === 'waiting_tool'
+                  ? '后台任务执行中（完成后自动推进下一步），可随时插话或点「取消」改做其他事…'
+                  : running
+                    ? '助手执行中，可随时插话补充或调整要求…'
+                    : '直接吩咐外贸任务，如：帮我找德国买家并开启托管…'
           }
           onChange={(event) => setValue(event.target.value)}
           onKeyDown={onKeyDown}

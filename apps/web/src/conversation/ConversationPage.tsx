@@ -1317,6 +1317,7 @@ export function ConversationPage({ onLogout }: { onLogout: () => void }) {
                 threadId={activeThreadId}
                 runStatus={stream.runStatus}
                 disabled={!canWrite || archived || !activeThreadId}
+                disabledHint={!canWrite ? '当前账号仅可查看，如需操作请联系管理员开通权限' : undefined}
                 showSuggestions={canWrite && !archived && !runActive && (stream.items.length > 0 || !welcomeDossier)}
                 suggestions={stageSuggestions}
                 pendingApproval={
