@@ -22,6 +22,7 @@ import {
   type SmtpSenderPoolView,
 } from '@firefly/shared';
 import { apiRequest } from '../api/client';
+import { useWorkspace } from '../WorkspaceScope';
 import { asArray, asString, isRecord, pick } from '../utils/parse';
 import { EmailConnectionPanel } from './EmailConnectionPanel';
 import { AssessmentLinkageNote } from '../components/AssessmentLinkageNote';
@@ -606,6 +607,10 @@ export function AutopilotPolicyTab({ companyId, isAdmin }: { companyId: string; 
 /** 全租户急停区（BE-06）：操作员可触发急停（安全优先），解除须管理员。急停期间全部外发硬阻断。 */
 function EmergencyStopZone({ isAdmin }: { isAdmin: boolean }) {
   const { message, modal } = App.useApp();
+  const { role } = useWorkspace();
+  // 服务端 POST /emergency-stop 闸为写角色（OWNER/ADMIN/OPERATOR）——只读渲染可用按钮必吃 403，
+  // 与死信处置同一缺陷族，触发键按角色消隐并给出人话说明。
+  const canEngage = ['OWNER', 'ADMIN', 'OPERATOR'].includes(role ?? '');
   const [engaged, setEngaged] = useState<{ engagedAt: string; reason: string | null } | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -685,9 +690,13 @@ function EmergencyStopZone({ isAdmin }: { isAdmin: boolean }) {
       ) : (
         <div className="hs-estop-row">
           <span className="hs-estop-desc">全租户急停：在途任务全部取消并出具回执，一切外发（含已批草稿）立即阻断，解除须管理员。</span>
-          <button type="button" className="rg-btn rg-btn-sm hs-estop-btn" disabled={busy} onClick={() => setEngageOpen(true)}>
-            {busy ? '处理中…' : '全租户急停'}
-          </button>
+          {canEngage ? (
+            <button type="button" className="rg-btn rg-btn-sm hs-estop-btn" disabled={busy} onClick={() => setEngageOpen(true)}>
+              {busy ? '处理中…' : '全租户急停'}
+            </button>
+          ) : (
+            <span className="settings-note">触发须运营及以上权限</span>
+          )}
         </div>
       )}
       <Modal

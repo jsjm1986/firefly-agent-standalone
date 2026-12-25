@@ -38,6 +38,7 @@ npm run dev:web      # 可选：Vite 前端开发服务
 ## 双环境部署（2026-12-17 起）
 
 - **开发环境 8787**：本仓库目录直接 `npm run dev`（tsx watch 热加载），数据库 `firefly_workbench`
+- **数据库拓扑实证（2026-12-25 厘清）**：开发与演示库同驻 `firefly-agent-postgres-1` 容器（5433 映射），分库逻辑隔离——`firefly_workbench`（开发）与 `firefly`（演示）。`firefly-agent-standalone-postgres-1` 容器无宿主端口映射、内部为空库，系历史残留死重，任何 psql 对照必须打 `firefly-agent-postgres-1`
 - **演示环境 8791**：独立干净克隆 `~/Desktop/开发项目/wm/firefly-agent-prod`，launchd 服务 `com.maycran.firefly-server`，数据库 `firefly`（与开发库隔离，含客户演示数据）
 - 更新演示环境：`cd firefly-agent-prod && git pull && npm install && npm run build --workspace @firefly/web && launchctl kickstart -k gui/$(id -u)/com.maycran.firefly-server`
 - **演示库迁移须手动执行**（2026-12-23 实证）：prod `.env` 设 `RUN_MIGRATIONS_ON_BOOT=false`，且 `DATABASE_URL` 为受限 firefly_app 用户无 schema 写权限——迁移不会自动应用。正确姿势：`DATABASE_URL="postgres://firefly:firefly@127.0.0.1:5433/firefly" npm run migrate`（docker 内 firefly 超级用户是表属主）。漏跑实例：20261280/20261281 曾因不知情而滞留未应用
