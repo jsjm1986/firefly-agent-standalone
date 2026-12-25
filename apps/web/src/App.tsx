@@ -9,7 +9,7 @@ import { Workbench } from './workbench/Workbench';
  */
 import { App as AntdApp, ConfigProvider } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
-import { Component, Suspense, lazy, type ComponentType, type ErrorInfo, type ReactNode } from 'react';
+import { Component, Suspense, lazy, useSyncExternalStore, type ComponentType, type ErrorInfo, type ReactNode } from 'react';
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom';
 import { theme } from './theme';
 import { WorkspaceScope } from './WorkspaceScope';
@@ -41,8 +41,61 @@ function isChunkLoadError(error: unknown): boolean {
   return /dynamically imported module|Loading chunk|ChunkLoadError|Importing a module script failed|Failed to fetch/i.test(text);
 }
 
+/**
+ * 路由分块加载的 pending 追踪：React Router 的 transition 导航会保留旧页面直到新分块就绪，
+ * 弱网首访某路由时用户点击后数秒无反馈。这里在 lazyWithRecovery 唯一收口处计数，
+ * 驱动顶栏细进度条——分块已缓存（百毫秒内就绪）时不亮条，避免快闪干扰。
+ */
+let pendingChunks = 0;
+let navPendingVisible = false;
+let navPendingTimer: ReturnType<typeof setTimeout> | null = null;
+const navPendingListeners = new Set<() => void>();
+
+function emitNavPending() {
+  navPendingListeners.forEach((listener) => listener());
+}
+
+function trackChunkStart() {
+  pendingChunks += 1;
+  if (pendingChunks === 1 && navPendingTimer === null) {
+    navPendingTimer = setTimeout(() => {
+      navPendingTimer = null;
+      if (pendingChunks > 0) {
+        navPendingVisible = true;
+        emitNavPending();
+      }
+    }, 250);
+  }
+}
+
+function trackChunkEnd() {
+  pendingChunks = Math.max(0, pendingChunks - 1);
+  if (pendingChunks === 0) {
+    if (navPendingTimer !== null) {
+      clearTimeout(navPendingTimer);
+      navPendingTimer = null;
+    }
+    if (navPendingVisible) {
+      navPendingVisible = false;
+      emitNavPending();
+    }
+  }
+}
+
+function subscribeNavPending(listener: () => void) {
+  navPendingListeners.add(listener);
+  return () => navPendingListeners.delete(listener);
+}
+
+function RoutePendingBar() {
+  const visible = useSyncExternalStore(subscribeNavPending, () => navPendingVisible);
+  if (!visible) return null;
+  return <div className="route-pending-bar" role="progressbar" aria-label="页面加载中" />;
+}
+
 function lazyWithRecovery<T extends ComponentType<Record<string, never>>>(factory: () => Promise<{ default: T }>) {
   return lazy(async () => {
+    trackChunkStart();
     try {
       return await factory();
     } catch (error) {
@@ -50,6 +103,8 @@ function lazyWithRecovery<T extends ComponentType<Record<string, never>>>(factor
         return new Promise<{ default: T }>(() => undefined);
       }
       throw error;
+    } finally {
+      trackChunkEnd();
     }
   });
 }
@@ -177,6 +232,7 @@ export default function App({ onLogout }: { onLogout: () => void }) {
       <AntdApp>
         <BrowserRouter>
           <RoutedBoundary>
+            <RoutePendingBar />
             <Suspense fallback={<RouteLoading />}>
               <WorkspaceScope>
                 <Workbench onLogout={onLogout}>
