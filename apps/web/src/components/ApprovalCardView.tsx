@@ -134,6 +134,8 @@ const ARG_KEY_ZH: Record<string, string> = {
   description: '产品描述',
   quantityUnit: '数量单位',
   source: '依据来源',
+  preview: '仅预览不入库',
+  rows: '客户行',
 };
 
 const VALUE_ZH: Record<string, string> = {
@@ -155,6 +157,7 @@ const VALUE_ZH: Record<string, string> = {
 export function cleanApprovalDescription(raw: string): string {
   return raw
     .replace(/^即将执行(?:写|对外)操作：[a-z0-9_]+——/i, '')
+    .replace(/[^。]*(?:[a-zA-Z_]+=(?:true|false)|传\s*(?:true|false))[^。]*。?/g, '')
     .replace(/。{2,}/g, '。')
     .replace(/^操作企业为/, '企业：')
     .trim();
@@ -181,7 +184,23 @@ function formatReadableArgs(args: unknown): Array<{ label: string; value: string
         (item) =>
           item && typeof item === 'object' && !Array.isArray(item) && typeof (item as Record<string, unknown>)['description'] === 'string',
       );
-      if (isGoodsRows) {
+      const isImportRows = val.every(
+        (item) =>
+          item && typeof item === 'object' && !Array.isArray(item) && typeof (item as Record<string, unknown>)['legalName'] === 'string',
+      );
+      if (isImportRows) {
+        formatted = (val as Array<Record<string, unknown>>)
+          .slice(0, 6)
+          .map((item) => {
+            const parts = [String(item['legalName'])];
+            if (typeof item['countryCode'] === 'string') parts.push(String(item['countryCode']));
+            if (typeof item['email'] === 'string' && item['email']) parts.push(String(item['email']));
+            else if (typeof item['contactName'] === 'string' && item['contactName']) parts.push(String(item['contactName']));
+            return parts.join(' · ');
+          })
+          .join('；')
+          .concat(val.length > 6 ? ` 等 ${val.length} 家` : '');
+      } else if (isGoodsRows) {
         formatted = (val as Array<Record<string, unknown>>)
           .slice(0, 6)
           .map((item) => {

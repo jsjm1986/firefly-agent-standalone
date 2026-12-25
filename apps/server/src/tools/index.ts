@@ -4724,9 +4724,29 @@ export function createServerTools(): ToolDefinition<ServerToolContext>[] {
       },
     ),
 
+    readTool(
+      'customer_import_preview',
+      '预演批量导入自有客户名单：只校验不入库，不花钱也不需用户批准。每行必填名称和国家，负责人可省略。用户贴入名单后先调本工具把预演结果给用户看；用户确认后，再调 customer_import 正式入库。',
+      companyInput.extend({ rows: customerImportSchema.shape.rows }),
+      async (input, ctx) => {
+        const companyId = await companyIdOf(ctx, input);
+        const items = await runCustomerImport(ctx.repository, ctx.principal, companyId, { ...input, preview: true });
+        return {
+          output: { items, preview: true },
+          summary: `预演完成：${items.length} 行通过校验`,
+          ui: [
+            successNotice(
+              '导入预演',
+              `共 ${items.length} 行通过校验。用户确认无误后，调 customer_import 正式入库（届时系统会请用户一键批准）。`,
+            ),
+          ],
+        };
+      },
+    ),
+
     companyWriteTool(
       'customer_import',
-      '批量导入用户提供的自有客户名单。每行只必填名称和国家，负责人可省略并自动使用当前操作者。preview=true 只预览，确认导入时传 false。',
+      '正式批量导入自有客户名单（真实写库，需用户批准）。每行只必填名称和国家，负责人可省略并自动使用当前操作者。正确流程：先用 customer_import_preview 免审批预演给用户看结果，用户确认后再调本工具并传 preview=false 一次入库——不要对预演本身申请批准。',
       companyInput.extend(customerImportSchema.shape),
       async (input, ctx) => {
         const companyId = await companyIdOf(ctx, input);
