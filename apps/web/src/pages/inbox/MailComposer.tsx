@@ -22,7 +22,7 @@ import {
 import { App, Button, Input, Modal, Select, Tag } from 'antd';
 import { FocusPicker } from './FocusPicker';
 import type { OutreachFocus } from '@firefly/shared';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import type { InboxCustomer } from '../../api/inbox';
 import {
@@ -40,6 +40,27 @@ import {
 } from '../../api/mail-center';
 import type { ComposerDraftPayload } from './InboxEmail';
 import { getToken } from '../../api/client';
+
+// 写信内容跨页面存取——零外贸经验的老板写信慢,跳转查资料/误触导航是常态,
+// 未存草稿的内容不应随组件卸载蒸发。会话级快照按客户键控,发送/存稿成功后随字段重置自动清空。
+type ComposerSnapshot = { subject: string; localizedText: string; chineseText: string; targetLanguage: string };
+const composerSnapshotKey = (customerId: string) => `firefly-mail-composer:${customerId}`;
+function readComposerSnapshot(customerId: string): ComposerSnapshot | null {
+  try {
+    const raw = window.sessionStorage.getItem(composerSnapshotKey(customerId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ComposerSnapshot>;
+    if (!parsed.subject && !parsed.localizedText && !parsed.chineseText) return null;
+    return {
+      subject: parsed.subject ?? '',
+      localizedText: parsed.localizedText ?? '',
+      chineseText: parsed.chineseText ?? '',
+      targetLanguage: parsed.targetLanguage ?? '',
+    };
+  } catch {
+    return null;
+  }
+}
 
 export type MailComposerProps = {
   companyId: string;
@@ -122,7 +143,9 @@ export function MailComposer({
   const sender = from || mailbox?.senderEmail;
   useEffect(() => setFrom(''), [companyId, customer.id]);
   const [channelId, setChannelId] = useState<string>('');
-  const [targetLanguage, setTargetLanguage] = useState<string>(() => defaultMailLanguageForCountry(customer.countryCode));
+  const [targetLanguage, setTargetLanguage] = useState<string>(
+    () => readComposerSnapshot(customer.id)?.targetLanguage || defaultMailLanguageForCountry(customer.countryCode),
+  );
   /* 语种契约：预填值只是展示兜底，绝不冒充用户选择上报——否则服务端把国码兜底
    * 当显式指定，买家来信检测层永远跑不到（越南语来信被回英语的生产缺陷根因）。
    * 只有用户亲手改过选择器才上报 targetLanguage；未触碰时服务端按
@@ -131,9 +154,9 @@ export function MailComposer({
   const [localIntent, setLocalIntent] = useState('');
   const chineseIntent = inlineIntent ?? localIntent;
   const setChineseIntent = onInlineIntentChange ?? setLocalIntent;
-  const [subject, setSubject] = useState('');
-  const [localizedText, setLocalizedText] = useState('');
-  const [chineseText, setChineseText] = useState('');
+  const [subject, setSubject] = useState(() => readComposerSnapshot(customer.id)?.subject ?? '');
+  const [localizedText, setLocalizedText] = useState(() => readComposerSnapshot(customer.id)?.localizedText ?? '');
+  const [chineseText, setChineseText] = useState(() => readComposerSnapshot(customer.id)?.chineseText ?? '');
   const [rationale, setRationale] = useState<string[]>([]);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [sourceDraft, setSourceDraft] = useState<{ id: string; kind: 'reply' | 'outreach' } | null>(null);
@@ -151,8 +174,14 @@ export function MailComposer({
   const [backTranslating, setBackTranslating] = useState(false);
   const [sending, setSending] = useState(false);
 
-  // 切换客户时重置草稿编辑器
+  // 切换客户时重置草稿编辑器。首挂载跳过:初始态已由快照还原/空值正确给出,
+  // 此时重置会把刚还原的写信内容抹掉(实测快照即毁于此);key 重挂载场景本也不需要它。
+  const skipFirstResetRef = useRef(true);
   useEffect(() => {
+    if (skipFirstResetRef.current) {
+      skipFirstResetRef.current = false;
+      return;
+    }
     setFocus([]);
     setTargetLanguage(defaultMailLanguageForCountry(customer.countryCode));
     setChannelId(confirmedChannels.length === 1 ? confirmedChannels[0]!.id : '');
@@ -177,6 +206,19 @@ export function MailComposer({
   }, [confirmedChannels, channelId]);
 
   // 响应外部「载入编辑器修改」、「回复此封」、快捷栏「AI 一键拟回复」或底部直写中文转外语
+  useEffect(() => {
+    try {
+      if (!subject && !localizedText && !chineseText) {
+        window.sessionStorage.removeItem(composerSnapshotKey(customer.id));
+      } else {
+        const snapshot: ComposerSnapshot = { subject, localizedText, chineseText, targetLanguage };
+        window.sessionStorage.setItem(composerSnapshotKey(customer.id), JSON.stringify(snapshot));
+      }
+    } catch {
+      // sessionStorage 不可用(隐私模式等)时静默降级——内容保护是增强,不是硬依赖。
+    }
+  }, [subject, localizedText, chineseText, targetLanguage, customer.id]);
+
   useEffect(() => {
     if (!externalSeed) return;
     if (externalSeed.draft) {
