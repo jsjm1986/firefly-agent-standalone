@@ -224,6 +224,11 @@ export function InboxPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [emailRevision, setEmailRevision] = useState(0);
   const [verificationRevision, setVerificationRevision] = useState(0);
+  const [verifySummary, setVerifySummary] = useState<{
+    pendingTasks: number;
+    pendingTitles: string[];
+    hasConfirmedChannel: boolean;
+  } | null>(null);
 
   const [search, setSearch] = useState('');
   const [folder, setFolder] = useState<FolderKey>('all');
@@ -1055,26 +1060,40 @@ export function InboxPage() {
                   <div className="mc-gate-steps" aria-label="解锁写信的步骤">
                     <p className="mc-gate-steps-mnemonic">先验人、再磨刀、后写信——按顺序解锁，完成后写信区自动开放。</p>
                     <ol className="mc-gate-steps-list">
-                      <li className="is-pending">
-                        <span className="mc-gate-no" aria-hidden="true">
-                          1
-                        </span>
-                        <span className="mc-gate-label">核对企业和联系渠道</span>
-                        <span className="mc-gate-state">待办</span>
-                        <button
-                          type="button"
-                          className="rg-btn rg-btn-sm"
-                          onClick={() => {
-                            // 三件套缺一不可：栏收起要先展开、移动端切单栏、桌面端须闪烁引导——
-                            // 只切 mobilePane 在桌面端零可见变化（核验台本就在屏），用户即报「点击没有反应」。
-                            setRailVisible(true);
-                            setMobilePane('ops');
-                            setVerifyFocusNonce((n) => n + 1);
-                          }}
-                        >
-                          去核验
-                        </button>
-                      </li>
+                      {(() => {
+                        const step1Done = verifySummary ? verifySummary.pendingTasks === 0 : false;
+                        return (
+                          <li className={step1Done ? 'is-done' : 'is-pending'}>
+                            <span className="mc-gate-no" aria-hidden="true">
+                              1
+                            </span>
+                            <span className="mc-gate-label">核对企业和联系渠道</span>
+                            <span className="mc-gate-state">{step1Done ? '已完成' : '待办'}</span>
+                            {step1Done ? (
+                              <span className="mc-gate-tick" aria-hidden="true">
+                                ✓
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                className="rg-btn rg-btn-sm"
+                                onClick={() => {
+                                  // 三件套缺一不可：栏收起要先展开、移动端切单栏、桌面端须闪烁引导——
+                                  // 只切 mobilePane 在桌面端零可见变化（核验台本就在屏），用户即报「点击没有反应」。
+                                  setRailVisible(true);
+                                  setMobilePane('ops');
+                                  setVerifyFocusNonce((n) => n + 1);
+                                }}
+                              >
+                                去核验
+                              </button>
+                            )}
+                            {!step1Done && verifySummary?.pendingTitles.length ? (
+                              <span className="mc-gate-remaining">还差：{verifySummary.pendingTitles.join('、')}</span>
+                            ) : null}
+                          </li>
+                        );
+                      })()}
                       {(() => {
                         const emailConfirmed = selectedEmailChannels.some((c) =>
                           ['VERIFIED', 'OPERATOR_CONFIRMED'].includes(c.verificationStatus),
@@ -1420,6 +1439,7 @@ export function InboxPage() {
             setMobilePane('thread');
           }}
           onChannelsChanged={refreshAll}
+          onVerificationStateChange={setVerifySummary}
         />
       </div>
     ) : null;

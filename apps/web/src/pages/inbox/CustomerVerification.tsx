@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { apiRequest } from '../../api/client';
 import { updateCustomer } from '../../api/inbox';
 import { refreshBusinessGuide } from '../../utils/business-guide-events';
@@ -19,6 +19,12 @@ const channelTypeLabels: Record<string, string> = {
   FACEBOOK: 'Facebook',
 };
 
+const taskButtonLabels: Record<string, string> = {
+  COMPANY_REVIEW: '企业信息我已核对',
+  CONTACT_ENRICH: '联系人我已核对',
+  CHANNEL_VERIFY: '渠道入口我已核对',
+};
+
 const taskHints: Record<string, string> = {
   COMPANY_REVIEW: '核对公司全名、官网和它经营的业务。',
   CONTACT_ENRICH: '核对已有联系人或公开的采购联系入口。',
@@ -32,14 +38,19 @@ export function CustomerVerification({
   onRegisterChannel,
   onReady,
   onChannelsChanged,
+  onStateChange,
 }: {
   customerId: string;
   revision: number;
   onRegisterChannel: () => void;
   onReady: () => void;
   onChannelsChanged?: () => void;
+  onStateChange?: (summary: { pendingTasks: number; pendingTitles: string[]; hasConfirmedChannel: boolean }) => void;
 }) {
   const [data, setData] = useState<Verification>();
+  // 仅在用户动作链(核对/确认渠道)之后允许自动收口——页面静默加载不触发写操作。
+  const actedRef = useRef(false);
+  const autoReadyRef = useRef(false);
   const [refresh, setRefresh] = useState(0);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
@@ -50,16 +61,22 @@ export function CustomerVerification({
         if (!controller.signal.aborted) {
           setData(result);
           setError('');
+          onStateChange?.({
+            pendingTasks: result.pendingTasks,
+            pendingTitles: result.tasks.filter((task) => !['DONE', 'CANCELLED'].includes(task.status)).map((task) => task.title),
+            hasConfirmedChannel: result.hasConfirmedChannel,
+          });
         }
       })
       .catch((cause: unknown) => {
         if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : '暂时无法读取核验事项');
       });
     return () => controller.abort();
-  }, [customerId, revision, refresh]);
+  }, [customerId, revision, refresh]); // eslint-disable-line react-hooks/exhaustive-deps -- onStateChange 由父级稳定传入,加入依赖会反复重取
 
   const complete = async (taskId: string) => {
     if (busy) return;
+    actedRef.current = true;
     setBusy(taskId);
     try {
       await apiRequest('/ui-actions', { method: 'POST', body: { action: 'complete-task', payload: { taskId } } });
@@ -83,6 +100,7 @@ export function CustomerVerification({
 
   const confirmChannel = async (channel: { type: string; address: string }) => {
     if (busy) return;
+    actedRef.current = true;
     setBusy(`channel:${channel.address}`);
     try {
       // 同址同型登记在服务端幂等：已有未验证行原位升格为人工确认，不产生重复渠道。
@@ -101,6 +119,14 @@ export function CustomerVerification({
       setBusy('');
     }
   };
+
+  // 自动收口:用户在链(刚点过核对/确认)且核验条件齐备时,直接放行,省掉满屏找终裁键的一步。
+  useEffect(() => {
+    if (!actedRef.current || autoReadyRef.current || busy) return;
+    if (!data || !data.canWrite || !data.hasConfirmedChannel || data.pendingTasks > 0) return;
+    autoReadyRef.current = true;
+    void markReady();
+  });
 
   const markReady = async () => {
     if (busy || !data?.hasConfirmedChannel || data.pendingTasks) return;
@@ -145,7 +171,7 @@ export function CustomerVerification({
                         disabled={Boolean(busy) || (task.type === 'CHANNEL_VERIFY' && !data.hasConfirmedChannel)}
                         onClick={() => void complete(task.id)}
                       >
-                        {busy === task.id ? '保存中…' : '我已核对'}
+                        {busy === task.id ? '保存中…' : (taskButtonLabels[task.type] ?? '我已核对')}
                       </button>
                     ) : null}
                   </>

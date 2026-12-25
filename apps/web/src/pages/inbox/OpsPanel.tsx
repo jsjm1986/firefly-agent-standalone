@@ -478,6 +478,7 @@ export function OpsPanel({
   verificationFocusNonce = 0,
   onVerificationReady,
   onChannelsChanged,
+  onVerificationStateChange,
 }: {
   companyId?: string;
   customer: InboxCustomer;
@@ -497,6 +498,7 @@ export function OpsPanel({
   verificationFocusNonce?: number;
   onVerificationReady: () => void;
   onChannelsChanged?: () => void;
+  onVerificationStateChange?: (summary: { pendingTasks: number; pendingTitles: string[]; hasConfirmedChannel: boolean }) => void;
 }) {
   const { message } = App.useApp();
   const { role } = useWorkspace();
@@ -587,6 +589,7 @@ export function OpsPanel({
               onRegisterChannel={onRegisterChannel}
               onReady={onVerificationReady}
               onChannelsChanged={onChannelsChanged}
+              onStateChange={onVerificationStateChange}
             />
           ) : null}
 

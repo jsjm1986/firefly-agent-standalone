@@ -2362,3 +2362,11 @@
     max-height: 18dvh;
   }
 }
+
+.mc-gate-remaining {
+  display: block;
+  flex-basis: 100%;
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 2px;
+}
